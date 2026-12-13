@@ -1,0 +1,832 @@
+From 4c558a73d50db1dd0f19d213922fbd7d90e28a43 Mon Sep 17 00:00:00 2001
+From: liangsheng12333 <liangshengsheng06@gmail.com>
+Date: Wed, 25 Nov 2026 16:02:54 +0800
+Subject: [PATCH 1/2] feat(export): restore video quality control (CRF/CQP) in
+ export dialog (#72)
+
+---
+ assets/i18n/de.yaml                           |   5 +
+ assets/i18n/en-US.yaml                        |   5 +
+ assets/i18n/es.yaml                           |   5 +
+ assets/i18n/fr.yaml                           |   5 +
+ assets/i18n/ja.yaml                           |   5 +
+ assets/i18n/pt.yaml                           |   5 +
+ assets/i18n/ru.yaml                           |   5 +
+ assets/i18n/zh-CN.yaml                        |   5 +
+ crates/oak-app/src/dialogs.rs                 |   5 +-
+ crates/oak-app/src/dialogs/export.rs          | 183 +++++++++++++++---
+ crates/oak-app/src/dialogs/tests.rs           | 170 ++++++++++++++++
+ .../oak-app/src/oakui/component/controls.rs   |  11 ++
+ crates/oak-app/src/oakui/engine.rs            |   7 +
+ crates/oak-app/src/oakui/renderops.rs         |  86 ++++++++
+ 14 files changed, 474 insertions(+), 28 deletions(-)
+
+diff --git a/assets/i18n/de.yaml b/assets/i18n/de.yaml
+index bdf9cfe43..ec99fc942 100644
+--- a/assets/i18n/de.yaml
++++ b/assets/i18n/de.yaml
+@@ -869,6 +869,11 @@
+ "export.resolution": "Auflösung (0 = Sequenz)"
+ "export.framerate": "Bildrate (0 = Sequenz)"
+ "export.bitrate": "Bitrate (0 = Codec-Standard)"
++"export.rate_control": "Ratensteuerung"
++"export.rate_control.bitrate": "Bitrate"
++"export.rate_control.crf": "Konstante Qualität (CRF)"
++"export.rate_control.cqp": "Konstante Quantisierung (CQP)"
++"export.quality": "Qualität (niedriger = besser)"
+ "export.color.hdr": "HDR — BT.2020 10-bit"
+ "export.range": "Exportbereich"
+ "export.range.all": "Ganze Timeline"
+diff --git a/assets/i18n/en-US.yaml b/assets/i18n/en-US.yaml
+index aad18bd48..01bdb27aa 100644
+--- a/assets/i18n/en-US.yaml
++++ b/assets/i18n/en-US.yaml
+@@ -867,6 +867,11 @@
+ "export.resolution": "Resolution (0 = sequence)"
+ "export.framerate": "Frame Rate (0 = sequence)"
+ "export.bitrate": "Bit Rate (0 = codec default)"
++"export.rate_control": "Rate Control"
++"export.rate_control.bitrate": "Bitrate"
++"export.rate_control.crf": "Constant Rate Factor (CRF)"
++"export.rate_control.cqp": "Constant Quantization (CQP)"
++"export.quality": "Quality (lower = better)"
+ "export.color.hdr": "HDR — BT.2020 10-bit"
+ "export.range": "Export Range"
+ "export.range.all": "Whole Timeline"
+diff --git a/assets/i18n/es.yaml b/assets/i18n/es.yaml
+index abbd3078e..5cc46b4e5 100644
+--- a/assets/i18n/es.yaml
++++ b/assets/i18n/es.yaml
+@@ -869,6 +869,11 @@
+ "export.resolution": "Resolución (0 = secuencia)"
+ "export.framerate": "Frecuencia de imagen (0 = secuencia)"
+ "export.bitrate": "Tasa de bits (0 = valor por defecto)"
++"export.rate_control": "Control de tasa"
++"export.rate_control.bitrate": "Tasa de bits"
++"export.rate_control.crf": "Factor de tasa constante (CRF)"
++"export.rate_control.cqp": "Cuantización constante (CQP)"
++"export.quality": "Calidad (menor = mejor)"
+ "export.color.hdr": "HDR — BT.2020 10-bit"
+ "export.range": "Rango de exportación"
+ "export.range.all": "Toda la línea de tiempo"
+diff --git a/assets/i18n/fr.yaml b/assets/i18n/fr.yaml
+index 6d03d21c7..cd7fe0eca 100644
+--- a/assets/i18n/fr.yaml
++++ b/assets/i18n/fr.yaml
+@@ -869,6 +869,11 @@
+ "export.resolution": "Résolution (0 = séquence)"
+ "export.framerate": "Cadence (0 = séquence)"
+ "export.bitrate": "Débit (0 = défaut codec)"
++"export.rate_control": "Contrôle du débit"
++"export.rate_control.bitrate": "Débit binaire"
++"export.rate_control.crf": "Facteur de qualité constant (CRF)"
++"export.rate_control.cqp": "Quantification constante (CQP)"
++"export.quality": "Qualité (plus bas = meilleur)"
+ "export.color.hdr": "HDR — BT.2020 10 bits"
+ "export.range": "Plage d’export"
+ "export.range.all": "Toute la timeline"
+diff --git a/assets/i18n/ja.yaml b/assets/i18n/ja.yaml
+index 5d9109a81..0adc52f8c 100644
+--- a/assets/i18n/ja.yaml
++++ b/assets/i18n/ja.yaml
+@@ -869,6 +869,11 @@
+ "export.resolution": "解像度（0 = シーケンスに従う）"
+ "export.framerate": "フレームレート（0 = シーケンスに従う）"
+ "export.bitrate": "ビットレート（0 = コーデック既定）"
++"export.rate_control": "レート制御"
++"export.rate_control.bitrate": "ビットレート"
++"export.rate_control.crf": "固定レート係数 (CRF)"
++"export.rate_control.cqp": "固定量子化 (CQP)"
++"export.quality": "品質（小さいほど高画質）"
+ "export.color.hdr": "HDR — BT.2020 10bit"
+ "export.range": "書き出し範囲"
+ "export.range.all": "タイムライン全体"
+diff --git a/assets/i18n/pt.yaml b/assets/i18n/pt.yaml
+index bf142c711..7a2c72c82 100644
+--- a/assets/i18n/pt.yaml
++++ b/assets/i18n/pt.yaml
+@@ -869,6 +869,11 @@
+ "export.resolution": "Resolução (0 = sequência)"
+ "export.framerate": "Taxa de quadros (0 = sequência)"
+ "export.bitrate": "Taxa de bits (0 = padrão do codec)"
++"export.rate_control": "Controle de taxa"
++"export.rate_control.bitrate": "Taxa de bits"
++"export.rate_control.crf": "Fator de taxa constante (CRF)"
++"export.rate_control.cqp": "Quantização constante (CQP)"
++"export.quality": "Qualidade (menor = melhor)"
+ "export.color.hdr": "HDR — BT.2020 10-bit"
+ "export.range": "Faixa de exportação"
+ "export.range.all": "Linha do tempo inteira"
+diff --git a/assets/i18n/ru.yaml b/assets/i18n/ru.yaml
+index 91cabd3f8..1ffa3b712 100644
+--- a/assets/i18n/ru.yaml
++++ b/assets/i18n/ru.yaml
+@@ -869,6 +869,11 @@
+ "export.resolution": "Разрешение (0 = как в последовательности)"
+ "export.framerate": "Частота кадров (0 = как в последовательности)"
+ "export.bitrate": "Битрейт (0 = по умолчанию кодекa)"
++"export.rate_control": "Управление битрейтом"
++"export.rate_control.bitrate": "Битрейт"
++"export.rate_control.crf": "Постоянное качество (CRF)"
++"export.rate_control.cqp": "Постоянный квантизатор (CQP)"
++"export.quality": "Качество (меньше = лучше)"
+ "export.color.hdr": "HDR — BT.2020 10 бит"
+ "export.range": "Диапазон экспорта"
+ "export.range.all": "Вся таймлиния"
+diff --git a/assets/i18n/zh-CN.yaml b/assets/i18n/zh-CN.yaml
+index a3679f58c..25d7b03f8 100644
+--- a/assets/i18n/zh-CN.yaml
++++ b/assets/i18n/zh-CN.yaml
+@@ -867,6 +867,11 @@
+ "export.resolution": "分辨率（0 = 跟随序列）"
+ "export.framerate": "帧率（0 = 跟随序列）"
+ "export.bitrate": "码率（0 = 编码器默认）"
++"export.rate_control": "码率控制"
++"export.rate_control.bitrate": "目标码率 (Bitrate)"
++"export.rate_control.crf": "恒定质量因子 (CRF)"
++"export.rate_control.cqp": "恒定量化参数 (CQP)"
++"export.quality": "画质（越小越清晰）"
+ "export.color.hdr": "HDR — BT.2020 10 位"
+ "export.range": "导出范围"
+ "export.range.all": "整条时间轴"
+diff --git a/crates/oak-app/src/dialogs.rs b/crates/oak-app/src/dialogs.rs
+index e8c79a0e7..d3fd9d002 100644
+--- a/crates/oak-app/src/dialogs.rs
++++ b/crates/oak-app/src/dialogs.rs
+@@ -948,7 +948,10 @@ pub(crate) use audio::{color_from_rgba, rgba_from_array, subscribe_checkbox, tex
+ pub(crate) use export::PROXY_PRESETS;
+ pub use export::{ExportDialogContent, PathField};
+ #[cfg(test)]
+-pub(crate) use export::{compatible_audio_codecs, compatible_video_codecs};
++pub(crate) use export::{
++	codec_quality_bounds, codec_supports_quality_control, compatible_audio_codecs,
++	compatible_video_codecs,
++};
+ #[cfg(test)]
+ pub(crate) use keyboard::keyboard_filter_matches;
+ #[cfg(test)]
+diff --git a/crates/oak-app/src/dialogs/export.rs b/crates/oak-app/src/dialogs/export.rs
+index 54d9ed293..301727bd0 100644
+--- a/crates/oak-app/src/dialogs/export.rs
++++ b/crates/oak-app/src/dialogs/export.rs
+@@ -91,7 +91,9 @@ pub struct ExportDialogContent {
+ 	pub(crate) resolution_w: Entity<SpinBox>,
+ 	pub(crate) resolution_h: Entity<SpinBox>,
+ 	pub(crate) frame_rate: Entity<SpinBox>,
++	pub(crate) rate_control: Entity<ComboBox>,
+ 	pub(crate) bitrate: Entity<SpinBox>,
++	pub(crate) quality: Entity<SpinBox>,
+ 	pub(crate) path: Entity<PathField>,
+ 	/// (format id, display name, extension) in dropdown order.
+ 	pub(crate) formats: Vec<(i32, String, String)>,
+@@ -100,6 +102,40 @@ pub struct ExportDialogContent {
+ 	/// (entry id, display name) of the pickable sequences, in dropdown
+ 	/// order; populated by the host from the open project.
+ 	pub(crate) sequences: Vec<(u64, SharedString)>,
++	/// Kept alive so format / codec / rate-control changes update the dialog.
++	_subscriptions: Vec<gpui_kit::Subscription>,
++}
++
++/// Whether `video_codec` supports CRF / CQP quality-based rate control.
++///
++/// H.264 (`1`), H.264 RGB (`2`), H.265 (`3`) and AV1 (`18`) support constant
++/// quality modes; mezzanine/intraframe codecs (DNxHD, ProRes, CineForm,
++/// MPEG-2) stay in bitrate mode.
++pub fn codec_supports_quality_control(video_codec: i32) -> bool {
++	matches!(video_codec, 1 | 2 | 3 | 18)
++}
++
++/// Returns `(min, max, default)` quality bounds for `video_codec`.
++///
++/// AV1 (`18`) uses a `0..=63` scale (default `30`); H.264 and H.265 use
++/// `0..=51` (default `23`). Lower values mean higher quality.
++pub fn codec_quality_bounds(video_codec: i32) -> (i32, i32, i32) {
++	match video_codec {
++		18 => (0, 63, 30),
++		_ => (0, 51, 23),
++	}
++}
++
++fn rate_control_options(supports_quality: bool) -> Vec<ComboBoxOption> {
++	let mut opts = vec![ComboBoxOption::new(
++		0,
++		i18n::tr("export.rate_control.bitrate"),
++	)];
++	if supports_quality {
++		opts.push(ComboBoxOption::new(1, i18n::tr("export.rate_control.crf")));
++		opts.push(ComboBoxOption::new(2, i18n::tr("export.rate_control.cqp")));
++	}
++	opts
+ }
+ 
+ impl ExportDialogContent {
+@@ -163,6 +199,7 @@ impl ExportDialogContent {
+ 				.collect::<Vec<_>>()
+ 		};
+ 		let video_codecs = compatible_video_codecs(active_format);
++		let initial_video_codec = video_codecs.first().copied().unwrap_or(1);
+ 		let audio_codecs = compatible_audio_codecs(active_format);
+ 		let video_codec = cx.new(|cx| {
+ 			ComboBox::new(5, codec_options(video_codecs), window, cx)
+@@ -175,21 +212,6 @@ impl ExportDialogContent {
+ 		});
+ 		audio_codec.update(cx, |combo, cx| combo.set_selected(Some(0), cx));
+ 
+-		// Container change → rebuild the codec lists (and re-select the
+-		// first compatible entry) so a stale incompatible codec can never
+-		// survive a format switch.
+-		// NOTE: the returned subscription is dropped immediately, so this
+-		// handler never runs; the drop is kept to preserve behavior.
+-		let _ = cx.subscribe(&format, |this, _format, event: &ComboBoxEvent, cx| {
+-			let ComboBoxEvent::Selected { value } = event;
+-			let fmt = this
+-				.formats
+-				.get(*value)
+-				.map(|(id, _, _)| *id)
+-				.unwrap_or(EXPORT_FORMAT_MP4);
+-			this.apply_format(fmt, cx);
+-		});
+-
+ 		let color = cx.new(|cx| {
+ 			let options = vec![
+ 				ComboBoxOption::new(0, i18n::tr("export.color.sdr")),
+@@ -236,6 +258,12 @@ impl ExportDialogContent {
+ 				cx,
+ 			)
+ 		});
++		let rate_control = cx.new(|cx| {
++			let options = rate_control_options(codec_supports_quality_control(initial_video_codec));
++			ComboBox::new(14, options, window, cx).with_placeholder(i18n::tr("export.rate_control"))
++		});
++		rate_control.update(cx, |combo, cx| combo.set_selected(Some(0), cx));
++
+ 		let bitrate = cx.new(|cx| {
+ 			SpinBox::new(
+ 				11,
+@@ -244,6 +272,21 @@ impl ExportDialogContent {
+ 				cx,
+ 			)
+ 		});
++		let (min_q, max_q, default_q) = codec_quality_bounds(initial_video_codec);
++		let quality = cx.new(|cx| {
++			SpinBox::new(
++				15,
++				SliderModel::new(
++					ValueKind::Integer,
++					min_q as f64,
++					max_q as f64,
++					1.0,
++					default_q as f64,
++				),
++				window,
++				cx,
++			)
++		});
+ 
+ 		let path = cx.new(|cx| {
+ 			let editor = cx.new(|cx| InputState::new(window, cx));
+@@ -260,6 +303,24 @@ impl ExportDialogContent {
+ 			ComboBox::new(13, Vec::new(), window, cx).with_placeholder(i18n::tr("export.sequence"))
+ 		});
+ 
++		// Persist subscriptions so container, codec, and rate-control changes
++		// keep the dependent dropdowns and conditional quality/bitrate row in sync.
++		let format_sub = cx.subscribe(&format, |this, _format, event: &ComboBoxEvent, cx| {
++			let ComboBoxEvent::Selected { value } = event;
++			let fmt = this
++				.formats
++				.get(*value)
++				.map(|(id, _, _)| *id)
++				.unwrap_or(EXPORT_FORMAT_MP4);
++			this.apply_format(fmt, cx);
++		});
++		let codec_sub = cx.subscribe(&video_codec, |this, _codec, _event: &ComboBoxEvent, cx| {
++			this.sync_rate_control_for_codec(cx);
++		});
++		let rc_sub = cx.subscribe(&rate_control, |_this, _rc, _event: &ComboBoxEvent, cx| {
++			cx.notify();
++		});
++
+ 		Self {
+ 			sequence,
+ 			format,
+@@ -270,11 +331,14 @@ impl ExportDialogContent {
+ 			resolution_w,
+ 			resolution_h,
+ 			frame_rate,
++			rate_control,
+ 			bitrate,
++			quality,
+ 			path,
+ 			formats,
+ 			active_format,
+ 			sequences: Vec::new(),
++			_subscriptions: vec![format_sub, codec_sub, rc_sub],
+ 		}
+ 	}
+ 
+@@ -319,9 +383,8 @@ impl ExportDialogContent {
+ 	/// the container's compatibility tables, so a codec the container cannot carry
+ 	/// is never offered; a codec id missing from the label table falls back to
+ 	/// H.264 for video and AAC for audio. Also records `fmt` as the active format
+-	/// reported by [`Self::settings`]. Callers: [`Self::new`] wires it to the
+-	/// format combo (though that subscription is currently dropped, so only direct
+-	/// calls take effect) and tests; `cx` is used to update the two combos.
++	/// reported by [`Self::settings`] and syncs rate-control / quality bounds.
++	/// Callers: [`Self::new`]'s persisted format-combo subscription and tests.
+ 	pub(crate) fn apply_format(&mut self, fmt: i32, cx: &mut Context<Self>) {
+ 		let video_codes = compatible_video_codecs(fmt);
+ 		let audio_codes = compatible_audio_codecs(fmt);
+@@ -358,14 +421,54 @@ impl ExportDialogContent {
+ 		self.audio_codec
+ 			.update(cx, |combo, cx| combo.set_selected(Some(0), cx));
+ 		self.active_format = fmt;
++		self.sync_rate_control_for_codec(cx);
++	}
++
++	/// Returns the currently selected video codec id for `active_format`.
++	pub(crate) fn active_video_codec(&self, cx: &App) -> i32 {
++		compatible_video_codecs(self.active_format)
++			.get(self.video_codec.read(cx).selected().unwrap_or(0))
++			.copied()
++			.unwrap_or(1)
++	}
++
++	/// Syncs the rate-control dropdown and quality bounds to the active video
++	/// codec. Codecs without CRF/CQP support fall back to Bitrate-only; codecs
++	/// that support quality control clamp the current quality value into the
++	/// codec's valid range (`0..=51` for H.264/H.265, `0..=63` for AV1).
++	pub(crate) fn sync_rate_control_for_codec(&mut self, cx: &mut Context<Self>) {
++		let codec = self.active_video_codec(cx);
++		let supports_quality = codec_supports_quality_control(codec);
++		let prev = self.rate_control.read(cx).selected().unwrap_or(0);
++		let next = if supports_quality { prev.min(2) } else { 0 };
++		self.rate_control.update(cx, |combo, cx| {
++			combo.set_options(rate_control_options(supports_quality), cx);
++			combo.set_selected(Some(next), cx);
++		});
++		if supports_quality {
++			let (min_q, max_q, _) = codec_quality_bounds(codec);
++			let cur = self.quality.read(cx).value().to_f64().round() as i32;
++			let clamped = cur.clamp(min_q, max_q);
++			self.quality.update(cx, |spin, cx| {
++				spin.set_model(
++					SliderModel::new(
++						ValueKind::Integer,
++						min_q as f64,
++						max_q as f64,
++						1.0,
++						clamped as f64,
++					),
++					cx,
++				);
++			});
++		}
++		cx.notify();
+ 	}
+ 
+ 	/// Returns the container-format id currently shown in the combo.
+ 	///
+ 	/// With no selection, or an index outside the format table, it falls back to
+-	/// [`EXPORT_FORMAT_MP4`]. This is the id the user picked, which may differ
+-	/// from the active format used by [`Self::settings`] when the container combo
+-	/// is switched (see [`Self::new`]).
++	/// [`EXPORT_FORMAT_MP4`].
+ 	pub fn format(&self, cx: &App) -> i32 {
+ 		let Some(selected) = self.format.read(cx).selected() else {
+ 			return EXPORT_FORMAT_MP4;
+@@ -425,10 +528,7 @@ impl ExportDialogContent {
+ 	/// container's compatible codes, so the picked ids are always valid
+ 	/// for `format`.
+ 	pub fn settings(&self, cx: &App) -> crate::oakui::engine::ExportSettings {
+-		let video_codec = compatible_video_codecs(self.active_format)
+-			.get(self.video_codec.read(cx).selected().unwrap_or(0))
+-			.copied()
+-			.unwrap_or(1);
++		let video_codec = self.active_video_codec(cx);
+ 		let audio_codec = compatible_audio_codecs(self.active_format)
+ 			.get(self.audio_codec.read(cx).selected().unwrap_or(0))
+ 			.copied()
+@@ -440,6 +540,14 @@ impl ExportDialogContent {
+ 		let size = if w > 0 && h > 0 { (w, h) } else { (0, 0) };
+ 		let frame_rate = self.frame_rate.read(cx).value().to_f64();
+ 		let video_bitrate = self.bitrate.read(cx).value().to_f64().round() as i64;
++		let rate_control = if codec_supports_quality_control(video_codec) {
++			self.rate_control.read(cx).selected().unwrap_or(0).min(2) as i32
++		} else {
++			0
++		};
++		let (min_q, max_q, _) = codec_quality_bounds(video_codec);
++		let video_quality =
++			(self.quality.read(cx).value().to_f64().round() as i32).clamp(min_q, max_q);
+ 		crate::oakui::engine::ExportSettings {
+ 			format: self.active_format,
+ 			video_codec,
+@@ -447,6 +555,8 @@ impl ExportDialogContent {
+ 			size,
+ 			frame_rate,
+ 			video_bitrate,
++			rate_control,
++			video_quality,
+ 			audio_bitrate: 0,
+ 			bit_depth: if hdr { 10 } else { 8 },
+ 			color_primaries: if hdr { 9 } else { 1 },
+@@ -483,6 +593,24 @@ pub fn compatible_audio_codecs(format: i32) -> Vec<i32> {
+ impl Render for ExportDialogContent {
+ 	fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+ 		let colors = cx.default_colors().clone();
++		let video_codec = self.active_video_codec(cx);
++		let supports_quality = codec_supports_quality_control(video_codec);
++		let rate_control = if supports_quality {
++			self.rate_control.read(cx).selected().unwrap_or(0)
++		} else {
++			0
++		};
++		let quality_row = if rate_control == 0 {
++			form_row(
++				&colors,
++				i18n::tr("export.bitrate").into(),
++				self.bitrate.clone(),
++			)
++		} else {
++			let (min_q, max_q, _) = codec_quality_bounds(video_codec);
++			let label = format!("{} ({min_q}–{max_q})", i18n::tr("export.quality"));
++			form_row(&colors, label.into(), self.quality.clone())
++		};
+ 		div()
+ 			.flex()
+ 			.flex_col()
+@@ -535,9 +663,10 @@ impl Render for ExportDialogContent {
+ 			))
+ 			.child(form_row(
+ 				&colors,
+-				i18n::tr("export.bitrate").into(),
+-				self.bitrate.clone(),
++				i18n::tr("export.rate_control").into(),
++				self.rate_control.clone(),
+ 			))
++			.child(quality_row)
+ 			.child(form_row(
+ 				&colors,
+ 				i18n::tr("export.path").into(),
+diff --git a/crates/oak-app/src/dialogs/tests.rs b/crates/oak-app/src/dialogs/tests.rs
+index db49d62db..4d42d96b7 100644
+--- a/crates/oak-app/src/dialogs/tests.rs
++++ b/crates/oak-app/src/dialogs/tests.rs
+@@ -346,6 +346,176 @@ async fn export_dialog_format_extension_and_settings(cx: &mut gpui_kit::TestAppC
+ 	.expect("window is still open");
+ }
+ 
++#[test]
++fn export_codec_quality_capabilities_and_bounds() {
++	for codec in [1, 2, 3, 18] {
++		assert!(
++			codec_supports_quality_control(codec),
++			"codec {codec} should support CRF/CQP"
++		);
++	}
++	for codec in [0, 6, 7, 10] {
++		assert!(
++			!codec_supports_quality_control(codec),
++			"codec {codec} should fall back to bitrate-only"
++		);
++	}
++	assert_eq!(codec_quality_bounds(1), (0, 51, 23));
++	assert_eq!(codec_quality_bounds(3), (0, 51, 23));
++	assert_eq!(codec_quality_bounds(18), (0, 63, 30));
++}
++
++#[gpui_kit::test]
++async fn export_dialog_rate_control_and_quality_control(cx: &mut gpui_kit::TestAppContext) {
++	cx.update(|cx| {
++		gpui_kit::init(cx);
++		cx.init_colors();
++	});
++	let window = cx.open_window(
++		gpui_kit::size(gpui_kit::px(440.0), gpui_kit::px(500.0)),
++		ExportDialogContent::new,
++	);
++	cx.run_until_parked();
++	let content = window.root(cx).expect("dialog content root");
++
++	// Default is Bitrate (0) with default H.264 quality (23).
++	let settings = cx.read(|cx| content.read(cx).settings(cx));
++	assert_eq!(settings.rate_control, 0);
++	assert_eq!(settings.video_quality, 23);
++
++	// Selecting CRF and setting quality 18 propagates into ExportSettings
++	// and renders the conditional quality row cleanly.
++	cx.update(|cx| {
++		content.update(cx, |content, cx| {
++			content
++				.rate_control
++				.update(cx, |combo, cx| combo.set_selected(Some(1), cx));
++			content
++				.quality
++				.update(cx, |spin, cx| spin.set_value(SliderValue::Integer(18), cx));
++			cx.notify();
++		});
++	});
++	cx.update_window(window.into(), |_root, window, cx| {
++		window.draw(cx).clear(cx);
++	})
++	.expect("window renders in CRF mode");
++	let settings = cx.read(|cx| content.read(cx).settings(cx));
++	assert_eq!(settings.rate_control, 1);
++	assert_eq!(settings.video_quality, 18);
++
++	// Selecting CQP and setting quality 26 propagates into ExportSettings.
++	cx.update(|cx| {
++		content.update(cx, |content, cx| {
++			content
++				.rate_control
++				.update(cx, |combo, cx| combo.set_selected(Some(2), cx));
++			content
++				.quality
++				.update(cx, |spin, cx| spin.set_value(SliderValue::Integer(26), cx));
++			cx.notify();
++		});
++	});
++	cx.update_window(window.into(), |_root, window, cx| {
++		window.draw(cx).clear(cx);
++	})
++	.expect("window renders in CQP mode");
++	let settings = cx.read(|cx| content.read(cx).settings(cx));
++	assert_eq!(settings.rate_control, 2);
++	assert_eq!(settings.video_quality, 26);
++
++	// On H.264 (0..=51), the quality SpinBox model itself clamps > 51 to 51.
++	cx.update(|cx| {
++		content.update(cx, |content, cx| {
++			content
++				.quality
++				.update(cx, |spin, cx| spin.set_value(SliderValue::Integer(60), cx));
++		});
++	});
++	assert_eq!(
++		cx.read(|cx| content.read(cx).quality.read(cx).value().to_f64().round() as i32),
++		51
++	);
++
++	// Switching to AV1 via the persisted video_codec subscription updates
++	// the SpinBox model to 0..=63 so 60 sticks; switching back to H.264
++	// clamps the SpinBox model back to 0..=51.
++	let mp4_codecs = compatible_video_codecs(EXPORT_FORMAT_MP4);
++	if let Some(av1_idx) = mp4_codecs.iter().position(|&c| c == 18) {
++		cx.update(|cx| {
++			content.update(cx, |content, cx| {
++				content.video_codec.update(cx, |combo, cx| {
++					combo.set_selected(Some(av1_idx), cx);
++					cx.emit(ComboBoxEvent::Selected { value: av1_idx });
++				});
++			});
++		});
++		cx.run_until_parked();
++		cx.update(|cx| {
++			content.update(cx, |content, cx| {
++				content
++					.quality
++					.update(cx, |spin, cx| spin.set_value(SliderValue::Integer(60), cx));
++			});
++		});
++		let settings = cx.read(|cx| content.read(cx).settings(cx));
++		assert_eq!(settings.video_codec, 18);
++		assert_eq!(settings.video_quality, 60);
++
++		// Switching back to H.264 via ComboBoxEvent clamps quality from 60 to 51.
++		let h264_idx = mp4_codecs.iter().position(|&c| c == 1).unwrap_or(0);
++		cx.update(|cx| {
++			content.update(cx, |content, cx| {
++				content.video_codec.update(cx, |combo, cx| {
++					combo.set_selected(Some(h264_idx), cx);
++					cx.emit(ComboBoxEvent::Selected { value: h264_idx });
++				});
++			});
++		});
++		cx.run_until_parked();
++		let settings = cx.read(|cx| content.read(cx).settings(cx));
++		assert_eq!(settings.video_codec, 1);
++		assert_eq!(settings.video_quality, 51);
++		assert_eq!(
++			cx.read(|cx| content.read(cx).quality.read(cx).value().to_f64().round() as i32),
++			51
++		);
++	}
++
++	// Switching to a container whose first video codec does not support
++	// CRF/CQP (DNxHD format 0) via the persisted format subscription forces
++	// rate_control back to Bitrate (0).
++	let dnxhd_idx = cx
++		.read(|cx| {
++			content
++				.read(cx)
++				.formats
++				.iter()
++				.position(|(id, _, _)| *id == 0)
++		})
++		.expect("DNxHD format listed");
++	cx.update(|cx| {
++		content.update(cx, |content, cx| {
++			content.format.update(cx, |combo, cx| {
++				combo.set_selected(Some(dnxhd_idx), cx);
++				cx.emit(ComboBoxEvent::Selected { value: dnxhd_idx });
++			});
++		});
++	});
++	cx.run_until_parked();
++	cx.update_window(window.into(), |_root, window, cx| {
++		window.draw(cx).clear(cx);
++	})
++	.expect("window renders after fallback to bitrate");
++	let settings = cx.read(|cx| content.read(cx).settings(cx));
++	assert_eq!(settings.format, 0);
++	assert_eq!(settings.rate_control, 0);
++	assert_eq!(
++		cx.read(|cx| content.read(cx).rate_control.read(cx).selected()),
++		Some(0)
++	);
++}
++
+ /// Every general-tab row writes its choice into the config store: the
+ /// backend / bit-depth / theme / proxy / decode / color / storage combos
+ /// and checkboxes, and the numeric spin boxes (value changed and
+diff --git a/crates/oak-app/src/oakui/component/controls.rs b/crates/oak-app/src/oakui/component/controls.rs
+index 8f308d86b..97be73251 100644
+--- a/crates/oak-app/src/oakui/component/controls.rs
++++ b/crates/oak-app/src/oakui/component/controls.rs
+@@ -1262,6 +1262,17 @@ impl SpinBox {
+ 		self.model.set_value(value);
+ 	}
+ 
++	/// Replaces the spin box's range/step/value model and repaints.
++	///
++	/// Closes any active direct-entry editor so stale text cannot commit
++	/// against the new bounds.
++	pub fn set_model(&mut self, model: SliderModel, cx: &mut Context<Self>) {
++		self.model = model;
++		self.edit = None;
++		self.edit_cancel = false;
++		cx.notify();
++	}
++
+ 	/// The current value.
+ 	pub fn value(&self) -> SliderValue {
+ 		self.model.value()
+diff --git a/crates/oak-app/src/oakui/engine.rs b/crates/oak-app/src/oakui/engine.rs
+index 43762930c..033203aaf 100644
+--- a/crates/oak-app/src/oakui/engine.rs
++++ b/crates/oak-app/src/oakui/engine.rs
+@@ -2070,6 +2070,11 @@ pub struct ExportSettings {
+ 	pub frame_rate: f64,
+ 	/// Video bitrate in bit/s (`0` = codec default).
+ 	pub video_bitrate: i64,
++	/// Video rate-control mode (`0` = Bitrate, `1` = CRF, `2` = CQP).
++	pub rate_control: i32,
++	/// Video quality value for CRF/CQP modes (e.g. 0..=51 for H.264/H.265,
++	/// 0..=63 for AV1; lower = higher quality).
++	pub video_quality: i32,
+ 	/// Audio bitrate in bit/s (`0` = codec default).
+ 	pub audio_bitrate: i64,
+ 	/// Bit depth: 8 → U8, 10 → U10 (SDR / HDR respectively).
+@@ -2093,6 +2098,8 @@ impl Default for ExportSettings {
+ 			size: (0, 0),
+ 			frame_rate: 0.0,
+ 			video_bitrate: 0,
++			rate_control: 0,
++			video_quality: 23,
+ 			audio_bitrate: 0,
+ 			bit_depth: 8,
+ 			color_primaries: 1,
+diff --git a/crates/oak-app/src/oakui/renderops.rs b/crates/oak-app/src/oakui/renderops.rs
+index 08db86f0b..8740acb15 100644
+--- a/crates/oak-app/src/oakui/renderops.rs
++++ b/crates/oak-app/src/oakui/renderops.rs
+@@ -857,6 +857,8 @@ pub fn encoding_params(
+ 		color_primaries: 0,
+ 		color_trc: 0,
+ 		color_space: 0,
++		video_rate_control: 0,
++		video_quality: 0,
+ 	})
+ }
+ 
+@@ -990,6 +992,8 @@ pub fn encoding_params_with_settings(
+ 		color_primaries: settings.color_primaries,
+ 		color_trc: settings.color_transfer,
+ 		color_space: settings.color_space,
++		video_rate_control: settings.rate_control,
++		video_quality: settings.video_quality,
+ 	})
+ }
+ 
+@@ -1075,4 +1079,86 @@ mod tests {
+ 		assert!(validate_geometry(1, 1, (0, 25)).is_err());
+ 		assert!(validate_geometry(1, 1, (1, 25)).is_ok());
+ 	}
++
++	#[test]
++	fn encoding_params_with_settings_forwards_rate_control_and_quality() {
++		let project = super::super::graphops::create_project();
++		let seq = super::super::graphops::create_sequence(&project, "ExportRateControlSeq");
++		let out_path = path::Path::new("out.mp4");
++
++		// Default container-only helper leaves rate control in Bitrate (0) with quality 0.
++		let default_params = encoding_params(&project, seq, 2, out_path, None, 100)
++			.expect("default MP4 encoding params");
++		assert_eq!(default_params.video_rate_control, 0);
++		assert_eq!(default_params.video_quality, 0);
++		assert_eq!(default_params.video_bit_rate, 0);
++
++		// Bitrate mode forwards video_bitrate and rate_control = 0.
++		let bitrate_settings = oakui::engine::ExportSettings {
++			format: 2,
++			video_codec: 1,
++			audio_codec: 12,
++			video_bitrate: 12_000_000,
++			rate_control: 0,
++			video_quality: 23,
++			..Default::default()
++		};
++		let bitrate_params =
++			encoding_params_with_settings(&project, seq, &bitrate_settings, out_path, None, 100)
++				.expect("Bitrate encoding params");
++		assert_eq!(bitrate_params.video_rate_control, 0);
++		assert_eq!(bitrate_params.video_quality, 23);
++		assert_eq!(bitrate_params.video_bit_rate, 12_000_000);
++
++		// CRF mode forwards rate_control = 1 and video_quality; video_bit_rate is
++		// passed through untouched (the codec layer decides whether to apply it).
++		let crf_settings = oakui::engine::ExportSettings {
++			rate_control: 1,
++			video_quality: 18,
++			..bitrate_settings.clone()
++		};
++		let crf_params =
++			encoding_params_with_settings(&project, seq, &crf_settings, out_path, None, 100)
++				.expect("CRF encoding params");
++		assert_eq!(crf_params.video_rate_control, 1);
++		assert_eq!(crf_params.video_quality, 18);
++		assert_eq!(crf_params.video_bit_rate, 12_000_000);
++
++		// CQP mode forwards rate_control = 2 and video_quality (including non-zero bitrate).
++		let cqp_settings = oakui::engine::ExportSettings {
++			video_bitrate: 8_000_000,
++			rate_control: 2,
++			video_quality: 26,
++			..bitrate_settings.clone()
++		};
++		let cqp_params =
++			encoding_params_with_settings(&project, seq, &cqp_settings, out_path, None, 100)
++				.expect("CQP encoding params");
++		assert_eq!(cqp_params.video_rate_control, 2);
++		assert_eq!(cqp_params.video_quality, 26);
++		assert_eq!(cqp_params.video_bit_rate, 8_000_000);
++
++		// AV1 in WebM (format = 12): quality upper bound (63 > H.264/H.265 max 51) is forwarded unmodified.
++		let av1_settings = oakui::engine::ExportSettings {
++			format: 12,
++			video_codec: 18,
++			rate_control: 1,
++			video_quality: 63,
++			..bitrate_settings
++		};
++		let av1_params = encoding_params_with_settings(
++			&project,
++			seq,
++			&av1_settings,
++			path::Path::new("out.webm"),
++			None,
++			100,
++		)
++		.expect("AV1 CRF encoding params");
++		assert_eq!(av1_params.format, 12);
++		assert_eq!(av1_params.video_codec, 18);
++		assert_eq!(av1_params.video_rate_control, 1);
++		assert_eq!(av1_params.video_quality, 63);
++		assert_eq!(av1_params.video_bit_rate, 12_000_000);
++	}
+ }
+-- 
+2.56.0.windows.4
+
+
+From 8b45bf958a9ed4b182fce9093c3ec1c00dde02be Mon Sep 17 00:00:00 2001
+From: liangsheng12333 <liangshengsheng06@gmail.com>
+Date: Sat, 28 Nov 2026 12:49:47 +0800
+Subject: [PATCH 2/2] chore(deps): bump quercus-engine submodule for video rate
+ control
+
+---
+ quercus-engine | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/quercus-engine b/quercus-engine
+index 97c075c52..53f4d33ad 160000
+--- a/quercus-engine
++++ b/quercus-engine
+@@ -1 +1 @@
+-Subproject commit 97c075c52ccb577c0b6ba96a5f8cc9e1e06b3952
++Subproject commit 53f4d33ad0d05655248bf3c7419c0df81a7da8f4
+-- 
+2.56.0.windows.4
+

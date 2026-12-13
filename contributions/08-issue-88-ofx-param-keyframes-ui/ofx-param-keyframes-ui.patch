@@ -1,0 +1,5563 @@
+From e0b3200f512bb4331f85a58f6ddc3e5dd3371315 Mon Sep 17 00:00:00 2001
+From: liangsheng12333 <liangshengsheng06@gmail.com>
+Date: Mon, 30 Nov 2026 15:49:20 +0800
+Subject: [PATCH 1/3] chore(deps): bump quercus-engine submodule for OFX
+ parameter keyframes
+
+---
+ quercus-engine | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/quercus-engine b/quercus-engine
+index 53f4d33ad..b402df72f 160000
+--- a/quercus-engine
++++ b/quercus-engine
+@@ -1 +1 @@
+-Subproject commit 53f4d33ad0d05655248bf3c7419c0df81a7da8f4
++Subproject commit b402df72fe253bfd304104e0a02725a7ccdb2980
+-- 
+2.56.0.windows.4
+
+
+From 2a6e0f39652063cfd455036c62df14e652a8aa0a Mon Sep 17 00:00:00 2001
+From: liangsheng12333 <liangshengsheng06@gmail.com>
+Date: Mon, 30 Nov 2026 15:49:20 +0800
+Subject: [PATCH 2/3] feat(ofx): expose ordinary parameter keyframes in effects
+ panel (#88)
+
+---
+ assets/i18n/de.yaml                           |    4 +
+ assets/i18n/en-US.yaml                        |    4 +
+ assets/i18n/es.yaml                           |    4 +
+ assets/i18n/fr.yaml                           |    4 +
+ assets/i18n/ja.yaml                           |    4 +
+ assets/i18n/pt.yaml                           |    4 +
+ assets/i18n/ru.yaml                           |    4 +
+ assets/i18n/zh-CN.yaml                        |    4 +
+ .../oak-app/src/oakui/component/controls.rs   |   15 +
+ crates/oak-app/src/oakui/effectchain.rs       |  513 ++++--
+ crates/oak-app/src/oakui/engine.rs            |  164 ++
+ crates/oak-app/src/oakui/mock.rs              |  587 +++++--
+ crates/oak-app/src/oakui/mod.rs               |    6 +-
+ crates/oak-app/src/oakui/real.rs              |  161 +-
+ crates/oak-app/src/panels/ofx_params.rs       | 1075 ++++++++++++-
+ crates/oak-app/src/panels/ofx_params/tests.rs | 1416 +++++++++++++++++
+ .../oak-app/src/widgets/curve_editor/mod.rs   |   96 +-
+ .../oak-app/src/widgets/curve_editor/tests.rs |  186 +++
+ crates/oak-app/src/widgets/glyphs.rs          |   18 +
+ crates/oak-app/src/widgets/keyable.rs         |   10 +-
+ 20 files changed, 3898 insertions(+), 381 deletions(-)
+
+diff --git a/assets/i18n/de.yaml b/assets/i18n/de.yaml
+index ec99fc942..aba74171a 100644
+--- a/assets/i18n/de.yaml
++++ b/assets/i18n/de.yaml
+@@ -732,6 +732,10 @@
+ "ofx.color.pick_viewer": "Aus dem Viewer auswählen"
+ "ofx.color.mode_rgb": "RGB"
+ "ofx.color.mode_hsv": "HSV"
++"ofx.keyframe.curve_title": "Animationskurve"
++"ofx.keyframe.interp_hold": "Halten"
++"ofx.keyframe.interp_linear": "Linear"
++"ofx.keyframe.interp_bezier": "Bezier"
+ "dialog.cancel": "Abbrechen"
+ "dialog.close": "Schließen"
+ "dialog.ok": "OK"
+diff --git a/assets/i18n/en-US.yaml b/assets/i18n/en-US.yaml
+index 01bdb27aa..bb272e6ed 100644
+--- a/assets/i18n/en-US.yaml
++++ b/assets/i18n/en-US.yaml
+@@ -730,6 +730,10 @@
+ "ofx.color.pick_viewer": "Pick from viewer"
+ "ofx.color.mode_rgb": "RGB"
+ "ofx.color.mode_hsv": "HSV"
++"ofx.keyframe.curve_title": "Animation Curve"
++"ofx.keyframe.interp_hold": "Hold"
++"ofx.keyframe.interp_linear": "Linear"
++"ofx.keyframe.interp_bezier": "Bezier"
+ "dialog.cancel": "Cancel"
+ "dialog.close": "Close"
+ "dialog.ok": "OK"
+diff --git a/assets/i18n/es.yaml b/assets/i18n/es.yaml
+index 5cc46b4e5..c80133d9b 100644
+--- a/assets/i18n/es.yaml
++++ b/assets/i18n/es.yaml
+@@ -732,6 +732,10 @@
+ "ofx.color.pick_viewer": "Seleccionar del visor"
+ "ofx.color.mode_rgb": "RGB"
+ "ofx.color.mode_hsv": "HSV"
++"ofx.keyframe.curve_title": "Curva de animación"
++"ofx.keyframe.interp_hold": "Mantener"
++"ofx.keyframe.interp_linear": "Lineal"
++"ofx.keyframe.interp_bezier": "Bézier"
+ "dialog.cancel": "Cancelar"
+ "dialog.close": "Cerrar"
+ "dialog.ok": "Aceptar"
+diff --git a/assets/i18n/fr.yaml b/assets/i18n/fr.yaml
+index cd7fe0eca..b7ede5f19 100644
+--- a/assets/i18n/fr.yaml
++++ b/assets/i18n/fr.yaml
+@@ -732,6 +732,10 @@
+ "ofx.color.pick_viewer": "Choisir dans le visualiseur"
+ "ofx.color.mode_rgb": "RGB"
+ "ofx.color.mode_hsv": "HSV"
++"ofx.keyframe.curve_title": "Courbe d'animation"
++"ofx.keyframe.interp_hold": "Maintenir"
++"ofx.keyframe.interp_linear": "Linéaire"
++"ofx.keyframe.interp_bezier": "Bézier"
+ "dialog.cancel": "Annuler"
+ "dialog.close": "Fermer"
+ "dialog.ok": "OK"
+diff --git a/assets/i18n/ja.yaml b/assets/i18n/ja.yaml
+index 0adc52f8c..16da1e02e 100644
+--- a/assets/i18n/ja.yaml
++++ b/assets/i18n/ja.yaml
+@@ -732,6 +732,10 @@
+ "ofx.color.pick_viewer": "ビューアから拾う"
+ "ofx.color.mode_rgb": "RGB"
+ "ofx.color.mode_hsv": "HSV"
++"ofx.keyframe.curve_title": "アニメーションカーブ"
++"ofx.keyframe.interp_hold": "ホールド"
++"ofx.keyframe.interp_linear": "リニア"
++"ofx.keyframe.interp_bezier": "ベジェ"
+ "dialog.cancel": "キャンセル"
+ "dialog.close": "閉じる"
+ "dialog.ok": "OK"
+diff --git a/assets/i18n/pt.yaml b/assets/i18n/pt.yaml
+index 7a2c72c82..6f124f0d3 100644
+--- a/assets/i18n/pt.yaml
++++ b/assets/i18n/pt.yaml
+@@ -732,6 +732,10 @@
+ "ofx.color.pick_viewer": "Escolher do visualizador"
+ "ofx.color.mode_rgb": "RGB"
+ "ofx.color.mode_hsv": "HSV"
++"ofx.keyframe.curve_title": "Curva de animação"
++"ofx.keyframe.interp_hold": "Manter"
++"ofx.keyframe.interp_linear": "Linear"
++"ofx.keyframe.interp_bezier": "Bézier"
+ "dialog.cancel": "Cancelar"
+ "dialog.close": "Fechar"
+ "dialog.ok": "OK"
+diff --git a/assets/i18n/ru.yaml b/assets/i18n/ru.yaml
+index 1ffa3b712..9d35bd665 100644
+--- a/assets/i18n/ru.yaml
++++ b/assets/i18n/ru.yaml
+@@ -732,6 +732,10 @@
+ "ofx.color.pick_viewer": "Выбрать из просмотрщика"
+ "ofx.color.mode_rgb": "RGB"
+ "ofx.color.mode_hsv": "HSV"
++"ofx.keyframe.curve_title": "Кривая анимации"
++"ofx.keyframe.interp_hold": "Удержание"
++"ofx.keyframe.interp_linear": "Линейная"
++"ofx.keyframe.interp_bezier": "Безье"
+ "dialog.cancel": "Отмена"
+ "dialog.close": "Закрыть"
+ "dialog.ok": "ОК"
+diff --git a/assets/i18n/zh-CN.yaml b/assets/i18n/zh-CN.yaml
+index 25d7b03f8..649ce97eb 100644
+--- a/assets/i18n/zh-CN.yaml
++++ b/assets/i18n/zh-CN.yaml
+@@ -730,6 +730,10 @@
+ "ofx.color.pick_viewer": "从画面取色"
+ "ofx.color.mode_rgb": "RGB"
+ "ofx.color.mode_hsv": "HSV"
++"ofx.keyframe.curve_title": "动画曲线"
++"ofx.keyframe.interp_hold": "保持"
++"ofx.keyframe.interp_linear": "线性"
++"ofx.keyframe.interp_bezier": "贝塞尔"
+ "dialog.cancel": "取消"
+ "dialog.close": "关闭"
+ "dialog.ok": "确定"
+diff --git a/crates/oak-app/src/oakui/component/controls.rs b/crates/oak-app/src/oakui/component/controls.rs
+index 97be73251..27b86b4bf 100644
+--- a/crates/oak-app/src/oakui/component/controls.rs
++++ b/crates/oak-app/src/oakui/component/controls.rs
+@@ -207,6 +207,11 @@ impl Slider {
+ 		self.model.value()
+ 	}
+ 
++	/// Whether `value` falls within this slider's configured `[min, max]` range.
++	pub fn in_range(&self, value: f64) -> bool {
++		self.model.in_range(value)
++	}
++
+ 	/// Whether a drag is in flight (the params panel skips its
+ 	/// engine-snapshot re-sync while it is — otherwise the read-back value
+ 	/// fights the pointer and the thumb stops following).
+@@ -1278,6 +1283,16 @@ impl SpinBox {
+ 		self.model.value()
+ 	}
+ 
++	/// Whether `value` falls within this spin box's configured `[min, max]` range.
++	pub fn in_range(&self, value: f64) -> bool {
++		self.model.in_range(value)
++	}
++
++	/// Whether the direct-entry numeric text box is currently open.
++	pub fn is_editing(&self) -> bool {
++		self.edit.is_some()
++	}
++
+ 	/// Emits a value-changed event when the model actually moved.
+ 	///
+ 	/// A `false` `changed` is a no-op (no event, no repaint), so gestures that
+diff --git a/crates/oak-app/src/oakui/effectchain.rs b/crates/oak-app/src/oakui/effectchain.rs
+index 819d9470c..75767da5c 100644
+--- a/crates/oak-app/src/oakui/effectchain.rs
++++ b/crates/oak-app/src/oakui/effectchain.rs
+@@ -248,18 +248,156 @@ fn group_rank(group: &str) -> Option<usize> {
+ /// scalar value is decoded into an [`super::engine::EffectValue`] and its
+ /// properties are carried over verbatim, so the result is fully owned and
+ /// safe to keep after the snapshot is dropped.
++/// Converts an SDK [`quercus_engine_rs::editor::KeyframeInterpolation`] into
++/// [`super::engine::EffectKeyframeInterpolation`].
++impl From<quercus_engine_rs::editor::KeyframeInterpolation>
++	for super::engine::EffectKeyframeInterpolation
++{
++	fn from(value: quercus_engine_rs::editor::KeyframeInterpolation) -> Self {
++		match value {
++			quercus_engine_rs::editor::KeyframeInterpolation::Hold => Self::Hold,
++			quercus_engine_rs::editor::KeyframeInterpolation::Linear => Self::Linear,
++			quercus_engine_rs::editor::KeyframeInterpolation::Bezier => Self::Bezier,
++		}
++	}
++}
++
++/// Converts [`super::engine::EffectKeyframeInterpolation`] into the SDK
++/// [`quercus_engine_rs::editor::KeyframeInterpolation`].
++impl From<super::engine::EffectKeyframeInterpolation>
++	for quercus_engine_rs::editor::KeyframeInterpolation
++{
++	fn from(value: super::engine::EffectKeyframeInterpolation) -> Self {
++		match value {
++			super::engine::EffectKeyframeInterpolation::Hold => Self::Hold,
++			super::engine::EffectKeyframeInterpolation::Linear => Self::Linear,
++			super::engine::EffectKeyframeInterpolation::Bezier => Self::Bezier,
++		}
++	}
++}
++
++/// Maps a rational timestamp in seconds to the nearest integer frame on
++/// timebase `(num, den)` seconds per frame.
++pub fn rational_to_frame_nearest(
++	r: quercus_engine_rs::types::Rational,
++	tb: (i64, i64),
++) -> crate::widgets::timeline::Frame {
++	let num = i128::from(r.num) * i128::from(tb.1);
++	let den = i128::from(r.den) * i128::from(tb.0);
++	if den <= 0 || tb.0 <= 0 || tb.1 <= 0 {
++		return crate::widgets::timeline::Frame(0);
++	}
++	let half = den / 2;
++	let rounded = if num >= 0 {
++		(num + half) / den
++	} else {
++		(num - half) / den
++	};
++	crate::widgets::timeline::Frame(rounded as i64)
++}
++
++/// Decodes an SDK POD [`quercus_engine_rs::node::NodeValue`] into an
++/// inspector [`super::engine::EffectValue`].
++fn decode_pod_value(value: quercus_engine_rs::node::NodeValue) -> super::engine::EffectValue {
++	use super::engine::EffectValue;
++	match value.kind {
++		1 => EffectValue::Int(value.num),
++		2 => EffectValue::Float(value.f[0]),
++		3 => EffectValue::Boolean(value.num != 0),
++		5 => EffectValue::Color(value.f),
++		6 => EffectValue::Vec2([value.f[0], value.f[1]]),
++		7 => EffectValue::Vec3([value.f[0], value.f[1], value.f[2]]),
++		8 => EffectValue::Vec4(value.f),
++		16 => EffectValue::Combo(value.num),
++		kind => EffectValue::Unsupported(format!("POD kind {kind}")),
++	}
++}
++
++/// Converts a [`quercus_engine_rs::editor::ParameterValue`] into an inspector
++/// [`super::engine::EffectValue`].
++fn decode_parameter_value(
++	value: &quercus_engine_rs::editor::ParameterValue,
++	kind: quercus_engine_rs::editor::ParameterValueType,
++) -> super::engine::EffectValue {
++	use super::engine::EffectValue;
++	use quercus_engine_rs::editor::ParameterValueType;
++	if kind == ParameterValueType::PushButton {
++		return EffectValue::PushButton;
++	}
++	if let Some(text) = &value.text {
++		return if kind == ParameterValueType::StrCombo {
++			EffectValue::StrCombo(text.clone())
++		} else {
++			EffectValue::Text(text.clone())
++		};
++	}
++	value.pod.map(decode_pod_value).unwrap_or(EffectValue::None)
++}
++
++/// Encodes a writable [`super::engine::EffectValue`] as an SDK POD
++/// [`quercus_engine_rs::node::NodeValue`].
++fn pod_from_effect_value(
++	value: &super::engine::EffectValue,
++) -> Result<quercus_engine_rs::node::NodeValue, String> {
++	use super::engine::EffectValue as In;
++	use quercus_engine_rs::node::NodeValue;
++	fn pod(kind: i32, num: i64, values: &[f64]) -> NodeValue {
++		let mut out = NodeValue {
++			kind,
++			num,
++			..NodeValue::default()
++		};
++		out.f[..values.len()].copy_from_slice(values);
++		out
++	}
++	match value {
++		In::Int(v) => Ok(pod(1, *v, &[])),
++		In::Float(v) => Ok(pod(2, 0, &[*v])),
++		In::Color(v) => Ok(pod(5, 0, v)),
++		In::Boolean(v) => Ok(pod(3, *v as i64, &[])),
++		In::Vec2(v) => Ok(pod(6, 0, v)),
++		In::Vec3(v) => Ok(pod(7, 0, v)),
++		In::Vec4(v) => Ok(pod(8, 0, v)),
++		In::Combo(v) => Ok(pod(16, *v, &[])),
++		In::Text(_) | In::StrCombo(_) => Err("text parameters do not use POD values".into()),
++		In::PushButton => Err("push-button parameters have no value".into()),
++		In::None => Err("a null parameter value is not writable".into()),
++		In::Binary(_) => Err("binary parameters are not writable through this DTO".into()),
++		In::Unsupported(_) => Err("unsupported parameter values are read-only".into()),
++	}
++}
++
++/// Converts an SDK parameter snapshot into inspector-owned DTOs without
++/// time-based evaluation (static snapshot).
+ pub fn params_from_sdk(
+ 	snapshot: &quercus_engine_rs::editor::ParameterSnapshot,
+ 	type_id: &str,
+ ) -> Vec<super::engine::EffectParam> {
+-	use super::engine::{EffectValue, EffectValueType};
+-	use quercus_engine_rs::editor::{ParameterValue, ParameterValueType};
++	params_from_sdk_at(
++		snapshot,
++		type_id,
++		None,
++		quercus_engine_rs::node::NodeId::from_raw(0),
++		None,
++		(1, 25),
++	)
++}
++
++/// Converts an SDK parameter snapshot into inspector-owned DTOs, evaluating
++/// animated parameters at `time` (when provided) and populating each
++/// parameter's ordinary keyframe track using `tb` `(num, den)` seconds/frame.
++pub fn params_from_sdk_at(
++	snapshot: &quercus_engine_rs::editor::ParameterSnapshot,
++	type_id: &str,
++	project: Option<&quercus_engine_rs::node::Project>,
++	node: quercus_engine_rs::node::NodeId,
++	time: Option<quercus_engine_rs::types::Rational>,
++	tb: (i64, i64),
++) -> Vec<super::engine::EffectParam> {
++	use super::engine::{EffectKeyframe, EffectValue, EffectValueType};
++	use quercus_engine_rs::editor::ParameterValueType;
+ 
+ 	/// Maps an SDK [`ParameterValueType`] to the inspector's value type.
+-	///
+-	/// `value` is the parameter's declared type. Variants without a distinct
+-	/// inspector representation (`None` and the open-ended `Other`) collapse
+-	/// to `EffectValueType::None`; every concrete kind maps one-to-one.
+ 	fn value_type(value: ParameterValueType) -> EffectValueType {
+ 		use EffectValueType as Out;
+ 		use ParameterValueType as In;
+@@ -288,54 +426,11 @@ pub fn params_from_sdk(
+ 		}
+ 	}
+ 
+-	/// Decodes an SDK POD value into an inspector [`EffectValue`].
+-	///
+-	/// `value.kind` is the SDK node-value discriminant: 1 int, 2 float, 3 bool
+-	/// (non-zero is true), 5 color (4 floats), 6/7/8 vec2/vec3/vec4, 16 combo
+-	/// (integer index). Any other kind becomes `EffectValue::Unsupported`
+-	/// carrying the kind number, which the inspector renders as read-only
+-	/// instead of guessing a shape.
+-	fn pod_value(value: quercus_engine_rs::node::NodeValue) -> EffectValue {
+-		match value.kind {
+-			1 => EffectValue::Int(value.num),
+-			2 => EffectValue::Float(value.f[0]),
+-			3 => EffectValue::Boolean(value.num != 0),
+-			5 => EffectValue::Color(value.f),
+-			6 => EffectValue::Vec2([value.f[0], value.f[1]]),
+-			7 => EffectValue::Vec3([value.f[0], value.f[1], value.f[2]]),
+-			8 => EffectValue::Vec4(value.f),
+-			16 => EffectValue::Combo(value.num),
+-			kind => EffectValue::Unsupported(format!("POD kind {kind}")),
+-		}
+-	}
+-
+-	fn property_value(value: &ParameterValue) -> EffectValue {
++	fn property_value(value: &quercus_engine_rs::editor::ParameterValue) -> EffectValue {
+ 		if let Some(text) = &value.text {
+ 			return EffectValue::Text(text.clone());
+ 		}
+-		value.pod.map(pod_value).unwrap_or(EffectValue::None)
+-	}
+-
+-	/// Converts one SDK [`ParameterValue`] into the inspector's
+-	/// [`EffectValue`].
+-	///
+-	/// `kind` decides the shape: `PushButton` always yields
+-	/// `EffectValue::PushButton` (the stored value is irrelevant), text values
+-	/// become `StrCombo` for `ParameterValueType::StrCombo` and `Text`
+-	/// otherwise, and packed values are decoded by [`pod`]. A value with
+-	/// neither text nor POD data yields `EffectValue::None`.
+-	fn parameter_value(value: &ParameterValue, kind: ParameterValueType) -> EffectValue {
+-		if kind == ParameterValueType::PushButton {
+-			return EffectValue::PushButton;
+-		}
+-		if let Some(text) = &value.text {
+-			return if kind == ParameterValueType::StrCombo {
+-				EffectValue::StrCombo(text.clone())
+-			} else {
+-				EffectValue::Text(text.clone())
+-			};
+-		}
+-		value.pod.map(pod_value).unwrap_or(EffectValue::None)
++		value.pod.map(decode_pod_value).unwrap_or(EffectValue::None)
+ 	}
+ 
+ 	let builtin = quercus_engine_rs::effect::factory_entries()
+@@ -370,128 +465,278 @@ pub fn params_from_sdk(
+ 			{
+ 				properties.push(("multiline".into(), EffectValue::Boolean(true)));
+ 			}
++			let keyframes: Vec<EffectKeyframe> = param
++				.track(-1)
++				.unwrap_or(&[])
++				.iter()
++				.map(|key| EffectKeyframe {
++					frame: rational_to_frame_nearest(key.time, tb),
++					time_num: key.time.num,
++					time_den: key.time.den,
++					value: decode_parameter_value(&key.value, param.value_type),
++					interpolation: key.interpolation.into(),
++					bezier_in: key.bezier_in,
++					bezier_out: key.bezier_out,
++				})
++				.collect();
++			let evaluated = if !keyframes.is_empty() {
++				time.and_then(|t| {
++					project.and_then(|p| p.value_at_time(node, &param.input_id, -1, t))
++				})
++				.filter(|pod| pod.kind != 0)
++				.map(decode_pod_value)
++			} else {
++				None
++			};
++			let value = evaluated.unwrap_or_else(|| {
++				param
++					.scalar_value()
++					.map(|value| decode_parameter_value(value, param.value_type))
++					.unwrap_or(EffectValue::None)
++			});
+ 			super::engine::EffectParam {
+ 				input_id: param.input_id.clone(),
+ 				display_name,
+ 				value_type: value_type(param.value_type),
+-				value: param
+-					.scalar_value()
+-					.map(|value| parameter_value(value, param.value_type))
+-					.unwrap_or(EffectValue::None),
++				value,
+ 				flags: param.flags,
+ 				properties,
++				keyframes,
+ 			}
+ 		})
+ 		.collect()
+ }
+ 
++/// Returns whether an SDK parameter is an ordinary keyframable scalar/vector/color.
++fn sdk_param_is_keyframable(param: &quercus_engine_rs::editor::Parameter) -> bool {
++	use quercus_engine_rs::editor::ParameterValueType as T;
++	param.flags & super::engine::input_flags::NOT_KEYFRAMABLE == 0
++		&& param.flags & super::engine::input_flags::ARRAY == 0
++		&& matches!(
++			param.value_type,
++			T::Int | T::Float | T::Vec2 | T::Vec3 | T::Vec4 | T::Color
++		)
++}
++
++/// Resolves the rational timestamp stored on `param` for `frame`, falling
++/// back to `default_time` when no existing keyframe matches `frame`.
++fn resolve_key_time_for_frame(
++	session: &quercus_engine_rs::editor::EditorSession,
++	node: quercus_engine_rs::node::NodeId,
++	input_id: &str,
++	default_time: quercus_engine_rs::types::Rational,
++	frame: crate::widgets::timeline::Frame,
++	tb: (i64, i64),
++) -> quercus_engine_rs::types::Rational {
++	let Some(snapshot) = session.parameters(node) else {
++		return default_time;
++	};
++	let Some(param) = snapshot.get(input_id) else {
++		return default_time;
++	};
++	let Some(track) = param.track(-1) else {
++		return default_time;
++	};
++	if let Some(exact) = track.iter().find(|k| k.time == default_time) {
++		return exact.time;
++	}
++	if let Some(nearest) = track
++		.iter()
++		.find(|k| rational_to_frame_nearest(k.time, tb) == frame)
++	{
++		return nearest.time;
++	}
++	default_time
++}
++
+ /// Writes one app parameter value through the session's native command ABI.
+ ///
+-/// `session` is the open editor session, `node` the effect node, `input_id`
+-/// the SDK input key and `value` the inspector DTO value to store. POD kinds
+-/// become `EditCommand::SetNodeStandardValue` (element `-1`, i.e. the whole
+-/// input), text and string-combo values become `SetNodeTextValue`, and
+-/// `PushButton` becomes `PushNodeButton` (a trigger that stores nothing). The
+-/// command is executed immediately, so the edit lands on the undo stack as one
+-/// entry.
+-///
+-/// # Errors
+-///
+-/// Returns a message when the value is not writable through this DTO
+-/// (`None`, `Binary`, `Unsupported`), or the session's error when the command
+-/// fails.
+-pub fn set_sdk_input_value(
++/// Static parameters update their standard value; animated parameters update
++/// or insert a keyframe at `time` via `EditCommand::SetNodeValueAtTime`.
++pub fn set_sdk_input_value_at_time(
+ 	session: &quercus_engine_rs::editor::EditorSession,
+ 	node: quercus_engine_rs::node::NodeId,
+ 	input_id: &str,
++	time: quercus_engine_rs::types::Rational,
++	frame: crate::widgets::timeline::Frame,
++	tb: (i64, i64),
+ 	value: super::engine::EffectValue,
+ ) -> Result<(), String> {
+ 	use super::engine::EffectValue as In;
+-	use quercus_engine_rs::node::NodeValue;
+-	/// Builds a POD node value of `kind` with the scalar `num` and up to four
+-	/// float components.
+-	///
+-	/// `values` fills the leading slots of `NodeValue::f`; the remaining slots
+-	/// keep their defaults. Used by [`set_sdk_input_value`] to hand the
+-	/// inspector DTO value to the native command ABI.
+-	///
+-	/// # Panics
+-	///
+-	/// Panics when `values` has more than four entries (the size of
+-	/// `NodeValue::f`).
+-	fn pod(kind: i32, num: i64, values: &[f64]) -> NodeValue {
+-		let mut value = NodeValue {
+-			kind,
+-			num,
+-			..NodeValue::default()
+-		};
+-		value.f[..values.len()].copy_from_slice(values);
+-		value
+-	}
+ 	let command = match value {
+-		In::Int(value) => EditCommand::SetNodeStandardValue {
+-			node,
+-			input_id: input_id.into(),
+-			element: -1,
+-			value: pod(1, value, &[]),
+-		},
+-		In::Float(value) => EditCommand::SetNodeStandardValue {
++		In::Text(text) | In::StrCombo(text) => EditCommand::SetNodeTextValue {
+ 			node,
+ 			input_id: input_id.into(),
+ 			element: -1,
+-			value: pod(2, 0, &[value]),
++			value: text,
+ 		},
+-		In::Color(value) => EditCommand::SetNodeStandardValue {
+-			node,
+-			input_id: input_id.into(),
+-			element: -1,
+-			value: pod(5, 0, &value),
+-		},
+-		In::Text(value) | In::StrCombo(value) => EditCommand::SetNodeTextValue {
+-			node,
+-			input_id: input_id.into(),
+-			element: -1,
+-			value,
+-		},
+-		In::Boolean(value) => EditCommand::SetNodeStandardValue {
++		In::PushButton => EditCommand::PushNodeButton {
+ 			node,
+ 			input_id: input_id.into(),
+-			element: -1,
+-			value: pod(3, value as i64, &[]),
+ 		},
+-		In::Vec2(value) => EditCommand::SetNodeStandardValue {
++		other => {
++			let pod = pod_from_effect_value(&other)?;
++			let target_time = resolve_key_time_for_frame(session, node, input_id, time, frame, tb);
++			EditCommand::SetNodeValueAtTime {
++				node,
++				input_id: input_id.into(),
++				element: -1,
++				time: target_time,
++				value: pod,
++			}
++		}
++	};
++	session.execute(command).map(|_| ())
++}
++
++/// Inserts or updates a keyframe on an animatable ordinary parameter.
++#[allow(clippy::too_many_arguments)]
++pub fn upsert_sdk_keyframe(
++	session: &quercus_engine_rs::editor::EditorSession,
++	node: quercus_engine_rs::node::NodeId,
++	input_id: &str,
++	time: quercus_engine_rs::types::Rational,
++	frame: crate::widgets::timeline::Frame,
++	tb: (i64, i64),
++	value: super::engine::EffectValue,
++	interpolation: super::engine::EffectKeyframeInterpolation,
++	bezier_in: (f64, f64),
++	bezier_out: (f64, f64),
++) -> Result<(), String> {
++	let snapshot = session
++		.parameters(node)
++		.ok_or_else(|| "keyframe: effect node not found".to_string())?;
++	let param = snapshot
++		.get(input_id)
++		.ok_or_else(|| format!("keyframe: unknown input \"{input_id}\""))?;
++	if !sdk_param_is_keyframable(param) {
++		return Err(format!(
++			"keyframe: parameter \"{input_id}\" is not keyframable"
++		));
++	}
++	let pod = pod_from_effect_value(&value)?;
++	let target_time = resolve_key_time_for_frame(session, node, input_id, time, frame, tb);
++	session
++		.execute(EditCommand::UpsertNodeKeyframe {
+ 			node,
+ 			input_id: input_id.into(),
+ 			element: -1,
+-			value: pod(6, 0, &value),
+-		},
+-		In::Vec3(value) => EditCommand::SetNodeStandardValue {
++			time: target_time,
++			value: pod,
++			interpolation: interpolation.into(),
++			bezier_in,
++			bezier_out,
++		})
++		.map(|_| ())
++}
++
++/// Deletes the keyframe at `frame` / `time` on an animatable parameter.
++pub fn remove_sdk_keyframe(
++	session: &quercus_engine_rs::editor::EditorSession,
++	node: quercus_engine_rs::node::NodeId,
++	input_id: &str,
++	time: quercus_engine_rs::types::Rational,
++	frame: crate::widgets::timeline::Frame,
++	tb: (i64, i64),
++) -> Result<(), String> {
++	let snapshot = session
++		.parameters(node)
++		.ok_or_else(|| "keyframe: effect node not found".to_string())?;
++	let param = snapshot
++		.get(input_id)
++		.ok_or_else(|| format!("keyframe: unknown input \"{input_id}\""))?;
++	if !sdk_param_is_keyframable(param) {
++		return Err(format!(
++			"keyframe: parameter \"{input_id}\" is not keyframable"
++		));
++	}
++	let target_time = resolve_key_time_for_frame(session, node, input_id, time, frame, tb);
++	session
++		.execute(EditCommand::RemoveNodeKeyframe {
+ 			node,
+ 			input_id: input_id.into(),
+ 			element: -1,
+-			value: pod(7, 0, &value),
+-		},
+-		In::Vec4(value) => EditCommand::SetNodeStandardValue {
++			time: target_time,
++		})
++		.map(|_| ())
++}
++
++/// RAII guard for wrapping multi-command keyframe edits in one undo entry.
++struct UndoGroupGuard(bool);
++
++impl UndoGroupGuard {
++	fn begin(name: &str) -> Self {
++		Self(quercus_engine_rs::node::undo_group_begin(name))
++	}
++}
++
++impl Drop for UndoGroupGuard {
++	fn drop(&mut self) {
++		if self.0 {
++			let _ = quercus_engine_rs::node::undo_group_end();
++		}
++	}
++}
++
++/// Replaces the keyframe track of `input_id` as a single undoable group.
++pub fn replace_sdk_keyframes(
++	session: &quercus_engine_rs::editor::EditorSession,
++	node: quercus_engine_rs::node::NodeId,
++	input_id: &str,
++	keyframes: &[super::engine::EffectKeyframe],
++	tb: (i64, i64),
++) -> Result<(), String> {
++	let snapshot = session
++		.parameters(node)
++		.ok_or_else(|| "keyframe: effect node not found".to_string())?;
++	let param = snapshot
++		.get(input_id)
++		.ok_or_else(|| format!("keyframe: unknown input \"{input_id}\""))?;
++	if !sdk_param_is_keyframable(param) {
++		return Err(format!(
++			"keyframe: parameter \"{input_id}\" is not keyframable"
++		));
++	}
++	let old_times: Vec<quercus_engine_rs::types::Rational> = param
++		.track(-1)
++		.unwrap_or(&[])
++		.iter()
++		.map(|k| k.time)
++		.collect();
++	let mut encoded = Vec::with_capacity(keyframes.len());
++	for kf in keyframes {
++		let pod = pod_from_effect_value(&kf.value)?;
++		let time = if kf.time_den > 0 {
++			quercus_engine_rs::types::Rational::new(kf.time_num, kf.time_den)
++		} else {
++			let r = super::graphops::ts_to_rational(kf.frame.0, tb);
++			quercus_engine_rs::types::Rational::new(r.num, r.den)
++		};
++		encoded.push((time, pod, kf.interpolation, kf.bezier_in, kf.bezier_out));
++	}
++
++	let _guard = UndoGroupGuard::begin("Edit Keyframes");
++	for old_time in old_times {
++		session.execute(EditCommand::RemoveNodeKeyframe {
+ 			node,
+ 			input_id: input_id.into(),
+ 			element: -1,
+-			value: pod(8, 0, &value),
+-		},
+-		In::Combo(value) => EditCommand::SetNodeStandardValue {
++			time: old_time,
++		})?;
++	}
++	for (time, pod, interpolation, bezier_in, bezier_out) in encoded {
++		session.execute(EditCommand::UpsertNodeKeyframe {
+ 			node,
+ 			input_id: input_id.into(),
+ 			element: -1,
+-			value: pod(16, value, &[]),
+-		},
+-		In::PushButton => EditCommand::PushNodeButton {
+-			node,
+-			input_id: input_id.into(),
+-		},
+-		In::None => return Err("a null parameter value is not writable".into()),
+-		In::Binary(_) => return Err("binary parameters are not writable through this DTO".into()),
+-		In::Unsupported(_) => return Err("unsupported parameter values are read-only".into()),
+-	};
+-	session.execute(command).map(|_| ())
++			time,
++			value: pod,
++			interpolation: interpolation.into(),
++			bezier_in,
++			bezier_out,
++		})?;
++	}
++	Ok(())
+ }
+ 
+ /// Returns the `combo_option` text properties of a parameter.
+diff --git a/crates/oak-app/src/oakui/engine.rs b/crates/oak-app/src/oakui/engine.rs
+index 033203aaf..e140de779 100644
+--- a/crates/oak-app/src/oakui/engine.rs
++++ b/crates/oak-app/src/oakui/engine.rs
+@@ -181,6 +181,47 @@ pub struct EffectEntry {
+ 	pub group: Option<String>,
+ }
+ 
++/// Interpolation mode between two ordinary parameter keyframes.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
++pub enum EffectKeyframeInterpolation {
++	/// Constant hold until the next keyframe.
++	Hold,
++	/// Linear interpolation to the next keyframe.
++	Linear,
++	/// Cubic Bezier interpolation using relative control handles.
++	Bezier,
++}
++
++/// A single keyframe on an ordinary effect parameter track.
++#[derive(Debug, Clone, PartialEq)]
++pub struct EffectKeyframe {
++	/// Sequence frame corresponding to `(time_num, time_den)`.
++	pub frame: Frame,
++	/// Exact rational numerator in seconds.
++	pub time_num: i64,
++	/// Exact rational denominator in seconds.
++	pub time_den: i64,
++	/// Keyframe value at this timestamp.
++	pub value: EffectValue,
++	/// Interpolation to the following keyframe.
++	pub interpolation: EffectKeyframeInterpolation,
++	/// Incoming relative Bezier handle `(dx_seconds, dy_value)`.
++	pub bezier_in: (f64, f64),
++	/// Outgoing relative Bezier handle `(dx_seconds, dy_value)`.
++	pub bezier_out: (f64, f64),
++}
++
++impl EffectKeyframe {
++	/// Keyframe timestamp in seconds.
++	pub fn time_seconds(&self) -> f64 {
++		if self.time_den == 0 {
++			0.0
++		} else {
++			self.time_num as f64 / self.time_den as f64
++		}
++	}
++}
++
+ /// A snapshot of one effect parameter (a node input) for the inspector's
+ /// parameter view. For OFX plugin nodes each entry maps 1:1 to an OFX
+ /// parameter (input id = param name, display name = param label).
+@@ -199,6 +240,72 @@ pub struct EffectParam {
+ 	/// The input properties (`combo_option` / `combo_value` / `ui_group` /
+ 	/// `ui_page` / `min` / `max` / ...).
+ 	pub properties: Vec<(String, EffectValue)>,
++	/// Ordinary keyframe track for scalar element `-1`, sorted by time.
++	pub keyframes: Vec<EffectKeyframe>,
++}
++
++impl EffectParam {
++	/// Whether this ordinary parameter supports timeline keyframes.
++	///
++	/// Static (`NOT_KEYFRAMABLE`), array, boolean, choice, text, push-button,
++	/// parametric-curve, and opaque/binary parameters return `false`.
++	pub fn is_keyframable(&self) -> bool {
++		self.flags & input_flags::NOT_KEYFRAMABLE == 0
++			&& self.flags & input_flags::ARRAY == 0
++			&& matches!(
++				self.value_type,
++				EffectValueType::Int
++					| EffectValueType::Float
++					| EffectValueType::Vec2
++					| EffectValueType::Vec3
++					| EffectValueType::Vec4
++					| EffectValueType::Color
++			)
++	}
++
++	/// Whether this parameter supports the inline scalar animation-curve drawer.
++	pub fn is_scalar_curve_keyframable(&self) -> bool {
++		self.is_keyframable()
++			&& matches!(
++				self.value_type,
++				EffectValueType::Int | EffectValueType::Float
++			)
++	}
++
++	/// Returns the keyframe at `frame`, if one exists.
++	pub fn keyframe_at_frame(&self, frame: Frame) -> Option<&EffectKeyframe> {
++		self.keyframes.iter().find(|k| k.frame == frame)
++	}
++
++	/// Returns the closest keyframe strictly before `frame`.
++	pub fn prev_keyframe_frame(&self, frame: Frame) -> Option<Frame> {
++		self.keyframes
++			.iter()
++			.filter(|k| k.frame < frame)
++			.map(|k| k.frame)
++			.max()
++	}
++
++	/// Returns the closest keyframe strictly after `frame`.
++	pub fn next_keyframe_frame(&self, frame: Frame) -> Option<Frame> {
++		self.keyframes
++			.iter()
++			.filter(|k| k.frame > frame)
++			.map(|k| k.frame)
++			.min()
++	}
++
++	/// Computes the keying diamond state for `frame`.
++	pub fn keying_state_at(&self, frame: Frame) -> crate::widgets::keyable::KeyingState {
++		use crate::widgets::keyable::KeyingState;
++		if self.keyframes.is_empty() {
++			KeyingState::NoKey
++		} else if self.keyframe_at_frame(frame).is_some() {
++			KeyingState::AtCurrentFrame
++		} else {
++			KeyingState::HasKey
++		}
++	}
+ }
+ 
+ /// UI-independent value types exposed by the app engine contract.
+@@ -541,6 +648,22 @@ pub trait AppEngine:
+ 		None
+ 	}
+ 
++	/// Evaluates the parameter controls of `effect` at timeline `frame`.
++	///
++	/// Animated parameters reflect their interpolated value at `frame` and
++	/// carry their keyframe tracks. Default delegates to [`Self::effect_params`].
++	fn effect_params_at(&self, effect: EffectId, _frame: Frame) -> Option<Vec<EffectParam>> {
++		self.effect_params(effect)
++	}
++
++	/// Frame duration `(num, den)` in seconds for the active sequence.
++	///
++	/// Used to map timeline frames to seconds and scale curve-editor Bezier
++	/// handles cleanly. Defaults to 25 fps (`(1, 25)`).
++	fn sequence_time_base(&self) -> (i64, i64) {
++		(1, 25)
++	}
++
+ 	/// Sets an effect parameter (a node input) undoably. Returns a
+ 	/// user-facing error on failure. Default: unsupported.
+ 	///
+@@ -559,6 +682,47 @@ pub trait AppEngine:
+ 		Err("effect params not supported".into())
+ 	}
+ 
++	/// Inserts or updates a keyframe on `input_id` at `frame` (undoable).
++	/// Default: unsupported.
++	#[allow(clippy::too_many_arguments)]
++	fn upsert_effect_keyframe(
++		&mut self,
++		_effect: EffectId,
++		_input_id: &str,
++		_frame: Frame,
++		_value: EffectValue,
++		_interpolation: EffectKeyframeInterpolation,
++		_bezier_in: (f64, f64),
++		_bezier_out: (f64, f64),
++		_cx: &mut Context<Self>,
++	) -> Result<(), String> {
++		Err("effect keyframes not supported".into())
++	}
++
++	/// Deletes the keyframe on `input_id` at `frame` (undoable).
++	/// Default: unsupported.
++	fn remove_effect_keyframe(
++		&mut self,
++		_effect: EffectId,
++		_input_id: &str,
++		_frame: Frame,
++		_cx: &mut Context<Self>,
++	) -> Result<(), String> {
++		Err("effect keyframes not supported".into())
++	}
++
++	/// Replaces the keyframe track on `input_id` as a single undoable action.
++	/// Default: unsupported.
++	fn replace_effect_keyframes(
++		&mut self,
++		_effect: EffectId,
++		_input_id: &str,
++		_keyframes: Vec<EffectKeyframe>,
++		_cx: &mut Context<Self>,
++	) -> Result<(), String> {
++		Err("effect keyframes not supported".into())
++	}
++
+ 	/// Triggers a push-button parameter of `effect` (the OFX push-button
+ 	/// press). Returns a user-facing error on failure. Default:
+ 	/// unsupported.
+diff --git a/crates/oak-app/src/oakui/mock.rs b/crates/oak-app/src/oakui/mock.rs
+index 5af1d1e28..86200f8d0 100644
+--- a/crates/oak-app/src/oakui/mock.rs
++++ b/crates/oak-app/src/oakui/mock.rs
+@@ -514,6 +514,13 @@ pub struct MockEngine {
+ 	/// `Err`: the demo models an unsupported node; tests can flip it to cover
+ 	/// the success path).
+ 	effect_param_ok: bool,
++	/// Mutable static parameter overrides for mock effects when `effect_param_ok`
++	/// is enabled.
++	effect_param_values: HashMap<(EffectId, String), super::engine::EffectValue>,
++	/// Mutable keyframe tracks for mock effects when `effect_param_ok` is enabled.
++	effect_param_keyframes: HashMap<(EffectId, String), Vec<super::engine::EffectKeyframe>>,
++	/// Custom parameter definitions registered by tests for a sentinel `EffectId`.
++	custom_effect_params: HashMap<EffectId, Vec<super::engine::EffectParam>>,
+ 	/// Whether the program monitor is playing (mirrors the clock; kept here
+ 	/// because the audio-meter data source has no `App` to read the clock).
+ 	program_playing: bool,
+@@ -665,6 +672,27 @@ impl MockEngine {
+ 		self.effect_param_ok = ok;
+ 	}
+ 
++	/// Registers a custom parameter list for `effect` in UI tests and seeds
++	/// any initial keyframe tracks attached to those parameters.
++	#[cfg(test)]
++	pub fn set_custom_effect_params(
++		&mut self,
++		effect: EffectId,
++		params: Vec<super::engine::EffectParam>,
++		cx: &mut Context<Self>,
++	) {
++		self.effect_param_values.retain(|(e, _), _| *e != effect);
++		self.effect_param_keyframes.retain(|(e, _), _| *e != effect);
++		for p in &params {
++			if !p.keyframes.is_empty() {
++				self.effect_param_keyframes
++					.insert((effect, p.input_id.clone()), p.keyframes.clone());
++			}
++		}
++		self.custom_effect_params.insert(effect, params);
++		cx.notify();
++	}
++
+ 	/// Build the demo project state used by the app shell and its UI tests.
+ 	///
+ 	/// Creates project `第一稿` with the 1080p25 sequence, four tracks
+@@ -955,6 +983,9 @@ impl MockEngine {
+ 			effect_param_attempts: Mutex::new(Vec::new()),
+ 			effect_push_attempts: Mutex::new(Vec::new()),
+ 			effect_param_ok: false,
++			effect_param_values: HashMap::new(),
++			effect_param_keyframes: HashMap::new(),
++			custom_effect_params: HashMap::new(),
+ 			program_playing: false,
+ 			selected_item: None,
+ 			meter_phase: 0,
+@@ -1659,17 +1690,20 @@ impl AppEngine for MockEngine {
+ 	}
+ 
+ 	fn effect_params(&self, effect: EffectId) -> Option<Vec<crate::oakui::engine::EffectParam>> {
+-		// A canned parameter list behind a sentinel id, mirroring the shape
+-		// of the v3 text node's inputs (ids, value types, combo options and
+-		// min bounds included) so the params view's tests can cover every
+-		// control the text inspector builds. Three entries carry the HIDDEN
+-		// flag: a real node's hidden inputs are dropped by the facade's
+-		// `effect_params` before they get here, and the view must skip them
+-		// on its own too (plugin and mock engines can hand them over).
+-		// A canned three-way corrector parameter list behind id 901 (the
+-		// shadows/midtones/highlights colour + amount shape), so the params
+-		// view's wheel group has a fixture.
+-		if effect.0 == 901 {
++		self.effect_params_at(effect, Frame(0))
++	}
++
++	fn effect_params_at(
++		&self,
++		effect: EffectId,
++		frame: Frame,
++	) -> Option<Vec<crate::oakui::engine::EffectParam>> {
++		let mut base = if let Some(custom) = self.custom_effect_params.get(&effect) {
++			Some(custom.clone())
++		} else if effect.0 == 901 {
++			// A canned three-way corrector parameter list behind id 901 (the
++			// shadows/midtones/highlights colour + amount shape), so the params
++			// view's wheel group has a fixture.
+ 			let color = NodeValue::Color([0.5, 0.5, 0.5, 1.0]);
+ 			let amount = NodeValue::Float(1.0);
+ 			let mk = |input_id: &str, display_name: &str, value: NodeValue| {
+@@ -1683,165 +1717,188 @@ impl AppEngine for MockEngine {
+ 					value,
+ 					flags: 0,
+ 					properties: Vec::new(),
++					keyframes: Vec::new(),
+ 				}
+ 			};
+-			return Some(vec![
++			Some(vec![
+ 				mk("shadows_color_in", "Shadows", color.clone()),
+ 				mk("midtones_color_in", "Midtones", color.clone()),
+ 				mk("highlights_color_in", "Highlights", color.clone()),
+ 				mk("shadows_amount_in", "Shadows Amount", amount.clone()),
+ 				mk("midtones_amount_in", "Midtones Amount", amount.clone()),
+ 				mk("highlights_amount_in", "Highlights Amount", amount.clone()),
+-			]);
+-		}
+-		(effect.0 == 900).then(|| {
+-			fn param(
+-				input_id: &str,
+-				display_name: &str,
+-				value_type: ValueType,
+-				value: NodeValue,
+-				flags: u32,
+-				properties: Vec<(&str, NodeValue)>,
+-			) -> crate::oakui::engine::EffectParam {
+-				crate::oakui::engine::EffectParam {
+-					input_id: input_id.to_string(),
+-					display_name: display_name.to_string(),
+-					value_type,
+-					value,
+-					flags,
+-					properties: properties
+-						.into_iter()
+-						.map(|(k, v)| (k.to_string(), v))
+-						.collect(),
++			])
++		} else {
++			(effect.0 == 900).then(|| {
++				fn param(
++					input_id: &str,
++					display_name: &str,
++					value_type: ValueType,
++					value: NodeValue,
++					flags: u32,
++					properties: Vec<(&str, NodeValue)>,
++				) -> crate::oakui::engine::EffectParam {
++					crate::oakui::engine::EffectParam {
++						input_id: input_id.to_string(),
++						display_name: display_name.to_string(),
++						value_type,
++						value,
++						flags,
++						properties: properties
++							.into_iter()
++							.map(|(k, v)| (k.to_string(), v))
++							.collect(),
++						keyframes: Vec::new(),
++					}
+ 				}
+-			}
+ 
+-			vec![
+-				param(
+-					"pos_in",
+-					"Position",
+-					ValueType::Vec2,
+-					NodeValue::Vec2([0.0, 0.0]),
+-					0,
+-					Vec::new(),
+-				),
+-				param(
+-					"size_in",
+-					"Size",
+-					ValueType::Vec2,
+-					NodeValue::Vec2([400.0, 300.0]),
+-					0,
+-					vec![("min", NodeValue::Vec2([0.0, 0.0]))],
+-				),
+-				param(
+-					"plain_text_in",
+-					"Text",
+-					ValueType::Text,
+-					NodeValue::Text("文本\nsecond line".to_string()),
+-					0,
+-					vec![("multiline", NodeValue::Boolean(true))],
+-				),
+-				param(
+-					"text_in",
+-					"Legacy text",
+-					ValueType::Text,
+-					NodeValue::Text("<p>engine text</p>".to_string()),
+-					HIDDEN,
+-					vec![("vieweronly", NodeValue::Boolean(true))],
+-				),
+-				param(
+-					"font_family_in",
+-					"Font family",
+-					ValueType::StrCombo,
+-					NodeValue::StrCombo(String::new()),
+-					0,
+-					vec![
+-						("combo_option", NodeValue::Text("Sans".to_string())),
+-						("combo_option", NodeValue::Text("Serif".to_string())),
+-					],
+-				),
+-				param(
+-					"font_size_in",
+-					"Font size",
+-					ValueType::Float,
+-					NodeValue::Float(72.0),
+-					0,
+-					vec![("min", NodeValue::Float(1.0))],
+-				),
+-				param(
+-					"outline_enabled_in",
+-					"Outline",
+-					ValueType::Boolean,
+-					NodeValue::Boolean(false),
+-					0,
+-					Vec::new(),
+-				),
+-				param(
+-					"outline_color_in",
+-					"Outline color",
+-					ValueType::Color,
+-					NodeValue::Color([0.0, 0.0, 0.0, 1.0]),
+-					0,
+-					Vec::new(),
+-				),
+-				param(
+-					"outline_width_in",
+-					"Outline width",
+-					ValueType::Float,
+-					NodeValue::Float(2.0),
+-					0,
+-					vec![("min", NodeValue::Float(0.0))],
+-				),
+-				param(
+-					"glow_enabled_in",
+-					"Glow",
+-					ValueType::Boolean,
+-					NodeValue::Boolean(false),
+-					0,
+-					Vec::new(),
+-				),
+-				param(
+-					"glow_color_in",
+-					"Glow color",
+-					ValueType::Color,
+-					NodeValue::Color([1.0, 1.0, 0.0, 1.0]),
+-					0,
+-					Vec::new(),
+-				),
+-				param(
+-					"glow_radius_in",
+-					"Glow radius",
+-					ValueType::Float,
+-					NodeValue::Float(8.0),
+-					0,
+-					vec![("min", NodeValue::Float(0.0))],
+-				),
+-				param(
+-					"valign_in",
+-					"Vertical align",
+-					ValueType::Combo,
+-					NodeValue::Combo(0),
+-					HIDDEN,
+-					Vec::new(),
+-				),
+-				param(
+-					"use_args_in",
+-					"Use args",
+-					ValueType::Boolean,
+-					NodeValue::Boolean(true),
+-					HIDDEN,
+-					Vec::new(),
+-				),
+-				param(
+-					"args_in",
+-					"Args",
+-					ValueType::Text,
+-					NodeValue::Text(String::new()),
+-					ARRAY,
+-					vec![("arraystart", NodeValue::Int(1))],
+-				),
+-			]
+-		})
++				vec![
++					param(
++						"pos_in",
++						"Position",
++						ValueType::Vec2,
++						NodeValue::Vec2([0.0, 0.0]),
++						0,
++						Vec::new(),
++					),
++					param(
++						"size_in",
++						"Size",
++						ValueType::Vec2,
++						NodeValue::Vec2([400.0, 300.0]),
++						0,
++						vec![("min", NodeValue::Vec2([0.0, 0.0]))],
++					),
++					param(
++						"plain_text_in",
++						"Text",
++						ValueType::Text,
++						NodeValue::Text("文本\nsecond line".to_string()),
++						0,
++						vec![("multiline", NodeValue::Boolean(true))],
++					),
++					param(
++						"text_in",
++						"Legacy text",
++						ValueType::Text,
++						NodeValue::Text("<p>engine text</p>".to_string()),
++						HIDDEN,
++						vec![("vieweronly", NodeValue::Boolean(true))],
++					),
++					param(
++						"font_family_in",
++						"Font family",
++						ValueType::StrCombo,
++						NodeValue::StrCombo(String::new()),
++						0,
++						vec![
++							("combo_option", NodeValue::Text("Sans".to_string())),
++							("combo_option", NodeValue::Text("Serif".to_string())),
++						],
++					),
++					param(
++						"font_size_in",
++						"Font size",
++						ValueType::Float,
++						NodeValue::Float(72.0),
++						0,
++						vec![("min", NodeValue::Float(1.0))],
++					),
++					param(
++						"outline_enabled_in",
++						"Outline",
++						ValueType::Boolean,
++						NodeValue::Boolean(false),
++						0,
++						Vec::new(),
++					),
++					param(
++						"outline_color_in",
++						"Outline color",
++						ValueType::Color,
++						NodeValue::Color([0.0, 0.0, 0.0, 1.0]),
++						0,
++						Vec::new(),
++					),
++					param(
++						"outline_width_in",
++						"Outline width",
++						ValueType::Float,
++						NodeValue::Float(2.0),
++						0,
++						vec![("min", NodeValue::Float(0.0))],
++					),
++					param(
++						"glow_enabled_in",
++						"Glow",
++						ValueType::Boolean,
++						NodeValue::Boolean(false),
++						0,
++						Vec::new(),
++					),
++					param(
++						"glow_color_in",
++						"Glow color",
++						ValueType::Color,
++						NodeValue::Color([1.0, 1.0, 0.0, 1.0]),
++						0,
++						Vec::new(),
++					),
++					param(
++						"glow_radius_in",
++						"Glow radius",
++						ValueType::Float,
++						NodeValue::Float(8.0),
++						0,
++						vec![("min", NodeValue::Float(0.0))],
++					),
++					param(
++						"valign_in",
++						"Vertical align",
++						ValueType::Combo,
++						NodeValue::Combo(0),
++						HIDDEN,
++						Vec::new(),
++					),
++					param(
++						"use_args_in",
++						"Use args",
++						ValueType::Boolean,
++						NodeValue::Boolean(true),
++						HIDDEN,
++						Vec::new(),
++					),
++					param(
++						"args_in",
++						"Args",
++						ValueType::Text,
++						NodeValue::Text(String::new()),
++						ARRAY,
++						vec![("arraystart", NodeValue::Int(1))],
++					),
++				]
++			})
++		};
++		if let Some(params) = &mut base {
++			for p in params.iter_mut() {
++				if let Some(keys) = self
++					.effect_param_keyframes
++					.get(&(effect, p.input_id.clone()))
++				{
++					p.keyframes = keys.clone();
++				}
++				if !p.keyframes.is_empty() {
++					if let Some(eval) = evaluate_mock_keyframes(&p.keyframes, frame) {
++						p.value = eval;
++					}
++				} else if let Some(override_val) =
++					self.effect_param_values.get(&(effect, p.input_id.clone()))
++				{
++					p.value = override_val.clone();
++				}
++			}
++		}
++		base
+ 	}
+ 
+ 	fn set_effect_param(
+@@ -1856,6 +1913,29 @@ impl AppEngine for MockEngine {
+ 			.unwrap_or_else(|e| e.into_inner())
+ 			.push((effect, input_id.to_string(), format!("{value:?}")));
+ 		if self.effect_param_ok {
++			let frame = self.clock_frame(Monitor::Program, cx);
++			let key = (effect, input_id.to_string());
++			let has_keys = self
++				.effect_param_keyframes
++				.get(&key)
++				.is_some_and(|k| !k.is_empty());
++			if has_keys {
++				let track = self.effect_param_keyframes.entry(key).or_default();
++				if let Some(existing) = track.iter_mut().find(|k| k.frame == frame) {
++					existing.value = value;
++				} else {
++					let interp = track
++						.iter()
++						.rfind(|k| k.frame <= frame)
++						.map(|k| k.interpolation)
++						.unwrap_or(super::engine::EffectKeyframeInterpolation::Linear);
++					let kf = make_mock_keyframe(frame, value, interp, (0.0, 0.0), (0.0, 0.0));
++					let pos = track.partition_point(|k| k.frame < frame);
++					track.insert(pos, kf);
++				}
++			} else {
++				self.effect_param_values.insert(key, value);
++			}
+ 			cx.notify();
+ 			Ok(())
+ 		} else {
+@@ -1863,6 +1943,99 @@ impl AppEngine for MockEngine {
+ 		}
+ 	}
+ 
++	fn upsert_effect_keyframe(
++		&mut self,
++		effect: EffectId,
++		input_id: &str,
++		frame: Frame,
++		value: NodeValue,
++		interpolation: super::engine::EffectKeyframeInterpolation,
++		bezier_in: (f64, f64),
++		bezier_out: (f64, f64),
++		cx: &mut Context<Self>,
++	) -> Result<(), String> {
++		if !self.effect_param_ok {
++			return Err("the demo engine does not apply effect keyframes".into());
++		}
++		let Some(params) = self.effect_params_at(effect, frame) else {
++			return Err("effect node not found".into());
++		};
++		let Some(param) = params.iter().find(|p| p.input_id == input_id) else {
++			return Err(format!("unknown input \"{input_id}\""));
++		};
++		if !param.is_keyframable() {
++			return Err(format!("parameter \"{input_id}\" is not keyframable"));
++		}
++		let track = self
++			.effect_param_keyframes
++			.entry((effect, input_id.to_string()))
++			.or_default();
++		let kf = make_mock_keyframe(frame, value, interpolation, bezier_in, bezier_out);
++		match track.binary_search_by_key(&frame, |k| k.frame) {
++			Ok(i) => track[i] = kf,
++			Err(i) => track.insert(i, kf),
++		}
++		cx.notify();
++		Ok(())
++	}
++
++	fn remove_effect_keyframe(
++		&mut self,
++		effect: EffectId,
++		input_id: &str,
++		frame: Frame,
++		cx: &mut Context<Self>,
++	) -> Result<(), String> {
++		if !self.effect_param_ok {
++			return Err("the demo engine does not apply effect keyframes".into());
++		}
++		let Some(params) = self.effect_params_at(effect, frame) else {
++			return Err("effect node not found".into());
++		};
++		let Some(param) = params.iter().find(|p| p.input_id == input_id) else {
++			return Err(format!("unknown input \"{input_id}\""));
++		};
++		if !param.is_keyframable() {
++			return Err(format!("parameter \"{input_id}\" is not keyframable"));
++		}
++		let track = self
++			.effect_param_keyframes
++			.entry((effect, input_id.to_string()))
++			.or_default();
++		let Some(pos) = track.iter().position(|k| k.frame == frame) else {
++			return Err("keyframe not found".into());
++		};
++		track.remove(pos);
++		cx.notify();
++		Ok(())
++	}
++
++	fn replace_effect_keyframes(
++		&mut self,
++		effect: EffectId,
++		input_id: &str,
++		mut keyframes: Vec<super::engine::EffectKeyframe>,
++		cx: &mut Context<Self>,
++	) -> Result<(), String> {
++		if !self.effect_param_ok {
++			return Err("the demo engine does not apply effect keyframes".into());
++		}
++		let Some(params) = self.effect_params_at(effect, Frame(0)) else {
++			return Err("effect node not found".into());
++		};
++		let Some(param) = params.iter().find(|p| p.input_id == input_id) else {
++			return Err(format!("unknown input \"{input_id}\""));
++		};
++		if !param.is_keyframable() {
++			return Err(format!("parameter \"{input_id}\" is not keyframable"));
++		}
++		keyframes.sort_by_key(|k| k.frame);
++		self.effect_param_keyframes
++			.insert((effect, input_id.to_string()), keyframes);
++		cx.notify();
++		Ok(())
++	}
++
+ 	fn effect_push_button(
+ 		&mut self,
+ 		effect: EffectId,
+@@ -3654,5 +3827,99 @@ impl MockEngine {
+ 	}
+ }
+ 
++/// Builds a mock keyframe on the default 25 fps timebase.
++fn make_mock_keyframe(
++	frame: Frame,
++	value: super::engine::EffectValue,
++	interpolation: super::engine::EffectKeyframeInterpolation,
++	bezier_in: (f64, f64),
++	bezier_out: (f64, f64),
++) -> super::engine::EffectKeyframe {
++	super::engine::EffectKeyframe {
++		frame,
++		time_num: frame.0,
++		time_den: 25,
++		value,
++		interpolation,
++		bezier_in,
++		bezier_out,
++	}
++}
++
++/// Evaluates a sorted mock keyframe track at `frame`.
++fn evaluate_mock_keyframes(
++	keys: &[super::engine::EffectKeyframe],
++	frame: Frame,
++) -> Option<super::engine::EffectValue> {
++	use super::engine::{EffectKeyframeInterpolation as Interp, EffectValue as V};
++	if keys.is_empty() {
++		return None;
++	}
++	if frame <= keys[0].frame {
++		return Some(keys[0].value.clone());
++	}
++	let last = &keys[keys.len() - 1];
++	if frame >= last.frame {
++		return Some(last.value.clone());
++	}
++	let pos = keys.partition_point(|k| k.frame <= frame);
++	let before = &keys[pos - 1];
++	let after = &keys[pos];
++	if before.frame == frame {
++		return Some(before.value.clone());
++	}
++	if before.interpolation == Interp::Hold {
++		return Some(before.value.clone());
++	}
++	let span = (after.frame.0 - before.frame.0) as f64;
++	if span <= 0.0 {
++		return Some(before.value.clone());
++	}
++	let u = ((frame.0 - before.frame.0) as f64 / span).clamp(0.0, 1.0);
++	let lerp = |a: f64, b: f64| -> f64 {
++		match (before.interpolation, after.interpolation) {
++			(Interp::Bezier, Interp::Bezier) => {
++				let p1 = a + before.bezier_out.1;
++				let p2 = b + after.bezier_in.1;
++				let inv = 1.0 - u;
++				inv * inv * inv * a
++					+ 3.0 * inv * inv * u * p1
++					+ 3.0 * inv * u * u * p2
++					+ u * u * u * b
++			}
++			(Interp::Bezier, _) => {
++				let p1 = a + before.bezier_out.1;
++				let inv = 1.0 - u;
++				inv * inv * a + 2.0 * inv * u * p1 + u * u * b
++			}
++			(_, Interp::Bezier) => {
++				let p1 = b + after.bezier_in.1;
++				let inv = 1.0 - u;
++				inv * inv * a + 2.0 * inv * u * p1 + u * u * b
++			}
++			_ => a * (1.0 - u) + b * u,
++		}
++	};
++	Some(match (&before.value, &after.value) {
++		(V::Int(a), V::Int(b)) => V::Int(lerp(*a as f64, *b as f64).round() as i64),
++		(V::Float(a), V::Float(b)) => V::Float(lerp(*a, *b)),
++		(V::Vec2(a), V::Vec2(b)) => V::Vec2([lerp(a[0], b[0]), lerp(a[1], b[1])]),
++		(V::Vec3(a), V::Vec3(b)) => V::Vec3([lerp(a[0], b[0]), lerp(a[1], b[1]), lerp(a[2], b[2])]),
++		(V::Vec4(a), V::Vec4(b)) => V::Vec4([
++			lerp(a[0], b[0]),
++			lerp(a[1], b[1]),
++			lerp(a[2], b[2]),
++			lerp(a[3], b[3]),
++		]),
++		(V::Color(a), V::Color(b)) => V::Color([
++			lerp(a[0], b[0]),
++			lerp(a[1], b[1]),
++			lerp(a[2], b[2]),
++			lerp(a[3], b[3]),
++		]),
++		_ => before.value.clone(),
++	})
++}
++
+ #[cfg(test)]
+ mod tests;
+diff --git a/crates/oak-app/src/oakui/mod.rs b/crates/oak-app/src/oakui/mod.rs
+index e870235e8..aa9a89210 100644
+--- a/crates/oak-app/src/oakui/mod.rs
++++ b/crates/oak-app/src/oakui/mod.rs
+@@ -67,9 +67,9 @@ pub mod waveform;
+ pub mod waveformsync;
+ 
+ pub use engine::{
+-	AppEngine, EffectEntry, EffectParam, EngineClock, EngineGateway, ExportEvent, ExportSession,
+-	HistoryEntry, LibraryProject, Monitor, MulticamState, NodeLibraryEntry, Project, ScopeData,
+-	Sequence, VideoFormat,
++	AppEngine, EffectEntry, EffectKeyframe, EffectKeyframeInterpolation, EffectParam, EngineClock,
++	EngineGateway, ExportEvent, ExportSession, HistoryEntry, LibraryProject, Monitor,
++	MulticamState, NodeLibraryEntry, Project, ScopeData, Sequence, VideoFormat,
+ };
+ pub use mock::{MockClock, MockEngine};
+ pub use real::{RealClock, RealEngine};
+diff --git a/crates/oak-app/src/oakui/real.rs b/crates/oak-app/src/oakui/real.rs
+index 9e58899f0..615bfc662 100644
+--- a/crates/oak-app/src/oakui/real.rs
++++ b/crates/oak-app/src/oakui/real.rs
+@@ -1573,6 +1573,23 @@ impl RealEngine {
+ 		graphops::sequence_time_base(project, self.sequence?)
+ 	}
+ 
++	/// The active sequence's frame duration `(num, den)` in seconds, falling
++	/// back to the engine frame rate when no sequence is open.
++	fn effective_time_base(&self) -> (i64, i64) {
++		self.time_base().unwrap_or_else(|| {
++			let rate = self.frame_rate();
++			let num = i64::from(rate.den.max(1));
++			let den = i64::from(rate.num.max(1));
++			(num, den)
++		})
++	}
++
++	/// Converts a sequence frame index into an SDK rational time in seconds.
++	fn frame_to_sdk_time(&self, frame: Frame) -> quercus_engine_rs::types::Rational {
++		let r = graphops::ts_to_rational(frame.0, self.effective_time_base());
++		rational_to_sdk(r)
++	}
++
+ 	/// The selected footage's duration in frames at the current rate
+ 	/// (0 when nothing is selected or the footage was not probed).
+ 	fn source_length(&self) -> Frame {
+@@ -4160,13 +4177,61 @@ impl AppEngine for RealEngine {
+ 		result
+ 	}
+ 
++	fn sequence_time_base(&self) -> (i64, i64) {
++		self.effective_time_base()
++	}
++
+ 	fn effect_params(&self, effect: EffectId) -> Option<Vec<crate::oakui::engine::EffectParam>> {
+ 		let session = self.editor_session()?;
+ 		let node = graphops::id_of(effect.0)?;
+ 		let node = quercus_engine_rs::node::NodeId::from_raw(node.raw());
+ 		let snapshot = session.parameters(node)?;
+-		let type_id = session.project().node_type_id(node).unwrap_or_default();
+-		Some(super::effectchain::params_from_sdk(&snapshot, &type_id))
++		let project = session.project();
++		let type_id = project.node_type_id(node).unwrap_or_default();
++		let tb = self.effective_time_base();
++		let time = self
++			.project_ref()
++			.zip(self.sequence)
++			.map(|(p, seq)| {
++				let playhead = graphops::sequence_playhead(p, seq);
++				if playhead.den > 0 {
++					rational_to_sdk(playhead)
++				} else {
++					quercus_engine_rs::types::Rational::new(0, 1)
++				}
++			})
++			.unwrap_or_else(|| quercus_engine_rs::types::Rational::new(0, 1));
++		Some(super::effectchain::params_from_sdk_at(
++			&snapshot,
++			&type_id,
++			Some(&project),
++			node,
++			Some(time),
++			tb,
++		))
++	}
++
++	fn effect_params_at(
++		&self,
++		effect: EffectId,
++		frame: Frame,
++	) -> Option<Vec<crate::oakui::engine::EffectParam>> {
++		let session = self.editor_session()?;
++		let node = graphops::id_of(effect.0)?;
++		let node = quercus_engine_rs::node::NodeId::from_raw(node.raw());
++		let snapshot = session.parameters(node)?;
++		let project = session.project();
++		let type_id = project.node_type_id(node).unwrap_or_default();
++		let tb = self.effective_time_base();
++		let time = self.frame_to_sdk_time(frame);
++		Some(super::effectchain::params_from_sdk_at(
++			&snapshot,
++			&type_id,
++			Some(&project),
++			node,
++			Some(time),
++			tb,
++		))
+ 	}
+ 
+ 	fn set_effect_param(
+@@ -4183,11 +4248,101 @@ impl AppEngine for RealEngine {
+ 			return Err("effect node not found".into());
+ 		};
+ 		let node = quercus_engine_rs::node::NodeId::from_raw(node.raw());
+-		let result = super::effectchain::set_sdk_input_value(&session, node, input_id, value);
++		let frame = self.clock_frame(Monitor::Program, cx);
++		let tb = self.effective_time_base();
++		let time = self.frame_to_sdk_time(frame);
++		let result = super::effectchain::set_sdk_input_value_at_time(
++			&session, node, input_id, time, frame, tb, value,
++		);
+ 		self.apply_edit(result.clone(), "set parameter", cx);
+ 		result
+ 	}
+ 
++	fn upsert_effect_keyframe(
++		&mut self,
++		effect: EffectId,
++		input_id: &str,
++		frame: Frame,
++		value: super::engine::EffectValue,
++		interpolation: super::engine::EffectKeyframeInterpolation,
++		bezier_in: (f64, f64),
++		bezier_out: (f64, f64),
++		cx: &mut Context<Self>,
++	) -> Result<(), String> {
++		let Some(session) = self.editor_session() else {
++			return Err("no project open".into());
++		};
++		let Some(node) = graphops::id_of(effect.0) else {
++			return Err("effect node not found".into());
++		};
++		let node = quercus_engine_rs::node::NodeId::from_raw(node.raw());
++		let tb = self.effective_time_base();
++		let time = self.frame_to_sdk_time(frame);
++		let result = super::effectchain::upsert_sdk_keyframe(
++			&session,
++			node,
++			input_id,
++			time,
++			frame,
++			tb,
++			value,
++			interpolation,
++			bezier_in,
++			bezier_out,
++		);
++		if result.is_ok() {
++			self.apply_edit(Ok(()), "upsert keyframe", cx);
++		}
++		result
++	}
++
++	fn remove_effect_keyframe(
++		&mut self,
++		effect: EffectId,
++		input_id: &str,
++		frame: Frame,
++		cx: &mut Context<Self>,
++	) -> Result<(), String> {
++		let Some(session) = self.editor_session() else {
++			return Err("no project open".into());
++		};
++		let Some(node) = graphops::id_of(effect.0) else {
++			return Err("effect node not found".into());
++		};
++		let node = quercus_engine_rs::node::NodeId::from_raw(node.raw());
++		let tb = self.effective_time_base();
++		let time = self.frame_to_sdk_time(frame);
++		let result =
++			super::effectchain::remove_sdk_keyframe(&session, node, input_id, time, frame, tb);
++		if result.is_ok() {
++			self.apply_edit(Ok(()), "remove keyframe", cx);
++		}
++		result
++	}
++
++	fn replace_effect_keyframes(
++		&mut self,
++		effect: EffectId,
++		input_id: &str,
++		keyframes: Vec<super::engine::EffectKeyframe>,
++		cx: &mut Context<Self>,
++	) -> Result<(), String> {
++		let Some(session) = self.editor_session() else {
++			return Err("no project open".into());
++		};
++		let Some(node) = graphops::id_of(effect.0) else {
++			return Err("effect node not found".into());
++		};
++		let node = quercus_engine_rs::node::NodeId::from_raw(node.raw());
++		let tb = self.effective_time_base();
++		let result =
++			super::effectchain::replace_sdk_keyframes(&session, node, input_id, &keyframes, tb);
++		if result.is_ok() {
++			self.apply_edit(Ok(()), "replace keyframes", cx);
++		}
++		result
++	}
++
+ 	fn effect_push_button(
+ 		&mut self,
+ 		effect: EffectId,
+diff --git a/crates/oak-app/src/panels/ofx_params.rs b/crates/oak-app/src/panels/ofx_params.rs
+index 73fb85e59..00db85b4f 100644
+--- a/crates/oak-app/src/panels/ofx_params.rs
++++ b/crates/oak-app/src/panels/ofx_params.rs
+@@ -67,7 +67,13 @@ use gpui_kit::{
+ 	prelude::*, px, rgb, size,
+ };
+ 
+-use crate::oakui::engine::{EffectValue as NodeValue, EffectValueType as ValueType};
++use crate::oakui::engine::{
++	EffectKeyframe, EffectKeyframeInterpolation, EffectValue as NodeValue,
++	EffectValueType as ValueType, Monitor,
++};
++use crate::widgets::glyphs::{Glyph, icon};
++use crate::widgets::keyable::{KeyingState, keying_diamond_with_id};
++use crate::widgets::timeline::Frame;
+ 
+ use crate::oakui::{AppEngine, EffectParam};
+ 
+@@ -85,6 +91,22 @@ struct ParamControl {
+ 	/// max) used to map between the engine's real coordinates and the
+ 	/// editor's normalized 0..1 space.
+ 	curve_domain: Option<(f64, f64, f64, f64)>,
++	/// Whether this ordinary parameter supports timeline keyframes.
++	keyframable: bool,
++	/// Whether this ordinary parameter supports the inline scalar animation
++	/// curve drawer (distinct from parametric curves).
++	scalar_curve_keyframable: bool,
++	/// Declared engine value type.
++	value_type: ValueType,
++	/// Cached keyframe track from the most recent engine snapshot.
++	cached_keyframes: Vec<EffectKeyframe>,
++	/// Whether the inline ordinary animation-curve drawer is expanded.
++	keyframe_curve_open: bool,
++	/// Reused curve editor for ordinary scalar keyframes, if animatable.
++	keyframe_curve_editor: Option<Entity<crate::widgets::curve_editor::CurveEditor>>,
++	/// Active normalization domain `(frame_lo, frame_hi, val_min, val_max)`
++	/// for `keyframe_curve_editor`.
++	keyframe_curve_domain: (f64, f64, f64, f64),
+ }
+ 
+ /// A text parameter's editor state: gpui-kit types the single-line and
+@@ -151,6 +173,15 @@ impl TextEditor {
+ 	}
+ }
+ 
++/// One band inside [`ControlKind::WheelGroup`].
++struct WheelBand {
++	wheel: Entity<ColorWheel>,
++	input_id: String,
++	label: SharedString,
++	keyframable: bool,
++	keyframes: Vec<EffectKeyframe>,
++}
++
+ /// The concrete control(s) for one parameter.
+ enum ControlKind {
+ 	/// A slider (int / float).
+@@ -166,8 +197,8 @@ enum ControlKind {
+ 	Color(Entity<OfxColorPicker>),
+ 	/// The three-way corrector's wheel group: one grading wheel per tonal
+ 	/// band (shadows / midtones / highlights), replacing the three generic
+-	/// colour pickers. Each entry is (wheel, input id, label).
+-	WheelGroup(Vec<(Entity<ColorWheel>, String, SharedString)>),
++	/// colour pickers.
++	WheelGroup(Vec<WheelBand>),
+ 	/// A text field: single-line by default, multi-line when the param
+ 	/// carries the `("multiline", true)` property (the v3 text node's text
+ 	/// inputs; the inspector then builds a `text_area`).
+@@ -212,7 +243,11 @@ impl<E: AppEngine> OfxParamsView<E> {
+ 		window: &mut Window,
+ 		cx: &mut Context<Self>,
+ 	) -> Self {
+-		let params = engine.read(cx).effect_params(effect).unwrap_or_default();
++		let frame = engine.read(cx).clock_frame(Monitor::Program, cx);
++		let params = engine
++			.read(cx)
++			.effect_params_at(effect, frame)
++			.unwrap_or_default();
+ 		let mut control_id = 0usize;
+ 		// The three-way corrector's colour params get the grading wheels
+ 		// instead of three swatch pickers (the structural signature is the
+@@ -246,7 +281,18 @@ impl<E: AppEngine> OfxParamsView<E> {
+ 			}
+ 			controls.push(build_control(param, &mut control_id, window, cx));
+ 		}
++		for control in &controls {
++			if let Some(editor) = &control.keyframe_curve_editor {
++				editor.update(cx, |ed, _| ed.set_element_scope(effect.0 as usize));
++			}
++			if let ControlKind::Curve(editors) = &control.kind {
++				for editor in editors {
++					editor.update(cx, |ed, _| ed.set_element_scope(effect.0 as usize));
++				}
++			}
++		}
+ 
++		let program_clock = engine.read(cx).program_clock().clone();
+ 		let this = Self {
+ 			engine,
+ 			effect,
+@@ -255,41 +301,36 @@ impl<E: AppEngine> OfxParamsView<E> {
+ 		wire_controls(&this, cx);
+ 		// The stack view caches one params view per effect, so the view
+ 		// lives across edits: re-render (and thereby `sync_values`, which
+-		// silently reapplies the engine snapshot) whenever the engine
+-		// changes — undo/redo, external edits, plugin-side updates.
++		// silently reapplies the engine snapshot) whenever the engine or
++		// program playhead changes — scrubbing, playback, undo/redo, external edits.
+ 		cx.observe(&this.engine, |_this, _engine, cx| cx.notify())
+ 			.detach();
++		cx.observe(&program_clock, |_this, _clock, cx| cx.notify())
++			.detach();
+ 		this
+ 	}
+ 
+ 	/// Applies the engine's current values to every control (called each
+-	/// render so external edits / undo / redo land on the controls).
+-	///
+-	/// Reads a fresh parameter snapshot for `self.effect` and matches controls
+-	/// by `input_id`; a control whose param disappeared is left alone. `window`
+-	/// is needed for focus checks and for the deferred text writes (render
+-	/// cannot lay text out itself); `cx` is the view's context, used to read
+-	/// and update the child entities. Re-sync is suppressed exactly where it
+-	/// would fight the user: a dragging slider, a focused text field, a
+-	/// dragging curve editor, and a curve whose points already match. The
+-	/// wheel group syncs each wheel from its own band param, colour pickers
+-	/// also receive the committed value and drain a viewer eyedropper pick
+-	/// into the draft, and text fields are re-synced only when their current
+-	/// text differs.
++	/// render so scrubbing / playback / undo / redo land on the controls).
+ 	fn sync_values(&mut self, window: &Window, cx: &mut Context<Self>) {
+-		let params = self
+-			.engine
+-			.read(cx)
+-			.effect_params(self.effect)
+-			.unwrap_or_default();
+-		for control in &self.controls {
++		let (frame, tb, params) = {
++			let engine = self.engine.read(cx);
++			let frame = engine.clock_frame(Monitor::Program, cx);
++			let tb = engine.sequence_time_base();
++			let params = engine
++				.effect_params_at(self.effect, frame)
++				.unwrap_or_default();
++			(frame, tb, params)
++		};
++		for control in &mut self.controls {
+ 			// The wheel group's members each sync from their own param (the
+ 			// group's row-level input id matches only the first band).
+-			if let ControlKind::WheelGroup(wheels) = &control.kind {
+-				for (wheel, input_id, _) in wheels {
+-					let Some(param) = params.iter().find(|p| &p.input_id == input_id) else {
++			if let ControlKind::WheelGroup(wheels) = &mut control.kind {
++				for band in wheels {
++					let Some(param) = params.iter().find(|p| p.input_id == band.input_id) else {
+ 						continue;
+ 					};
++					band.keyframes = param.keyframes.clone();
+ 					if let NodeValue::Color(v) = param.value {
+ 						let color = Rgba {
+ 							r: v[0] as f32,
+@@ -297,7 +338,7 @@ impl<E: AppEngine> OfxParamsView<E> {
+ 							b: v[2] as f32,
+ 							a: v[3] as f32,
+ 						};
+-						let wheel = wheel.clone();
++						let wheel = band.wheel.clone();
+ 						wheel.update(cx, |wheel, cx| wheel.set_value(color, cx));
+ 					}
+ 				}
+@@ -306,6 +347,34 @@ impl<E: AppEngine> OfxParamsView<E> {
+ 			let Some(param) = params.iter().find(|p| p.input_id == control.input_id) else {
+ 				continue;
+ 			};
++			control.cached_keyframes = param.keyframes.clone();
++			if control.cached_keyframes.is_empty() {
++				control.keyframe_curve_open = false;
++			}
++			if control.keyframe_curve_open {
++				if let Some(editor) = &control.keyframe_curve_editor {
++					if !editor.read(cx).is_dragging() {
++						let domain = keyframes_domain(
++							&control.cached_keyframes,
++							frame,
++							range_property(param, "min"),
++							range_property(param, "max"),
++						);
++						let fresh =
++							keyframes_to_editor_points(&control.cached_keyframes, domain, tb);
++						let changed = (control.keyframe_curve_domain.0 - domain.0).abs() > 1e-9
++							|| (control.keyframe_curve_domain.1 - domain.1).abs() > 1e-9
++							|| (control.keyframe_curve_domain.2 - domain.2).abs() > 1e-9
++							|| (control.keyframe_curve_domain.3 - domain.3).abs() > 1e-9
++							|| !curve_points_close(editor.read(cx).points(), &fresh);
++						if changed {
++							control.keyframe_curve_domain = domain;
++							let editor = editor.clone();
++							editor.update(cx, |editor, cx| editor.set_points(fresh, cx));
++						}
++					}
++				}
++			}
+ 			match &control.kind {
+ 				ControlKind::WheelGroup(_) => {
+ 					// handled above the match (per-wheel params)
+@@ -318,7 +387,22 @@ impl<E: AppEngine> OfxParamsView<E> {
+ 					}
+ 					let sv = slider_value(param);
+ 					let slider = slider.clone();
+-					slider.update(cx, |slider, _| slider.set_value(sv));
++					let unbounded_side = range_property(param, "min").is_none()
++						|| range_property(param, "max").is_none();
++					if unbounded_side && !slider.read(cx).in_range(sv.to_f64()) {
++						let (min, max, step) = slider_range_and_step(param);
++						let kind = if param.value_type == ValueType::Int {
++							ValueKind::Integer
++						} else {
++							ValueKind::Float
++						};
++						let val = sv.to_f64().clamp(min, max);
++						slider.update(cx, |slider, _| {
++							slider.set_model(SliderModel::new(kind, min, max, step, val));
++						});
++					} else {
++						slider.update(cx, |slider, _| slider.set_value(sv));
++					}
+ 				}
+ 				ControlKind::CheckBox(check) => {
+ 					let state = match param.value {
+@@ -338,10 +422,28 @@ impl<E: AppEngine> OfxParamsView<E> {
+ 				ControlKind::Spin(spins) => {
+ 					let components = value_components(&param.value);
+ 					for (spin, channel) in spins {
++						if spin.read(cx).is_editing() {
++							continue;
++						}
+ 						if let Some(value) = components.get(*channel) {
+ 							let spin = spin.clone();
+-							let sv = SliderValue::Float(*value);
+-							spin.update(cx, |spin, cx| spin.set_value(sv, cx));
++							if param.value_type == ValueType::Vec4
++								&& component_is_unbounded(param, *channel)
++								&& !spin.read(cx).in_range(*value)
++							{
++								let (min, max, step) =
++									component_range_and_step(param, *channel, *value);
++								let clamped = value.clamp(min, max);
++								spin.update(cx, |spin, cx| {
++									spin.set_model(
++										SliderModel::new(ValueKind::Float, min, max, step, clamped),
++										cx,
++									);
++								});
++							} else {
++								let sv = SliderValue::Float(*value);
++								spin.update(cx, |spin, cx| spin.set_value(sv, cx));
++							}
+ 						}
+ 					}
+ 				}
+@@ -599,6 +701,204 @@ fn curve_from_editor(
+ 	out
+ }
+ 
++/// Computes the `(frame_lo, frame_hi, val_min, val_max)` normalization domain
++/// for an ordinary scalar parameter's animation-curve drawer.
++fn keyframes_domain(
++	keys: &[EffectKeyframe],
++	current_frame: Frame,
++	min_bound: Option<f64>,
++	max_bound: Option<f64>,
++) -> (f64, f64, f64, f64) {
++	let (f_lo, mut f_hi) = if keys.is_empty() {
++		let c = current_frame.0 as f64;
++		(c - 10.0, c + 10.0)
++	} else {
++		let f_min = keys
++			.iter()
++			.map(|k| k.frame.0 as f64)
++			.fold(f64::INFINITY, f64::min);
++		let f_max = keys
++			.iter()
++			.map(|k| k.frame.0 as f64)
++			.fold(f64::NEG_INFINITY, f64::max);
++		let span = (f_max - f_min).max(10.0);
++		let pad = (span * 0.1).max(2.0);
++		let lo = f_min - pad;
++		let hi = (f_max + pad).max(lo + 10.0);
++		(lo, hi)
++	};
++	if f_hi <= f_lo {
++		f_hi = f_lo + 10.0;
++	}
++
++	let (mut v_min, mut v_max) = match (min_bound, max_bound) {
++		(Some(lo), Some(hi)) if hi > lo => (lo, hi),
++		_ => (f64::INFINITY, f64::NEG_INFINITY),
++	};
++	for k in keys {
++		let v = k.value.to_double();
++		if v.is_finite() {
++			v_min = v_min.min(v);
++			v_max = v_max.max(v);
++		}
++	}
++	if !v_min.is_finite() || !v_max.is_finite() {
++		v_min = 0.0;
++		v_max = 1.0;
++	}
++	if let Some(lo) = min_bound {
++		v_min = v_min.min(lo);
++	}
++	if let Some(hi) = max_bound {
++		v_max = v_max.max(hi);
++	}
++	if v_max - v_min < 1e-6 {
++		match (min_bound, max_bound) {
++			(Some(lo), None) => {
++				v_min = lo;
++				v_max = (v_max + ((v_max - lo).abs() * 0.1).max(1.0)).max(lo + 1.0);
++			}
++			(None, Some(hi)) => {
++				v_max = hi;
++				v_min = (v_min - ((hi - v_min).abs() * 0.1).max(1.0)).min(hi - 1.0);
++			}
++			(Some(lo), Some(hi)) if hi > lo => {
++				v_min = lo;
++				v_max = hi;
++			}
++			_ => {
++				v_min -= 0.5;
++				v_max += 0.5;
++			}
++		}
++	} else {
++		let pad = (v_max - v_min) * 0.1;
++		if min_bound.is_none() {
++			v_min -= pad;
++		}
++		if max_bound.is_none() {
++			v_max += pad;
++		}
++	}
++	(f_lo, f_hi, v_min, v_max)
++}
++
++/// Maps ordinary parameter keyframes into normalized `CurveEditor` points.
++fn keyframes_to_editor_points(
++	keys: &[EffectKeyframe],
++	domain: (f64, f64, f64, f64),
++	tb: (i64, i64),
++) -> Vec<crate::widgets::curve_editor::CurvePoint> {
++	use crate::widgets::curve_editor::{CurvePoint, CurveVec2};
++	let (f_lo, f_hi, v_min, v_max) = domain;
++	let sx = (f_hi - f_lo).max(1e-6);
++	let sy = (v_max - v_min).max(1e-6);
++	let fps = tb.1 as f64 / tb.0.max(1) as f64;
++	keys.iter()
++		.map(|k| {
++			let x = ((k.frame.0 as f64 - f_lo) / sx).clamp(0.0, 1.0);
++			let y = ((k.value.to_double() - v_min) / sy).clamp(0.0, 1.0);
++			let (handle_in, handle_out) = if k.interpolation == EffectKeyframeInterpolation::Bezier
++			{
++				(
++					Some(CurveVec2::new(k.bezier_in.0 * fps / sx, k.bezier_in.1 / sy)),
++					Some(CurveVec2::new(
++						k.bezier_out.0 * fps / sx,
++						k.bezier_out.1 / sy,
++					)),
++				)
++			} else {
++				(None, None)
++			};
++			CurvePoint {
++				x,
++				y,
++				handle_in,
++				handle_out,
++			}
++		})
++		.collect()
++}
++
++fn scalar_effect_value(value_type: ValueType, raw: f64) -> NodeValue {
++	if value_type == ValueType::Int {
++		NodeValue::Int(raw.round() as i64)
++	} else {
++		NodeValue::Float(raw)
++	}
++}
++
++/// Converts normalized `CurveEditor` points back into `EffectKeyframe`s.
++fn editor_points_to_keyframes(
++	points: &[crate::widgets::curve_editor::CurvePoint],
++	existing: &[EffectKeyframe],
++	domain: (f64, f64, f64, f64),
++	value_type: ValueType,
++	tb: (i64, i64),
++) -> Vec<EffectKeyframe> {
++	let (f_lo, f_hi, v_min, v_max) = domain;
++	let sx = f_hi - f_lo;
++	let sy = v_max - v_min;
++	let fps = tb.1 as f64 / tb.0.max(1) as f64;
++	let same_len = existing.len() == points.len();
++	let min_frame = existing.iter().map(|k| k.frame.0).min().unwrap_or(0).min(0);
++	let mut out: Vec<EffectKeyframe> = points
++		.iter()
++		.enumerate()
++		.map(|(i, p)| {
++			let raw_frame = ((f_lo + p.x * sx).round() as i64).max(min_frame);
++			let frame = Frame(raw_frame);
++			let matched = if same_len {
++				existing.get(i)
++			} else {
++				existing.iter().min_by_key(|k| (k.frame.0 - frame.0).abs())
++			};
++			let (time_num, time_den) = match matched {
++				Some(k) if k.frame == frame && k.time_den > 0 => (k.time_num, k.time_den),
++				_ => {
++					let r = crate::oakui::graphops::ts_to_rational(frame.0, tb);
++					(r.num, r.den)
++				}
++			};
++			let interpolation = if p.handle_in.is_some() || p.handle_out.is_some() {
++				EffectKeyframeInterpolation::Bezier
++			} else {
++				matched
++					.map(|k| k.interpolation)
++					.unwrap_or(EffectKeyframeInterpolation::Linear)
++			};
++			let bezier_in = p
++				.handle_in
++				.map(|h| (h.x.min(0.0) * sx / fps, h.y * sy))
++				.unwrap_or((0.0, 0.0));
++			let bezier_out = p
++				.handle_out
++				.map(|h| (h.x.max(0.0) * sx / fps, h.y * sy))
++				.unwrap_or((0.0, 0.0));
++			EffectKeyframe {
++				frame,
++				time_num,
++				time_den,
++				value: scalar_effect_value(value_type, v_min + p.y * sy),
++				interpolation,
++				bezier_in,
++				bezier_out,
++			}
++		})
++		.collect();
++	out.sort_by_key(|k| k.frame);
++	for i in 1..out.len() {
++		if out[i].frame <= out[i - 1].frame {
++			let bumped = Frame(out[i - 1].frame.0 + 1);
++			let r = crate::oakui::graphops::ts_to_rational(bumped.0, tb);
++			out[i].frame = bumped;
++			out[i].time_num = r.num;
++			out[i].time_den = r.den;
++		}
++	}
++	out
++}
++
+ /// Cheap curve equality for the per-render re-sync (epsilon on
+ /// coordinates; handles compared too).
+ ///
+@@ -746,6 +1046,27 @@ fn range_property(param: &EffectParam, key: &str) -> Option<f64> {
+ 		.filter(|v| v.is_finite())
+ }
+ 
++fn component_bound(param: &EffectParam, channel: usize, key: &str) -> Option<f64> {
++	param
++		.properties
++		.iter()
++		.find(|(k, _)| k == key)
++		.and_then(|(_, v)| match v {
++			NodeValue::Vec2(vec) if channel < 2 => Some(vec[channel]),
++			NodeValue::Vec3(vec) if channel < 3 => Some(vec[channel]),
++			NodeValue::Vec4(vec) if channel < 4 => Some(vec[channel]),
++			NodeValue::Float(f) => Some(*f),
++			NodeValue::Int(i) => Some(*i as f64),
++			_ => None,
++		})
++		.filter(|v| v.is_finite())
++}
++
++fn component_is_unbounded(param: &EffectParam, channel: usize) -> bool {
++	component_bound(param, channel, "min").is_none()
++		|| component_bound(param, channel, "max").is_none()
++}
++
+ /// One vector component's `(min, max, step)` for the four-spin controls:
+ /// the node's `min`/`max` property (a scalar or a per-component vector)
+ /// when present, else the value anchored on the node's `base` step —
+@@ -756,22 +1077,10 @@ fn component_range_and_step(param: &EffectParam, channel: usize, value: f64) ->
+ 	let base = range_property(param, "base")
+ 		.filter(|v| *v > 0.0)
+ 		.unwrap_or(0.001);
+-	let component_bound = |key: &str| -> Option<f64> {
+-		param
+-			.properties
+-			.iter()
+-			.find(|(k, _)| k == key)
+-			.and_then(|(_, v)| match v {
+-				NodeValue::Vec2(vec) if channel < 2 => Some(vec[channel]),
+-				NodeValue::Vec3(vec) if channel < 3 => Some(vec[channel]),
+-				NodeValue::Vec4(vec) if channel < 4 => Some(vec[channel]),
+-				NodeValue::Float(f) => Some(*f),
+-				NodeValue::Int(i) => Some(*i as f64),
+-				_ => None,
+-			})
+-			.filter(|v| v.is_finite())
+-	};
+-	match (component_bound("min"), component_bound("max")) {
++	match (
++		component_bound(param, channel, "min"),
++		component_bound(param, channel, "max"),
++	) {
+ 		(Some(lo), Some(hi)) => (lo.min(hi), lo.max(hi), base),
+ 		(Some(lo), None) => (lo, value.max(lo) + 100.0 * base, base),
+ 		(None, Some(hi)) => (value.min(hi) - 100.0 * base, hi, base),
+@@ -979,7 +1288,13 @@ fn build_wheel_group<E: AppEngine>(
+ 		};
+ 		let wheel = cx.new(|cx| ColorWheel::new(*next_id, color, cx));
+ 		*next_id += 1;
+-		wheels.push((wheel, input_id.clone(), SharedString::from(label.clone())));
++		wheels.push(WheelBand {
++			wheel,
++			input_id: input_id.clone(),
++			label: SharedString::from(label.clone()),
++			keyframable: param.is_some_and(EffectParam::is_keyframable),
++			keyframes: param.map(|p| p.keyframes.clone()).unwrap_or_default(),
++		});
+ 	}
+ 	ParamControl {
+ 		input_id: ids[0].0.clone(),
+@@ -987,6 +1302,13 @@ fn build_wheel_group<E: AppEngine>(
+ 		section,
+ 		kind: ControlKind::WheelGroup(wheels),
+ 		curve_domain: None,
++		keyframable: false,
++		scalar_curve_keyframable: false,
++		value_type: ValueType::Color,
++		cached_keyframes: Vec::new(),
++		keyframe_curve_open: false,
++		keyframe_curve_editor: None,
++		keyframe_curve_domain: (0.0, 1.0, 0.0, 1.0),
+ 	}
+ }
+ 
+@@ -1166,6 +1488,13 @@ fn build_control<E: AppEngine>(
+ 				section: crate::oakui::effectchain::ui_section_of(param),
+ 				kind: ControlKind::Curve(editors),
+ 				curve_domain: Some(domain),
++				keyframable: false,
++				scalar_curve_keyframable: false,
++				value_type: param.value_type,
++				cached_keyframes: Vec::new(),
++				keyframe_curve_open: false,
++				keyframe_curve_editor: None,
++				keyframe_curve_domain: (0.0, 1.0, 0.0, 1.0),
+ 			};
+ 		}
+ 		// Custom / binary and anything without an editable control: a
+@@ -1173,12 +1502,42 @@ fn build_control<E: AppEngine>(
+ 		_ => ControlKind::ReadOnly(SharedString::new("")),
+ 	};
+ 
++	let keyframable = param.is_keyframable()
++		&& matches!(
++			kind,
++			ControlKind::Slider(_) | ControlKind::Spin(_) | ControlKind::Color(_)
++		);
++	let scalar_curve_keyframable =
++		param.is_scalar_curve_keyframable() && matches!(kind, ControlKind::Slider(_));
++	let (keyframe_curve_editor, keyframe_curve_domain) = if scalar_curve_keyframable {
++		let domain = keyframes_domain(
++			&param.keyframes,
++			Frame(0),
++			range_property(param, "min"),
++			range_property(param, "max"),
++		);
++		let editor = cx.new(|cx| {
++			crate::widgets::curve_editor::CurveEditor::new(*next_id, Vec::new(), window, cx)
++		});
++		*next_id += 1;
++		(Some(editor), domain)
++	} else {
++		(None, (0.0, 1.0, 0.0, 1.0))
++	};
++
+ 	ParamControl {
+ 		input_id: param.input_id.clone(),
+ 		display_name: param.display_name.clone(),
+ 		section: crate::oakui::effectchain::ui_section_of(param),
+ 		kind,
+ 		curve_domain: None,
++		keyframable,
++		scalar_curve_keyframable,
++		value_type: param.value_type,
++		cached_keyframes: param.keyframes.clone(),
++		keyframe_curve_open: false,
++		keyframe_curve_editor,
++		keyframe_curve_domain,
+ 	}
+ }
+ 
+@@ -1206,9 +1565,9 @@ fn wire_controls<E: AppEngine>(view: &OfxParamsView<E>, cx: &mut Context<OfxPara
+ 		let engine = view.engine.clone();
+ 		match &control.kind {
+ 			ControlKind::WheelGroup(wheels) => {
+-				for (wheel, input_id, _label) in wheels {
+-					let wheel = wheel.clone();
+-					let input_id = input_id.clone();
++				for band in wheels {
++					let wheel = band.wheel.clone();
++					let input_id = band.input_id.clone();
+ 					let engine = engine.clone();
+ 					cx.subscribe(
+ 						&wheel,
+@@ -1291,9 +1650,10 @@ fn wire_controls<E: AppEngine>(view: &OfxParamsView<E>, cx: &mut Context<OfxPara
+ 					let ComboBoxEvent::Selected { value, .. } = event;
+ 					// Integer combos carry the index; string combos map
+ 					// the picked option back to its string value.
+-					let param = engine.update(cx, |engine, _cx| {
++					let param = engine.update(cx, |engine, cx| {
++						let frame = engine.clock_frame(Monitor::Program, cx);
+ 						engine
+-							.effect_params(effect)
++							.effect_params_at(effect, frame)
+ 							.unwrap_or_default()
+ 							.into_iter()
+ 							.find(|p| p.input_id == input_id)
+@@ -1327,7 +1687,9 @@ fn wire_controls<E: AppEngine>(view: &OfxParamsView<E>, cx: &mut Context<OfxPara
+ 							// Re-read the current value, patch the changed
+ 							// component, and write the whole value back.
+ 							let patched = engine.update(cx, |engine, cx| {
+-								let params = engine.effect_params(effect).unwrap_or_default();
++								let frame = engine.clock_frame(Monitor::Program, cx);
++								let params =
++									engine.effect_params_at(effect, frame).unwrap_or_default();
+ 								let current = params
+ 									.iter()
+ 									.find(|p| p.input_id == input_id)
+@@ -1409,6 +1771,7 @@ fn wire_controls<E: AppEngine>(view: &OfxParamsView<E>, cx: &mut Context<OfxPara
+ 								E::PointMoved { .. }
+ 								| E::HandleMoved { .. }
+ 								| E::PointAdded { .. } => {}
++								E::DragStarted { .. } | E::DragFinished { .. } => return,
+ 							}
+ 							let curves: Vec<quercus_engine_rs::ofx::Curve> = editors_all
+ 								.iter()
+@@ -1435,6 +1798,95 @@ fn wire_controls<E: AppEngine>(view: &OfxParamsView<E>, cx: &mut Context<OfxPara
+ 			}
+ 			ControlKind::PushButton | ControlKind::ReadOnly(_) => {}
+ 		}
++
++		if let Some(curve_editor) = &control.keyframe_curve_editor {
++			let curve_editor = curve_editor.clone();
++			let input_id = control.input_id.clone();
++			let engine = view.engine.clone();
++			cx.subscribe(
++				&curve_editor,
++				move |this, editor, event: &crate::widgets::curve_editor::CurveEditorEvent, cx| {
++					use crate::widgets::curve_editor::CurveEditorEvent as E;
++					let Some(ctrl_idx) = this.controls.iter().position(|c| c.input_id == input_id)
++					else {
++						return;
++					};
++					let domain = this.controls[ctrl_idx].keyframe_curve_domain;
++					let value_type = this.controls[ctrl_idx].value_type;
++					let frame = engine.read(cx).clock_frame(Monitor::Program, cx);
++					let existing = engine
++						.read(cx)
++						.effect_params_at(effect, frame)
++						.and_then(|ps| ps.into_iter().find(|p| p.input_id == input_id))
++						.map(|p| p.keyframes)
++						.unwrap_or_else(|| this.controls[ctrl_idx].cached_keyframes.clone());
++					let min_frame = existing.iter().map(|k| k.frame.0).min().unwrap_or(0).min(0);
++					match event {
++						E::DragStarted { .. } => {}
++						E::PointAdded { point, .. } => {
++							let raw_frame = ((domain.0 + point.x * (domain.1 - domain.0)).round()
++								as i64)
++								.max(min_frame);
++							let val = scalar_effect_value(
++								value_type,
++								domain.2 + point.y * (domain.3 - domain.2),
++							);
++							engine.update(cx, |engine, cx| {
++								if let Err(err) = engine.upsert_effect_keyframe(
++									effect,
++									&input_id,
++									Frame(raw_frame),
++									val,
++									EffectKeyframeInterpolation::Linear,
++									(0.0, 0.0),
++									(0.0, 0.0),
++									cx,
++								) {
++									eprintln!(
++										"[ofx params] add keyframe {input_id:?} failed: {err}"
++									);
++								}
++							});
++							if let Some(fresh) = engine
++								.read(cx)
++								.effect_params_at(effect, frame)
++								.and_then(|ps| ps.into_iter().find(|p| p.input_id == input_id))
++							{
++								this.controls[ctrl_idx].cached_keyframes = fresh.keyframes;
++							}
++						}
++						E::PointMoved { .. } | E::HandleMoved { .. }
++							if editor.read(cx).is_dragging() => {}
++						E::DragFinished { .. } | E::PointMoved { .. } | E::HandleMoved { .. } => {
++							let points = editor.read(cx).points().to_vec();
++							let tb = engine.read(cx).sequence_time_base();
++							let new_keys = editor_points_to_keyframes(
++								&points, &existing, domain, value_type, tb,
++							);
++							if new_keys != existing {
++								engine.update(cx, |engine, cx| {
++									if let Err(err) = engine
++										.replace_effect_keyframes(effect, &input_id, new_keys, cx)
++									{
++										eprintln!(
++											"[ofx params] update keyframes {input_id:?} failed: {err}"
++										);
++									}
++								});
++								if let Some(fresh) = engine
++									.read(cx)
++									.effect_params_at(effect, frame)
++									.and_then(|ps| ps.into_iter().find(|p| p.input_id == input_id))
++								{
++									this.controls[ctrl_idx].cached_keyframes = fresh.keyframes;
++								}
++							}
++						}
++					}
++				},
++			)
++			.detach();
++		}
+ 	}
+ }
+ 
+@@ -1451,14 +1903,403 @@ fn patch_component(value: &NodeValue, channel: usize, component: f64) -> NodeVal
+ 	out
+ }
+ 
++/// Reads the widget's current value as a fallback when no engine snapshot is available.
++fn widget_value_for_key(control: &ParamControl, cx: &App) -> Option<NodeValue> {
++	match &control.kind {
++		ControlKind::Slider(slider) => Some(match slider.read(cx).value() {
++			SliderValue::Integer(v) => NodeValue::Int(v),
++			v => NodeValue::Float(v.to_f64()),
++		}),
++		ControlKind::Spin(spins) => {
++			let vals: Vec<f64> = spins
++				.iter()
++				.map(|(s, _)| s.read(cx).value().to_f64())
++				.collect();
++			match (control.value_type, vals.as_slice()) {
++				(ValueType::Vec2, [a, b]) => Some(NodeValue::Vec2([*a, *b])),
++				(ValueType::Vec3, [a, b, c]) => Some(NodeValue::Vec3([*a, *b, *c])),
++				(ValueType::Vec4, [a, b, c, d]) => Some(NodeValue::Vec4([*a, *b, *c, *d])),
++				_ => None,
++			}
++		}
++		ControlKind::Color(picker) => {
++			let c = picker.read(cx).committed();
++			Some(NodeValue::Color([
++				c.r as f64, c.g as f64, c.b as f64, c.a as f64,
++			]))
++		}
++		_ => None,
++	}
++}
++
++/// Computes `(keying_state, prev_frame, next_frame)` from cached keyframes.
++fn keyframe_nav_state(
++	keys: &[EffectKeyframe],
++	frame: Frame,
++) -> (KeyingState, Option<Frame>, Option<Frame>) {
++	let state = if keys.is_empty() {
++		KeyingState::NoKey
++	} else if keys.iter().any(|k| k.frame == frame) {
++		KeyingState::AtCurrentFrame
++	} else {
++		KeyingState::HasKey
++	};
++	let prev = keys
++		.iter()
++		.filter(|k| k.frame < frame)
++		.map(|k| k.frame)
++		.max();
++	let next = keys
++		.iter()
++		.filter(|k| k.frame > frame)
++		.map(|k| k.frame)
++		.min();
++	(state, prev, next)
++}
++
++/// Updates the interpolation mode of an existing keyframe at `key.frame`.
++fn set_keyframe_interpolation<E: AppEngine>(
++	engine: &Entity<E>,
++	effect: EffectId,
++	input_id: &str,
++	key: &EffectKeyframe,
++	interp: EffectKeyframeInterpolation,
++	cx: &mut App,
++) {
++	let (bin, bout) = if interp == EffectKeyframeInterpolation::Bezier
++		&& key.bezier_in == (0.0, 0.0)
++		&& key.bezier_out == (0.0, 0.0)
++	{
++		((-0.25, 0.0), (0.25, 0.0))
++	} else {
++		(key.bezier_in, key.bezier_out)
++	};
++	let value = key.value.clone();
++	let frame = key.frame;
++	let input_id = input_id.to_string();
++	engine.update(cx, |engine, cx| {
++		if let Err(err) =
++			engine.upsert_effect_keyframe(effect, &input_id, frame, value, interp, bin, bout, cx)
++		{
++			eprintln!("[ofx params] set keyframe interpolation {input_id:?} failed: {err}");
++		}
++	});
++}
++
++/// Toggles a keyframe at the current playhead for `input_id` using authoritative
++/// engine state, falling back to `fallback_value` if the engine returns `None`.
++fn toggle_keyframe_at_playhead<E: AppEngine>(
++	engine: &Entity<E>,
++	effect: EffectId,
++	input_id: &str,
++	fallback_value: Option<NodeValue>,
++	cx: &mut App,
++) {
++	let frame = engine.read(cx).clock_frame(Monitor::Program, cx);
++	let auth_param = engine
++		.read(cx)
++		.effect_params_at(effect, frame)
++		.and_then(|ps| ps.into_iter().find(|p| p.input_id == input_id));
++	let has_key_at_frame = auth_param
++		.as_ref()
++		.is_some_and(|p| p.keyframes.iter().any(|k| k.frame == frame));
++	if has_key_at_frame {
++		engine.update(cx, |engine, cx| {
++			if let Err(err) = engine.remove_effect_keyframe(effect, input_id, frame, cx) {
++				eprintln!("[ofx params] remove keyframe {input_id:?} failed: {err}");
++			}
++		});
++	} else if let Some(val) = auth_param.map(|p| p.value).or(fallback_value) {
++		engine.update(cx, |engine, cx| {
++			if let Err(err) = engine.upsert_effect_keyframe(
++				effect,
++				input_id,
++				frame,
++				val,
++				EffectKeyframeInterpolation::Linear,
++				(0.0, 0.0),
++				(0.0, 0.0),
++				cx,
++			) {
++				eprintln!("[ofx params] add keyframe {input_id:?} failed: {err}");
++			}
++		});
++	}
++}
++
++/// Renders a single previous/next keyframe navigation button.
++#[allow(clippy::too_many_arguments)]
++fn render_keyframe_nav_button<E: AppEngine>(
++	id_prefix: &str,
++	effect: EffectId,
++	input_id: &str,
++	glyph: Glyph,
++	target: Option<Frame>,
++	size_px: f32,
++	engine: &Entity<E>,
++	colors: &gpui_kit::colors::Colors,
++) -> gpui_kit::AnyElement {
++	let id_str = format!("{id_prefix}-{}-{input_id}", effect.0);
++	let debug_str = format!("{id_prefix}-{input_id}");
++	let hover_bg = neutral_hover(colors);
++	let base = div()
++		.id(SharedString::from(id_str))
++		.debug_selector(move || debug_str.clone())
++		.size(px(size_px))
++		.flex()
++		.items_center()
++		.justify_center()
++		.rounded_sm()
++		.child(icon(
++			glyph,
++			if target.is_some() {
++				colors.text
++			} else {
++				colors.disabled
++			},
++		));
++	if let Some(target_frame) = target {
++		let engine = engine.clone();
++		base.cursor_pointer()
++			.hover(move |style| style.bg(hover_bg))
++			.on_click(move |_event: &ClickEvent, _window, cx| {
++				engine.update(cx, |engine, cx| {
++					engine.request_frame(Monitor::Program, target_frame, cx);
++				});
++			})
++			.into_any_element()
++	} else {
++		base.opacity(0.35).into_any_element()
++	}
++}
++
++/// Renders the compact `[<] [◆] [>] [~]` keyframe control strip for an
++/// animatable ordinary parameter row.
++fn render_keyframe_strip<E: AppEngine>(
++	index: usize,
++	control: &ParamControl,
++	effect: EffectId,
++	engine: &Entity<E>,
++	current_frame: Frame,
++	colors: &gpui_kit::colors::Colors,
++	cx: &mut Context<OfxParamsView<E>>,
++) -> gpui_kit::AnyElement {
++	let (state, prev_frame, next_frame) =
++		keyframe_nav_state(&control.cached_keyframes, current_frame);
++	let input_id = control.input_id.clone();
++
++	let diamond_id_str = format!("ofx-kf-toggle-{}-{input_id}", effect.0);
++	let diamond_debug = format!("ofx-kf-toggle-{input_id}");
++	let diamond = div()
++		.id(SharedString::from(diamond_id_str))
++		.debug_selector(move || diamond_debug.clone())
++		.cursor_pointer()
++		.child(keying_diamond_with_id(
++			SharedString::from(format!("ofx-kf-diamond-{}-{input_id}", effect.0)),
++			state,
++		))
++		.on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
++			let Some(ctrl) = this.controls.get(index) else {
++				return;
++			};
++			let id = ctrl.input_id.clone();
++			let fallback_val = widget_value_for_key(ctrl, cx);
++			toggle_keyframe_at_playhead(&this.engine, this.effect, &id, fallback_val, cx);
++		}));
++
++	let mut strip = div()
++		.flex_shrink_0()
++		.flex()
++		.items_center()
++		.gap(px(2.0))
++		.child(render_keyframe_nav_button(
++			"ofx-kf-prev",
++			effect,
++			&input_id,
++			Glyph::ChevronLeft,
++			prev_frame,
++			18.0,
++			engine,
++			colors,
++		))
++		.child(diamond)
++		.child(render_keyframe_nav_button(
++			"ofx-kf-next",
++			effect,
++			&input_id,
++			Glyph::ChevronRight,
++			next_frame,
++			18.0,
++			engine,
++			colors,
++		));
++
++	if control.scalar_curve_keyframable && !control.cached_keyframes.is_empty() {
++		let toggle_id = format!("ofx-kf-curve-toggle-{}-{}", effect.0, control.input_id);
++		let toggle_debug = format!("ofx-kf-curve-toggle-{}", control.input_id);
++		let open = control.keyframe_curve_open;
++		let hover_bg = if open {
++			accent_hover(colors)
++		} else {
++			neutral_hover(colors)
++		};
++		strip = strip.child(
++			div()
++				.id(SharedString::from(toggle_id))
++				.debug_selector(move || toggle_debug.clone())
++				.size(px(18.0))
++				.flex()
++				.items_center()
++				.justify_center()
++				.rounded_sm()
++				.cursor_pointer()
++				.border_1()
++				.border_color(if open { colors.selected } else { colors.border })
++				.bg(if open {
++					colors.selected
++				} else {
++					colors.background
++				})
++				.hover(move |style| style.bg(hover_bg))
++				.child(icon(Glyph::Curve, colors.text))
++				.on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
++					if let Some(ctrl) = this.controls.get_mut(index) {
++						ctrl.keyframe_curve_open = !ctrl.keyframe_curve_open;
++						cx.notify();
++					}
++				})),
++		);
++	}
++
++	strip.into_any_element()
++}
++
++/// Renders the collapsible ordinary-parameter animation-curve drawer below a
++/// scalar parameter row, visually distinct from parametric-curve parameters.
++fn render_keyframe_curve_drawer<E: AppEngine>(
++	control: &ParamControl,
++	effect: EffectId,
++	engine: &Entity<E>,
++	current_frame: Frame,
++	colors: &gpui_kit::colors::Colors,
++) -> Option<gpui_kit::AnyElement> {
++	if !control.keyframe_curve_open || control.cached_keyframes.is_empty() {
++		return None;
++	}
++	let editor = control.keyframe_curve_editor.as_ref()?;
++	let panel_id = format!("ofx-kf-curve-panel-{}-{}", effect.0, control.input_id);
++	let panel_debug = format!("ofx-kf-curve-panel-{}", control.input_id);
++	let active_key = control
++		.cached_keyframes
++		.iter()
++		.find(|k| k.frame == current_frame)
++		.cloned();
++
++	let mut header = div().flex().items_center().justify_between().gap_1().child(
++		div().text_xs().text_color(colors.disabled).child(format!(
++			"{} ({})",
++			crate::i18n::tr("ofx.keyframe.curve_title"),
++			control.cached_keyframes.len()
++		)),
++	);
++
++	if let Some(key) = active_key {
++		let mut pills = div().flex().items_center().gap_1();
++		for (interp, tag, i18n_key) in [
++			(
++				EffectKeyframeInterpolation::Hold,
++				"hold",
++				"ofx.keyframe.interp_hold",
++			),
++			(
++				EffectKeyframeInterpolation::Linear,
++				"linear",
++				"ofx.keyframe.interp_linear",
++			),
++			(
++				EffectKeyframeInterpolation::Bezier,
++				"bezier",
++				"ofx.keyframe.interp_bezier",
++			),
++		] {
++			let selected = key.interpolation == interp;
++			let pill_id = format!("ofx-kf-interp-{tag}-{}-{}", effect.0, control.input_id);
++			let pill_debug = format!("ofx-kf-interp-{tag}-{}", control.input_id);
++			let engine = engine.clone();
++			let input_id = control.input_id.clone();
++			let key = key.clone();
++			let hover_bg = if selected {
++				accent_hover(colors)
++			} else {
++				neutral_hover(colors)
++			};
++			pills = pills.child(
++				div()
++					.id(SharedString::from(pill_id))
++					.debug_selector(move || pill_debug.clone())
++					.cursor_pointer()
++					.rounded_sm()
++					.border_1()
++					.border_color(if selected {
++						colors.selected
++					} else {
++						colors.border
++					})
++					.bg(if selected {
++						colors.selected
++					} else {
++						colors.background
++					})
++					.hover(move |style| style.bg(hover_bg))
++					.px_1()
++					.text_xs()
++					.text_color(colors.text)
++					.child(crate::i18n::tr(i18n_key))
++					.on_click(move |_event: &ClickEvent, _window, cx| {
++						set_keyframe_interpolation(&engine, effect, &input_id, &key, interp, cx);
++					}),
++			);
++		}
++		header = header.child(pills);
++	}
++
++	Some(
++		div()
++			.id(SharedString::from(panel_id))
++			.debug_selector(move || panel_debug.clone())
++			.ml(px(16.0))
++			.p_1()
++			.rounded_md()
++			.border_1()
++			.border_color(colors.border)
++			.bg(colors.container)
++			.flex()
++			.flex_col()
++			.gap_1()
++			.child(header)
++			.child(
++				div()
++					.h_24()
++					.rounded_md()
++					.border_1()
++					.border_color(colors.border)
++					.bg(colors.background)
++					.child(editor.clone()),
++			)
++			.into_any_element(),
++	)
++}
++
+ impl<E: AppEngine> Render for OfxParamsView<E> {
+ 	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+ 		let colors = cx.default_colors().clone();
+ 		self.sync_values(window, cx);
++		let current_frame = self.engine.read(cx).clock_frame(Monitor::Program, cx);
+ 
+ 		let mut body = div().flex().flex_col().gap_1().p_2();
+ 		let mut last_section: Option<(String, String)> = None;
+-		for control in &self.controls {
++		for index in 0..self.controls.len() {
++			let control = &self.controls[index];
+ 			if control.section != last_section {
+ 				last_section = control.section.clone();
+ 				if let Some((group, page)) = &last_section {
+@@ -1557,21 +2398,85 @@ impl<E: AppEngine> Render for OfxParamsView<E> {
+ 							// The three-way wheels replace the label column: one
+ 							// wheel per band, captioned beneath (阴影/中间调/高光).
+ 							let mut row = div().flex_1().flex().gap_2();
+-							for (wheel, _, label) in wheels {
+-								row = row.child(
+-									div()
+-										.flex()
+-										.flex_col()
+-										.items_center()
+-										.gap_1()
+-										.child(wheel.clone())
+-										.child(
+-											div()
+-												.text_xs()
+-												.text_color(colors.disabled)
+-												.child(label.clone()),
+-										),
+-								);
++							for band in wheels {
++								let mut col = div()
++									.flex()
++									.flex_col()
++									.items_center()
++									.gap_1()
++									.child(band.wheel.clone())
++									.child(
++										div()
++											.text_xs()
++											.text_color(colors.disabled)
++											.child(band.label.clone()),
++									);
++								if band.keyframable {
++									let (state, prev_frame, next_frame) =
++										keyframe_nav_state(&band.keyframes, current_frame);
++									let band_id = band.input_id.clone();
++									let toggle_id =
++										format!("ofx-kf-toggle-{}-{band_id}", self.effect.0);
++									let toggle_debug = format!("ofx-kf-toggle-{band_id}");
++									let c = band.wheel.read(cx).value();
++									let fallback_val = Some(NodeValue::Color([
++										c.r as f64, c.g as f64, c.b as f64, c.a as f64,
++									]));
++									let engine = self.engine.clone();
++									let effect = self.effect;
++									col = col.child(
++										div()
++											.flex()
++											.items_center()
++											.gap(px(1.0))
++											.child(render_keyframe_nav_button(
++												"ofx-kf-prev",
++												effect,
++												&band_id,
++												Glyph::ChevronLeft,
++												prev_frame,
++												14.0,
++												&self.engine,
++												&colors,
++											))
++											.child(
++												div()
++													.id(SharedString::from(toggle_id))
++													.debug_selector(move || toggle_debug.clone())
++													.cursor_pointer()
++													.child(keying_diamond_with_id(
++														SharedString::from(format!(
++															"ofx-kf-diamond-{}-{band_id}",
++															self.effect.0
++														)),
++														state,
++													))
++													.on_click({
++														let click_band_id = band_id.clone();
++														move |_event: &ClickEvent, _window, cx| {
++															toggle_keyframe_at_playhead(
++																&engine,
++																effect,
++																&click_band_id,
++																fallback_val.clone(),
++																cx,
++															);
++														}
++													}),
++											)
++											.child(render_keyframe_nav_button(
++												"ofx-kf-next",
++												effect,
++												&band_id,
++												Glyph::ChevronRight,
++												next_frame,
++												14.0,
++												&self.engine,
++												&colors,
++											)),
++									);
++								}
++								row = row.child(col);
+ 							}
+ 							row.into_any_element()
+ 						}
+@@ -1680,7 +2585,7 @@ impl<E: AppEngine> Render for OfxParamsView<E> {
+ 						}
+ 						ControlKind::PushButton => unreachable!("handled above"),
+ 					};
+-					div()
++					let mut row = div()
+ 						.id(SharedString::from(format!(
+ 							"ofx-param-{}",
+ 							control.input_id
+@@ -1689,10 +2594,32 @@ impl<E: AppEngine> Render for OfxParamsView<E> {
+ 						.items_center()
+ 						.gap_2()
+ 						.child(label)
+-						.child(widget)
+-						.into_any_element()
++						.child(widget);
++					if control.keyframable {
++						let strip = render_keyframe_strip(
++							index,
++							control,
++							self.effect,
++							&self.engine,
++							current_frame,
++							colors.as_ref(),
++							cx,
++						);
++						row = row.child(strip);
++					}
++					row.into_any_element()
+ 				};
+ 			body = body.child(row_element);
++			let control = &self.controls[index];
++			if let Some(drawer) = render_keyframe_curve_drawer(
++				control,
++				self.effect,
++				&self.engine,
++				current_frame,
++				colors.as_ref(),
++			) {
++				body = body.child(drawer);
++			}
+ 		}
+ 		if self.controls.is_empty() {
+ 			body = body.child(
+diff --git a/crates/oak-app/src/panels/ofx_params/tests.rs b/crates/oak-app/src/panels/ofx_params/tests.rs
+index caca983a3..7ff127ac0 100644
+--- a/crates/oak-app/src/panels/ofx_params/tests.rs
++++ b/crates/oak-app/src/panels/ofx_params/tests.rs
+@@ -1099,6 +1099,7 @@ fn numeric_params_stay_on_their_slider_grid() {
+ 				.into_iter()
+ 				.map(|(k, v)| (k.to_string(), v))
+ 				.collect(),
++			keyframes: Vec::new(),
+ 		}
+ 	}
+ 	fn close(got: f64, want: f64) -> bool {
+@@ -1245,6 +1246,7 @@ fn mk_param(
+ 			.into_iter()
+ 			.map(|(k, v)| (k.to_string(), v))
+ 			.collect(),
++		keyframes: Vec::new(),
+ 	}
+ }
+ 
+@@ -3782,3 +3784,1417 @@ async fn color_picker_palette_and_hue_drags_update_the_draft(cx: &mut TestAppCon
+ 	);
+ 	cx.run_until_parked();
+ }
++
++// ---------------------------------------------------------------------------
++// Ordinary parameter keyframes (Issue #88)
++// ---------------------------------------------------------------------------
++
++#[test]
++fn effect_param_keyframable_gates_and_navigation_queries() {
++	let mut p = mk_param("gain", ValueType::Float, NodeValue::Float(1.0), Vec::new());
++	assert!(p.is_keyframable());
++	assert!(p.is_scalar_curve_keyframable());
++	assert_eq!(p.keying_state_at(Frame(0)), KeyingState::NoKey);
++
++	p.keyframes = vec![
++		EffectKeyframe {
++			frame: Frame(5),
++			time_num: 1,
++			time_den: 5,
++			value: NodeValue::Float(0.2),
++			interpolation: EffectKeyframeInterpolation::Linear,
++			bezier_in: (0.0, 0.0),
++			bezier_out: (0.0, 0.0),
++		},
++		EffectKeyframe {
++			frame: Frame(20),
++			time_num: 4,
++			time_den: 5,
++			value: NodeValue::Float(0.8),
++			interpolation: EffectKeyframeInterpolation::Hold,
++			bezier_in: (0.0, 0.0),
++			bezier_out: (0.0, 0.0),
++		},
++	];
++	assert_eq!(p.keying_state_at(Frame(5)), KeyingState::AtCurrentFrame);
++	assert_eq!(p.keying_state_at(Frame(10)), KeyingState::HasKey);
++	assert_eq!(p.prev_keyframe_frame(Frame(10)), Some(Frame(5)));
++	assert_eq!(p.next_keyframe_frame(Frame(10)), Some(Frame(20)));
++	assert_eq!(p.prev_keyframe_frame(Frame(5)), None);
++	assert_eq!(p.next_keyframe_frame(Frame(20)), None);
++
++	// Static & non-keyframable types are excluded.
++	let mut static_float = mk_param(
++		"static",
++		ValueType::Float,
++		NodeValue::Float(1.0),
++		Vec::new(),
++	);
++	static_float.flags = crate::oakui::engine::input_flags::NOT_KEYFRAMABLE;
++	assert!(!static_float.is_keyframable());
++
++	let mut arr_float = mk_param("arr", ValueType::Float, NodeValue::Float(1.0), Vec::new());
++	arr_float.flags = crate::oakui::engine::input_flags::ARRAY;
++	assert!(!arr_float.is_keyframable());
++
++	for (ty, val) in [
++		(ValueType::Boolean, NodeValue::Boolean(false)),
++		(ValueType::Combo, NodeValue::Combo(0)),
++		(ValueType::StrCombo, NodeValue::StrCombo("A".into())),
++		(ValueType::Text, NodeValue::Text("hi".into())),
++		(ValueType::PushButton, NodeValue::PushButton),
++		(ValueType::Parametric, NodeValue::Text("[]".into())),
++		(ValueType::Binary, NodeValue::Binary(vec![1])),
++	] {
++		let non = mk_param("x", ty, val, Vec::new());
++		assert!(!non.is_keyframable(), "{ty:?} must not be keyframable");
++	}
++
++	let vec2 = mk_param(
++		"pos",
++		ValueType::Vec2,
++		NodeValue::Vec2([0.0, 0.0]),
++		Vec::new(),
++	);
++	assert!(vec2.is_keyframable());
++	assert!(!vec2.is_scalar_curve_keyframable());
++}
++
++#[test]
++fn keyframe_curve_coordinate_roundtrip_and_frame_separation() {
++	let tb = (1001, 30000); // 29.97 NTSC
++	let r10 = quercus_engine_rs::types::Rational::new(10 * 1001, 30000);
++	assert_eq!(
++		crate::oakui::effectchain::rational_to_frame_nearest(r10, tb),
++		Frame(10)
++	);
++
++	let keys = vec![
++		EffectKeyframe {
++			frame: Frame(0),
++			time_num: 0,
++			time_den: 1,
++			value: NodeValue::Float(0.0),
++			interpolation: EffectKeyframeInterpolation::Bezier,
++			bezier_in: (0.0, 0.0),
++			bezier_out: (0.2, 2.5),
++		},
++		EffectKeyframe {
++			frame: Frame(20),
++			time_num: 20,
++			time_den: 25,
++			value: NodeValue::Float(10.0),
++			interpolation: EffectKeyframeInterpolation::Bezier,
++			bezier_in: (-0.2, -1.5),
++			bezier_out: (0.0, 0.0),
++		},
++	];
++	let domain = keyframes_domain(&keys, Frame(0), Some(0.0), Some(10.0));
++	let pts = keyframes_to_editor_points(&keys, domain, (1, 25));
++	let back = editor_points_to_keyframes(&pts, &keys, domain, ValueType::Float, (1, 25));
++	assert_eq!(back.len(), 2);
++	assert_eq!(back[0].frame, Frame(0));
++	assert_eq!(back[1].frame, Frame(20));
++	assert!((back[0].value.to_double() - 0.0).abs() < 1e-6);
++	assert!((back[1].value.to_double() - 10.0).abs() < 1e-6);
++	assert!((back[0].bezier_out.0 - 0.2).abs() < 1e-6);
++	assert!((back[0].bezier_out.1 - 2.5).abs() < 1e-6);
++
++	// Overlapping x coordinates are separated onto distinct frames.
++	let collapsed = vec![
++		crate::widgets::curve_editor::CurvePoint::new(0.2, 0.1),
++		crate::widgets::curve_editor::CurvePoint::new(0.2, 0.9),
++	];
++	let separated = editor_points_to_keyframes(&collapsed, &keys, domain, ValueType::Int, (1, 25));
++	assert!(separated[1].frame > separated[0].frame);
++	assert!(matches!(separated[0].value, NodeValue::Int(_)));
++
++	// Frame-0 domain keeps left padding so handles remain visible, and bounded
++	// min_bound stays clamped (never padded negative).
++	assert!(
++		domain.0 < 0.0,
++		"frame-0 domain must provide left padding, got {}",
++		domain.0
++	);
++	let lower_only = keyframes_domain(
++		&[EffectKeyframe {
++			frame: Frame(0),
++			time_num: 0,
++			time_den: 1,
++			value: NodeValue::Float(5.0),
++			interpolation: EffectKeyframeInterpolation::Linear,
++			bezier_in: (0.0, 0.0),
++			bezier_out: (0.0, 0.0),
++		}],
++		Frame(0),
++		Some(0.0),
++		None,
++	);
++	assert!(
++		lower_only.2 >= 0.0 && lower_only.3 > 5.0,
++		"lower-bounded single keyframe at 5.0 must keep v_min >= 0.0 and v_max > 5.0, got {lower_only:?}"
++	);
++	let upper_only = keyframes_domain(
++		&[EffectKeyframe {
++			frame: Frame(0),
++			time_num: 0,
++			time_den: 1,
++			value: NodeValue::Float(80.0),
++			interpolation: EffectKeyframeInterpolation::Linear,
++			bezier_in: (0.0, 0.0),
++			bezier_out: (0.0, 0.0),
++		}],
++		Frame(0),
++		None,
++		Some(100.0),
++	);
++	assert!(
++		upper_only.2 < 80.0 && (upper_only.3 - 100.0).abs() < 1e-9,
++		"upper-bounded single keyframe at 80.0 must cover <80..=100, got {upper_only:?}"
++	);
++	let equal_nonzero = keyframes_domain(
++		&[
++			EffectKeyframe {
++				frame: Frame(0),
++				time_num: 0,
++				time_den: 1,
++				value: NodeValue::Float(10.0),
++				interpolation: EffectKeyframeInterpolation::Linear,
++				bezier_in: (0.0, 0.0),
++				bezier_out: (0.0, 0.0),
++			},
++			EffectKeyframe {
++				frame: Frame(10),
++				time_num: 10,
++				time_den: 25,
++				value: NodeValue::Float(10.0),
++				interpolation: EffectKeyframeInterpolation::Linear,
++				bezier_in: (0.0, 0.0),
++				bezier_out: (0.0, 0.0),
++			},
++		],
++		Frame(0),
++		Some(0.0),
++		None,
++	);
++	assert!(
++		equal_nonzero.2 == 0.0 && equal_nonzero.3 > 10.0,
++		"equal nonzero keys must not collapse v_max to 1.0, got {equal_nonzero:?}"
++	);
++	// Multi-keyframe span with min_bound=Some(0.0), max_bound=None preserves floor.
++	let span_lower_only = keyframes_domain(&keys, Frame(0), Some(0.0), None);
++	assert!(
++		span_lower_only.2 >= 0.0,
++		"span with min_bound=Some(0.0) must keep v_min >= 0.0, got {}",
++		span_lower_only.2
++	);
++	// Inverted Bezier handle X offsets are clamped on conversion back to keyframes.
++	let inverted_pts = vec![crate::widgets::curve_editor::CurvePoint {
++		x: 0.5,
++		y: 0.5,
++		handle_in: Some(crate::widgets::curve_editor::CurveVec2::new(0.2, 0.0)),
++		handle_out: Some(crate::widgets::curve_editor::CurveVec2::new(-0.2, 0.0)),
++	}];
++	let clamped = editor_points_to_keyframes(&inverted_pts, &[], domain, ValueType::Float, (1, 25));
++	assert!(clamped[0].bezier_in.0 <= 0.0);
++	assert!(clamped[0].bezier_out.0 >= 0.0);
++}
++
++#[gpui_kit::test]
++async fn ordinary_keyframe_ui_add_navigate_update_delete_and_curve_drawer(cx: &mut TestAppContext) {
++	use crate::oakui::engine::EngineGateway;
++	use crate::oakui::engine::input_flags::NOT_KEYFRAMABLE;
++	use crate::oakui::mock::MockEngine;
++	use crate::widgets::curve_editor::{CurveEditorEvent, CurvePoint};
++
++	struct Host {
++		view: Entity<OfxParamsView<MockEngine>>,
++	}
++	impl Render for Host {
++		fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
++			div()
++				.id("params-host")
++				.debug_selector(|| "params-host".into())
++				.size_full()
++				.child(self.view.clone())
++		}
++	}
++
++	cx.update(|cx| {
++		gpui_kit::init(cx);
++		cx.init_colors();
++	});
++
++	let engine = cx.new(MockEngine::create);
++	cx.update(|cx| {
++		engine.update(cx, |e, cx| {
++			e.set_effect_param_ok(true);
++			let mut static_f = mk_param(
++				"static_gain",
++				ValueType::Float,
++				NodeValue::Float(1.0),
++				Vec::new(),
++			);
++			static_f.flags = NOT_KEYFRAMABLE;
++			e.set_custom_effect_params(
++				EffectId(950),
++				vec![
++					mk_param(
++						"gain",
++						ValueType::Float,
++						NodeValue::Float(0.5),
++						vec![
++							("min", NodeValue::Float(0.0)),
++							("max", NodeValue::Float(2.0)),
++						],
++					),
++					static_f,
++					mk_param(
++						"enabled_flag",
++						ValueType::Boolean,
++						NodeValue::Boolean(true),
++						Vec::new(),
++					),
++					mk_param(
++						"curves",
++						ValueType::Parametric,
++						NodeValue::Text(quercus_engine_rs::ofx::curves_to_json(&[
++							quercus_engine_rs::ofx::Curve::identity(0.0, 1.0),
++						])),
++						vec![("parametric_range", NodeValue::Vec2([0.0, 1.0]))],
++					),
++				],
++				cx,
++			);
++		});
++	});
++
++	let window = cx.open_window(size(px(360.0), px(720.0)), |window, cx| {
++		let view = cx.new(|cx| OfxParamsView::new(EffectId(950), engine.clone(), window, cx));
++		Host { view }
++	});
++	cx.run_until_parked();
++	let view = window
++		.root(cx)
++		.unwrap()
++		.read_with(cx, |h, _| h.view.clone());
++	let visual = gpui_kit::VisualTestContext::from_window(window.into(), cx).into_mut();
++	visual.update(|window, cx| {
++		window.draw(cx).clear(cx);
++	});
++
++	// Keyframe controls exist only for animatable ordinary params.
++	assert!(visual.debug_bounds("ofx-kf-toggle-gain").is_some());
++	assert!(visual.debug_bounds("ofx-kf-prev-gain").is_some());
++	assert!(visual.debug_bounds("ofx-kf-next-gain").is_some());
++	assert!(visual.debug_bounds("ofx-kf-toggle-static_gain").is_none());
++	assert!(visual.debug_bounds("ofx-kf-toggle-enabled_flag").is_none());
++	assert!(visual.debug_bounds("ofx-kf-toggle-curves").is_none());
++	assert!(
++		visual.debug_bounds("ofx-kf-curve-toggle-gain").is_none(),
++		"curve toggle stays hidden until at least one keyframe exists"
++	);
++
++	// Frame 0: click keying diamond to add first keyframe (0.5).
++	let toggle = visual.debug_bounds("ofx-kf-toggle-gain").unwrap();
++	visual.simulate_click(toggle.center(), Modifiers::default());
++	cx.run_until_parked();
++	visual.update(|window, cx| {
++		window.draw(cx).clear(cx);
++	});
++	assert_eq!(
++		visual.read(|cx| view.read(cx).controls[0].cached_keyframes.len()),
++		1
++	);
++	assert!(visual.debug_bounds("ofx-kf-curve-toggle-gain").is_some());
++
++	// Scrub to frame 20, update slider value to 1.5 -> auto-inserts second keyframe.
++	visual.update(|_window, cx| {
++		engine.update(cx, |e, cx| e.request_frame(Monitor::Program, Frame(20), cx));
++	});
++	cx.run_until_parked();
++	let gain_slider = visual.read(|cx| match &view.read(cx).controls[0].kind {
++		ControlKind::Slider(s) => s.clone(),
++		_ => panic!("expected slider"),
++	});
++	visual.update(|_window, cx| {
++		gain_slider.update(cx, |_, cx| {
++			cx.emit(SliderEvent::ValueChanged {
++				control: 0,
++				value: SliderValue::Float(1.5),
++			});
++		});
++	});
++	cx.run_until_parked();
++	visual.update(|window, cx| {
++		window.draw(cx).clear(cx);
++	});
++	assert_eq!(
++		visual.read(|cx| view.read(cx).controls[0].cached_keyframes.len()),
++		2
++	);
++
++	// Scrub to frame 10: interpolated slider value is 1.0, and prev/next buttons navigate.
++	visual.update(|_window, cx| {
++		engine.update(cx, |e, cx| e.request_frame(Monitor::Program, Frame(10), cx));
++	});
++	cx.run_until_parked();
++	visual.update(|window, cx| {
++		window.draw(cx).clear(cx);
++	});
++	let mid_val = visual.read(|cx| gain_slider.read(cx).value().to_f64());
++	assert!(
++		(mid_val - 1.0).abs() < 1e-6,
++		"expected midpoint 1.0 at frame 10, got {mid_val}"
++	);
++
++	// Navigate to previous keyframe (frame 0).
++	let prev_btn = visual.debug_bounds("ofx-kf-prev-gain").unwrap();
++	visual.simulate_click(prev_btn.center(), Modifiers::default());
++	cx.run_until_parked();
++	assert_eq!(
++		visual.read(|cx| engine.read(cx).clock_frame(Monitor::Program, cx)),
++		Frame(0)
++	);
++
++	// Navigate to next keyframe (frame 20).
++	visual.update(|window, cx| {
++		window.draw(cx).clear(cx);
++	});
++	let next_btn = visual.debug_bounds("ofx-kf-next-gain").unwrap();
++	visual.simulate_click(next_btn.center(), Modifiers::default());
++	cx.run_until_parked();
++	assert_eq!(
++		visual.read(|cx| engine.read(cx).clock_frame(Monitor::Program, cx)),
++		Frame(20)
++	);
++
++	// Open inline animation curve drawer (distinct from parametric curve).
++	visual.update(|window, cx| {
++		window.draw(cx).clear(cx);
++	});
++	let curve_toggle = visual.debug_bounds("ofx-kf-curve-toggle-gain").unwrap();
++	visual.simulate_click(curve_toggle.center(), Modifiers::default());
++	visual.update(|window, cx| {
++		window.draw(cx).clear(cx);
++	});
++	assert!(visual.debug_bounds("ofx-kf-curve-panel-gain").is_some());
++
++	// Switch frame 20 interpolation to Bezier via pill.
++	let bezier_pill = visual.debug_bounds("ofx-kf-interp-bezier-gain").unwrap();
++	visual.simulate_click(bezier_pill.center(), Modifiers::default());
++	cx.run_until_parked();
++	assert_eq!(
++		visual.read(|cx| view.read(cx).controls[0].cached_keyframes[1].interpolation),
++		EffectKeyframeInterpolation::Bezier
++	);
++
++	// Double-click / PointAdded on the animation curve editor adds a third keyframe.
++	let kf_editor = visual.read(|cx| {
++		view.read(cx).controls[0]
++			.keyframe_curve_editor
++			.clone()
++			.unwrap()
++	});
++	visual.update(|_window, cx| {
++		kf_editor.update(cx, |_, cx| {
++			cx.emit(CurveEditorEvent::PointAdded {
++				control: 99,
++				index: 1,
++				point: CurvePoint::new(0.5, 0.5),
++			});
++		});
++	});
++	cx.run_until_parked();
++	visual.update(|window, cx| {
++		window.draw(cx).clear(cx);
++	});
++	assert_eq!(
++		visual.read(|cx| view.read(cx).controls[0].cached_keyframes.len()),
++		3
++	);
++
++	// Delete keyframe at frame 20 via diamond.
++	let toggle = visual.debug_bounds("ofx-kf-toggle-gain").unwrap();
++	visual.simulate_click(toggle.center(), Modifiers::default());
++	cx.run_until_parked();
++	visual.update(|window, cx| {
++		window.draw(cx).clear(cx);
++	});
++	assert_eq!(
++		visual.read(|cx| view.read(cx).controls[0].cached_keyframes.len()),
++		2
++	);
++}
++
++#[gpui_kit::test]
++async fn real_engine_keyframes_scrub_playback_undo_redo_and_persist(cx: &mut TestAppContext) {
++	use crate::oakui::engine::EngineGateway;
++	use crate::oakui::real::RealEngine;
++	use crate::widgets::effect_stack::EffectStackDataSource;
++	use crate::widgets::timeline::{ClipData, TimelineDataSource, TrackData};
++
++	let _lock = crate::oakui::graphops::test_lock();
++	cx.update(|cx| {
++		gpui_kit::init(cx);
++		cx.init_colors();
++	});
++
++	let engine = cx.update(|cx| cx.new(RealEngine::create));
++	cx.update(|app| {
++		engine.update(app, |e, cx| {
++			e.new_project(cx);
++			e.add_adjustment_layer(0, Frame(0), cx)
++				.expect("adjustment layer");
++			let clip_id = e.track(0).expect("V1 track").clips()[0].id();
++			e.set_selected_clips(vec![clip_id], cx);
++			e.add_effect(0, "org.olivevideoeditor.Olive.blur", cx)
++				.expect("insert built-in blur effect");
++		});
++	});
++	let effect_id = cx.read(|app| engine.read(app).effects()[0].id());
++
++	struct Host {
++		view: Entity<OfxParamsView<RealEngine>>,
++	}
++	impl Render for Host {
++		fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
++			div().size_full().child(self.view.clone())
++		}
++	}
++
++	let window = cx.open_window(size(px(380.0), px(700.0)), |window, cx| {
++		let view = cx.new(|cx| OfxParamsView::new(effect_id, engine.clone(), window, cx));
++		Host { view }
++	});
++	cx.run_until_parked();
++	let view = window
++		.root(cx)
++		.unwrap()
++		.read_with(cx, |h, _| h.view.clone());
++	let visual = gpui_kit::VisualTestContext::from_window(window.into(), cx).into_mut();
++	visual.update(|window, cx| {
++		window.draw(cx).clear(cx);
++	});
++
++	// Built-in Blur: `radius_in` is animatable Float; `method_in` (Combo/NOT_KEYFRAMABLE)
++	// and `horiz_in` (Boolean) are non-keyframable.
++	assert!(visual.debug_bounds("ofx-kf-toggle-radius_in").is_some());
++	assert!(visual.debug_bounds("ofx-kf-toggle-method_in").is_none());
++	assert!(visual.debug_bounds("ofx-kf-toggle-horiz_in").is_none());
++
++	// Non-keyframable params reject engine keyframe mutations with 0 undo rows.
++	let hist_before_reject = visual.read(|cx| engine.read(cx).history_entries().len());
++	visual.update(|_window, cx| {
++		engine.update(cx, |e, cx| {
++			assert!(
++				e.upsert_effect_keyframe(
++					effect_id,
++					"method_in",
++					Frame(0),
++					NodeValue::Combo(0),
++					EffectKeyframeInterpolation::Linear,
++					(0.0, 0.0),
++					(0.0, 0.0),
++					cx,
++				)
++				.is_err()
++			);
++			assert!(
++				e.upsert_effect_keyframe(
++					effect_id,
++					"horiz_in",
++					Frame(0),
++					NodeValue::Boolean(true),
++					EffectKeyframeInterpolation::Linear,
++					(0.0, 0.0),
++					(0.0, 0.0),
++					cx,
++				)
++				.is_err()
++			);
++		});
++	});
++	assert_eq!(
++		visual.read(|cx| engine.read(cx).history_entries().len()),
++		hist_before_reject
++	);
++
++	// Set initial radius at frame 0 to 2.0, then add keyframe via diamond.
++	let radius_slider = visual.read(|cx| {
++		view.read(cx)
++			.controls
++			.iter()
++			.find(|c| c.input_id == "radius_in")
++			.map(|c| match &c.kind {
++				ControlKind::Slider(s) => s.clone(),
++				_ => panic!("expected radius_in slider"),
++			})
++			.expect("radius_in control")
++	});
++	visual.update(|_window, cx| {
++		radius_slider.update(cx, |_, cx| {
++			cx.emit(SliderEvent::ValueChanged {
++				control: 0,
++				value: SliderValue::Float(2.0),
++			});
++		});
++	});
++	cx.run_until_parked();
++	visual.update(|window, cx| {
++		window.draw(cx).clear(cx);
++	});
++	let toggle = visual.debug_bounds("ofx-kf-toggle-radius_in").unwrap();
++	visual.simulate_click(toggle.center(), Modifiers::default());
++	cx.run_until_parked();
++
++	// Seek to frame 20, add keyframe at 22.0, then update it to 42.0.
++	visual.update(|_window, cx| {
++		engine.update(cx, |e, cx| e.request_frame(Monitor::Program, Frame(20), cx));
++	});
++	cx.run_until_parked();
++	visual.update(|window, cx| {
++		window.draw(cx).clear(cx);
++	});
++	let toggle = visual.debug_bounds("ofx-kf-toggle-radius_in").unwrap();
++	visual.simulate_click(toggle.center(), Modifiers::default());
++	cx.run_until_parked();
++	visual.update(|_window, cx| {
++		radius_slider.update(cx, |_, cx| {
++			cx.emit(SliderEvent::ValueChanged {
++				control: 0,
++				value: SliderValue::Float(42.0),
++			});
++		});
++	});
++	cx.run_until_parked();
++	visual.update(|window, cx| {
++		window.draw(cx).clear(cx);
++	});
++
++	// Scrubbing to frame 10 and redrawing repeatedly must update slider to 22.0
++	// without adding ANY undo history rows.
++	let history_after_edits = visual.read(|cx| engine.read(cx).history_entries().len());
++	visual.update(|_window, cx| {
++		engine.update(cx, |e, cx| e.request_frame(Monitor::Program, Frame(10), cx));
++	});
++	cx.run_until_parked();
++	for _ in 0..3 {
++		visual.update(|window, cx| {
++			window.draw(cx).clear(cx);
++		});
++	}
++	assert_eq!(
++		visual.read(|cx| engine.read(cx).history_entries().len()),
++		history_after_edits,
++		"scrubbing and repaints must not create undo history rows"
++	);
++	let val_10 = visual.read(|cx| radius_slider.read(cx).value().to_f64());
++	assert!(
++		(val_10 - 22.0).abs() < 1e-4,
++		"expected interpolated radius 22.0 at frame 10, got {val_10}"
++	);
++
++	// Stepping / playback updates the displayed slider value too.
++	visual.update(|_window, cx| {
++		engine.update(cx, |e, cx| e.step(Monitor::Program, 5, cx));
++	});
++	cx.run_until_parked();
++	visual.update(|window, cx| {
++		window.draw(cx).clear(cx);
++	});
++	let val_15 = visual.read(|cx| radius_slider.read(cx).value().to_f64());
++	assert!(
++		(val_15 - 32.0).abs() < 1e-4,
++		"expected interpolated radius 32.0 at frame 15, got {val_15}"
++	);
++
++	// Navigate prev / next keyframe buttons without creating undo rows.
++	let prev_btn = visual.debug_bounds("ofx-kf-prev-radius_in").unwrap();
++	visual.simulate_click(prev_btn.center(), Modifiers::default());
++	cx.run_until_parked();
++	assert_eq!(
++		visual.read(|cx| engine.read(cx).clock_frame(Monitor::Program, cx)),
++		Frame(0)
++	);
++	visual.update(|window, cx| {
++		window.draw(cx).clear(cx);
++	});
++	let next_btn = visual.debug_bounds("ofx-kf-next-radius_in").unwrap();
++	visual.simulate_click(next_btn.center(), Modifiers::default());
++	cx.run_until_parked();
++	assert_eq!(
++		visual.read(|cx| engine.read(cx).clock_frame(Monitor::Program, cx)),
++		Frame(20)
++	);
++	assert_eq!(
++		visual.read(|cx| engine.read(cx).history_entries().len()),
++		history_after_edits,
++		"keyframe navigation must not create undo history rows"
++	);
++
++	// Undo/redo: undo the 42.0 update (back to 2.0 at frame 20), then redo (back to 42.0).
++	visual.update(|_window, cx| {
++		engine.update(cx, |e, cx| e.undo(cx));
++	});
++	cx.run_until_parked();
++	visual.update(|window, cx| {
++		window.draw(cx).clear(cx);
++	});
++	let after_undo = visual.read(|cx| radius_slider.read(cx).value().to_f64());
++	assert!(
++		(after_undo - 2.0).abs() < 1e-4,
++		"undo should restore frame 20 key to 2.0, got {after_undo}"
++	);
++	visual.update(|_window, cx| {
++		engine.update(cx, |e, cx| e.redo(cx));
++	});
++	cx.run_until_parked();
++	visual.update(|window, cx| {
++		window.draw(cx).clear(cx);
++	});
++	let after_redo = visual.read(|cx| radius_slider.read(cx).value().to_f64());
++	assert!(
++		(after_redo - 42.0).abs() < 1e-4,
++		"redo should restore frame 20 key to 42.0, got {after_redo}"
++	);
++
++	// Save & reopen persistence round-trip.
++	let save_path =
++		std::env::temp_dir().join(format!("oak_issue88_keyframes_{}.ove", std::process::id()));
++	visual.update(|_window, cx| {
++		engine.update(cx, |e, cx| {
++			e.export_project_path(save_path.clone(), cx)
++				.expect("save .ove project");
++		});
++	});
++	let reopened = visual.update(|_window, cx| cx.new(RealEngine::create));
++	visual.update(|_window, cx| {
++		reopened.update(cx, |e, cx| {
++			e.open_project_path(save_path.clone(), cx)
++				.expect("reopen .ove project");
++			let clip_id = e.track(0).expect("V1 track").clips()[0].id();
++			e.set_selected_clips(vec![clip_id], cx);
++		});
++	});
++	let reopened_effect = visual.read(|cx| reopened.read(cx).effects()[0].id());
++	let reopened_window = cx.open_window(size(px(380.0), px(700.0)), |window, cx| {
++		let view = cx.new(|cx| OfxParamsView::new(reopened_effect, reopened.clone(), window, cx));
++		Host { view }
++	});
++	cx.run_until_parked();
++	let reopened_view = reopened_window
++		.root(cx)
++		.unwrap()
++		.read_with(cx, |h, _| h.view.clone());
++	let reopened_visual =
++		gpui_kit::VisualTestContext::from_window(reopened_window.into(), cx).into_mut();
++	reopened_visual.update(|_window, cx| {
++		reopened.update(cx, |e, cx| e.request_frame(Monitor::Program, Frame(10), cx));
++	});
++	cx.run_until_parked();
++	reopened_visual.update(|window, cx| {
++		window.draw(cx).clear(cx);
++	});
++	let persisted_val_10 = reopened_visual.read(|cx| {
++		reopened_view
++			.read(cx)
++			.controls
++			.iter()
++			.find(|c| c.input_id == "radius_in")
++			.map(|c| match &c.kind {
++				ControlKind::Slider(s) => s.read(cx).value().to_f64(),
++				_ => panic!("expected radius_in slider"),
++			})
++			.unwrap()
++	});
++	assert!(
++		(persisted_val_10 - 22.0).abs() < 1e-4,
++		"persisted keyframes must evaluate to 22.0 at frame 10 after reopen, got {persisted_val_10}"
++	);
++	let _ = std::fs::remove_file(&save_path);
++}
++
++#[gpui_kit::test]
++async fn multi_type_keyframes_int_vec_color_and_unbounded_vec4_spinbox_and_wheel_group(
++	cx: &mut TestAppContext,
++) {
++	use crate::oakui::engine::EngineGateway;
++	use crate::oakui::mock::MockEngine;
++
++	struct Host {
++		view: Entity<OfxParamsView<MockEngine>>,
++	}
++	impl Render for Host {
++		fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
++			div().size_full().child(self.view.clone())
++		}
++	}
++
++	cx.update(|cx| {
++		gpui_kit::init(cx);
++		cx.init_colors();
++	});
++
++	let engine = cx.update(|cx| cx.new(MockEngine::create));
++	let effect = EffectId(702);
++	cx.update(|cx| {
++		engine.update(cx, |e, cx| {
++			e.set_effect_param_ok(true);
++			e.set_custom_effect_params(
++				effect,
++				vec![
++					mk_param(
++						"steps_in",
++						ValueType::Int,
++						NodeValue::Int(2),
++						vec![
++							("min".into(), NodeValue::Int(0)),
++							("max".into(), NodeValue::Int(10)),
++						],
++					),
++					mk_param(
++						"offset_in",
++						ValueType::Vec2,
++						NodeValue::Vec2([0.1, 0.2]),
++						Vec::new(),
++					),
++					mk_param(
++						"lift_in",
++						ValueType::Vec4,
++						NodeValue::Vec4([0.0, 0.0, 0.0, 0.0]),
++						vec![("base".into(), NodeValue::Float(0.01))],
++					),
++					mk_param(
++						"tint_in",
++						ValueType::Color,
++						NodeValue::Color([0.2, 0.4, 0.6, 1.0]),
++						Vec::new(),
++					),
++				],
++				cx,
++			);
++			// Seed offset_in at Frame(0)=[0.1, 0.2] and Frame(20)=[0.8, 0.9]
++			e.upsert_effect_keyframe(
++				effect,
++				"offset_in",
++				Frame(0),
++				NodeValue::Vec2([0.1, 0.2]),
++				EffectKeyframeInterpolation::Linear,
++				(0.0, 0.0),
++				(0.0, 0.0),
++				cx,
++			)
++			.unwrap();
++			e.upsert_effect_keyframe(
++				effect,
++				"offset_in",
++				Frame(20),
++				NodeValue::Vec2([0.8, 0.9]),
++				EffectKeyframeInterpolation::Linear,
++				(0.0, 0.0),
++				(0.0, 0.0),
++				cx,
++			)
++			.unwrap();
++			// Seed unbounded Vec4 lift_in with a key far above initial [0 - 1, 0 + 1] window.
++			e.upsert_effect_keyframe(
++				effect,
++				"lift_in",
++				Frame(0),
++				NodeValue::Vec4([0.0, 0.0, 0.0, 0.0]),
++				EffectKeyframeInterpolation::Linear,
++				(0.0, 0.0),
++				(0.0, 0.0),
++				cx,
++			)
++			.unwrap();
++			e.upsert_effect_keyframe(
++				effect,
++				"lift_in",
++				Frame(20),
++				NodeValue::Vec4([12.5, 0.0, 0.0, 0.0]),
++				EffectKeyframeInterpolation::Linear,
++				(0.0, 0.0),
++				(0.0, 0.0),
++				cx,
++			)
++			.unwrap();
++		});
++	});
++
++	let window = cx.open_window(size(px(380.0), px(720.0)), |window, cx| {
++		let view = cx.new(|cx| OfxParamsView::new(effect, engine.clone(), window, cx));
++		Host { view }
++	});
++	cx.run_until_parked();
++	let view = window
++		.root(cx)
++		.unwrap()
++		.read_with(cx, |h, _| h.view.clone());
++	let visual = gpui_kit::VisualTestContext::from_window(window.into(), cx).into_mut();
++	visual.update(|window, cx| {
++		window.draw(cx).clear(cx);
++	});
++
++	// Int and Color expose keyframe diamond toggles; Int opens the curve drawer.
++	let steps_toggle = visual.debug_bounds("ofx-kf-toggle-steps_in").unwrap();
++	let tint_toggle = visual.debug_bounds("ofx-kf-toggle-tint_in").unwrap();
++	visual.simulate_click(steps_toggle.center(), Modifiers::default());
++	visual.simulate_click(tint_toggle.center(), Modifiers::default());
++	cx.run_until_parked();
++	visual.update(|window, cx| {
++		window.draw(cx).clear(cx);
++	});
++	assert!(
++		visual
++			.debug_bounds("ofx-kf-curve-toggle-steps_in")
++			.is_some()
++	);
++	assert!(
++		visual.debug_bounds("ofx-kf-curve-toggle-tint_in").is_none(),
++		"Color keeps [prev][diamond][next] without inline curve toggle"
++	);
++
++	// Scrub to frame 20: Vec2 spinbox channel edit preserves sibling channel at frame 20
++	// AND unbounded Vec4 spinbox expands its model instead of clamping 12.5 to 1.0.
++	visual.update(|_window, cx| {
++		engine.update(cx, |e, cx| e.request_frame(Monitor::Program, Frame(20), cx));
++	});
++	cx.run_until_parked();
++	visual.update(|window, cx| {
++		window.draw(cx).clear(cx);
++	});
++
++	let lift_x_val = visual.read(|cx| match &view.read(cx).controls[2].kind {
++		ControlKind::Spin(spins) => spins[0].0.read(cx).value().to_f64(),
++		_ => panic!("expected lift_in spins"),
++	});
++	assert!(
++		(lift_x_val - 12.5).abs() < 1e-4,
++		"unbounded Vec4 SpinBox must expand range for keyframed value 12.5, got {lift_x_val}"
++	);
++
++	// Edit channel 0 of offset_in at frame 20 via SpinBoxEvent; sibling channel 1 must stay 0.9.
++	let spin_x = visual.read(|cx| match &view.read(cx).controls[1].kind {
++		ControlKind::Spin(spins) => spins[0].0.clone(),
++		_ => panic!("expected offset_in spins"),
++	});
++	visual.update(|_window, cx| {
++		spin_x.update(cx, |_, cx| {
++			cx.emit(
++				crate::oakui::component::controls::SpinBoxEvent::ValueChanged {
++					control: 0,
++					value: SliderValue::Float(0.45),
++				},
++			);
++		});
++	});
++	cx.run_until_parked();
++	let offset_at_20 = visual.read(|cx| {
++		engine
++			.read(cx)
++			.effect_params_at(effect, Frame(20))
++			.unwrap()
++			.into_iter()
++			.find(|p| p.input_id == "offset_in")
++			.unwrap()
++			.value
++	});
++	assert_eq!(
++		offset_at_20,
++		NodeValue::Vec2([0.45, 0.9]),
++		"SpinBox edit at frame 20 must preserve sibling channel at frame 20"
++	);
++
++	// Three-Way Color Corrector (EffectId(901)) WheelGroup supports per-band keyframing.
++	let (wg_win, wg_view) = open_params_view_for(cx, EffectId(901), 340.0, 900.0);
++	let wg_visual = gpui_kit::VisualTestContext::from_window(wg_win.into(), cx).into_mut();
++	wg_visual.update(|window, cx| {
++		let wg_engine = wg_view.read(cx).engine.clone();
++		wg_engine.update(cx, |e, _| e.set_effect_param_ok(true));
++		window.draw(cx).clear(cx);
++	});
++	let shadows_toggle = wg_visual
++		.debug_bounds("ofx-kf-toggle-shadows_color_in")
++		.expect("WheelGroup shadows band diamond");
++	wg_visual.simulate_click(shadows_toggle.center(), Modifiers::default());
++	cx.run_until_parked();
++	let has_shadow_key = wg_visual.read(|cx| {
++		wg_view
++			.read(cx)
++			.engine
++			.read(cx)
++			.effect_params_at(EffectId(901), Frame(0))
++			.unwrap()
++			.iter()
++			.find(|p| p.input_id == "shadows_color_in")
++			.is_some_and(|p| !p.keyframes.is_empty())
++	});
++	assert!(
++		has_shadow_key,
++		"WheelGroup band diamond must insert keyframe"
++	);
++	// Add a second keyframe at Frame(15) and verify WheelGroup [<] / [>] navigation.
++	wg_visual.update(|window, cx| {
++		let wg_engine = wg_view.read(cx).engine.clone();
++		wg_engine.update(cx, |e, cx| {
++			e.request_frame(Monitor::Program, Frame(15), cx);
++			e.upsert_effect_keyframe(
++				EffectId(901),
++				"shadows_color_in",
++				Frame(15),
++				NodeValue::Color([0.8, 0.2, 0.2, 1.0]),
++				EffectKeyframeInterpolation::Linear,
++				(0.0, 0.0),
++				(0.0, 0.0),
++				cx,
++			)
++			.unwrap();
++		});
++		window.draw(cx).clear(cx);
++	});
++	cx.run_until_parked();
++	let prev_shadow = wg_visual
++		.debug_bounds("ofx-kf-prev-shadows_color_in")
++		.expect("WheelGroup shadows prev button");
++	wg_visual.simulate_click(prev_shadow.center(), Modifiers::default());
++	cx.run_until_parked();
++	wg_visual.update(|window, cx| {
++		window.draw(cx).clear(cx);
++	});
++	assert_eq!(
++		wg_visual.read(|cx| wg_view
++			.read(cx)
++			.engine
++			.read(cx)
++			.clock_frame(Monitor::Program, cx)),
++		Frame(0),
++		"WheelGroup prev button must jump to Frame(0)"
++	);
++	let next_shadow = wg_visual
++		.debug_bounds("ofx-kf-next-shadows_color_in")
++		.expect("WheelGroup shadows next button");
++	wg_visual.simulate_click(next_shadow.center(), Modifiers::default());
++	cx.run_until_parked();
++	assert_eq!(
++		wg_visual.read(|cx| wg_view
++			.read(cx)
++			.engine
++			.read(cx)
++			.clock_frame(Monitor::Program, cx)),
++		Frame(15),
++		"WheelGroup next button must jump to Frame(15)"
++	);
++}
++
++#[gpui_kit::test]
++async fn active_edits_are_not_clobbered_during_playback_ticks(cx: &mut TestAppContext) {
++	use crate::oakui::engine::EngineGateway;
++	use crate::oakui::mock::MockEngine;
++
++	struct Host {
++		view: Entity<OfxParamsView<MockEngine>>,
++	}
++	impl Render for Host {
++		fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
++			div().size_full().child(self.view.clone())
++		}
++	}
++
++	cx.update(|cx| {
++		gpui_kit::init(cx);
++		cx.init_colors();
++	});
++
++	let engine = cx.update(|cx| cx.new(MockEngine::create));
++	let effect = EffectId(703);
++	cx.update(|cx| {
++		engine.update(cx, |e, cx| {
++			e.set_effect_param_ok(true);
++			e.set_custom_effect_params(
++				effect,
++				vec![
++					mk_param(
++						"gain",
++						ValueType::Float,
++						NodeValue::Float(0.0),
++						vec![
++							("min".into(), NodeValue::Float(0.0)),
++							("max".into(), NodeValue::Float(100.0)),
++						],
++					),
++					mk_param(
++						"tint",
++						ValueType::Color,
++						NodeValue::Color([0.1, 0.2, 0.3, 1.0]),
++						Vec::new(),
++					),
++					mk_param(
++						"title",
++						ValueType::Text,
++						NodeValue::Text("original".into()),
++						Vec::new(),
++					),
++				],
++				cx,
++			);
++			e.upsert_effect_keyframe(
++				effect,
++				"gain",
++				Frame(0),
++				NodeValue::Float(0.0),
++				EffectKeyframeInterpolation::Linear,
++				(0.0, 0.0),
++				(0.0, 0.0),
++				cx,
++			)
++			.unwrap();
++			e.upsert_effect_keyframe(
++				effect,
++				"gain",
++				Frame(20),
++				NodeValue::Float(100.0),
++				EffectKeyframeInterpolation::Linear,
++				(0.0, 0.0),
++				(0.0, 0.0),
++				cx,
++			)
++			.unwrap();
++		});
++	});
++
++	let window = cx.open_window(size(px(380.0), px(700.0)), |window, cx| {
++		let view = cx.new(|cx| OfxParamsView::new(effect, engine.clone(), window, cx));
++		Host { view }
++	});
++	cx.run_until_parked();
++	let view = window
++		.root(cx)
++		.unwrap()
++		.read_with(cx, |h, _| h.view.clone());
++	let visual = gpui_kit::VisualTestContext::from_window(window.into(), cx).into_mut();
++	visual.update(|window, cx| {
++		window.draw(cx).clear(cx);
++	});
++
++	// 1. Start slider drag, modify color picker draft while open, and focus text editor.
++	let track_bounds = ["oak-slider-0", "oak-slider-1", "oak-slider-2"]
++		.into_iter()
++		.find_map(|sel| visual.debug_bounds(sel))
++		.expect("slider track bounds");
++	let start_pt = track_bounds.center();
++	visual.simulate_mouse_down(start_pt, MouseButton::Left, Modifiers::default());
++	visual.simulate_mouse_move(
++		point(start_pt.x + px(10.0), start_pt.y),
++		MouseButton::Left,
++		Modifiers::default(),
++	);
++	visual.simulate_mouse_move(
++		point(start_pt.x + px(30.0), start_pt.y),
++		MouseButton::Left,
++		Modifiers::default(),
++	);
++	cx.run_until_parked();
++	let dragged_val = visual.read(|cx| match &view.read(cx).controls[0].kind {
++		ControlKind::Slider(s) => {
++			assert!(s.read(cx).is_dragging());
++			s.read(cx).value().to_f64()
++		}
++		_ => panic!(),
++	});
++
++	visual.update(|window, cx| {
++		view.update(cx, |v, cx| {
++			if let ControlKind::Color(picker) = &v.controls[1].kind {
++				picker.update(cx, |p, cx| {
++					p.open = true;
++					p.draft = Rgba {
++						r: 0.9,
++						g: 0.1,
++						b: 0.2,
++						a: 1.0,
++					};
++					cx.notify();
++				});
++			}
++			if let ControlKind::Text { editor, .. } = &v.controls[2].kind {
++				editor.set_text("user typing", window, cx);
++				let fh = editor.focus_handle(cx);
++				window.focus(&fh, cx);
++			}
++		});
++	});
++	cx.run_until_parked();
++
++	// Advance clock via play() + tick() across keyframes.
++	visual.update(|window, cx| {
++		engine.update(cx, |e, cx| {
++			e.play(Monitor::Program, cx);
++			let clock = e.program_clock().clone();
++			for _ in 0..10 {
++				clock.update(cx, |c, cx| {
++					c.tick(Frame(100), false);
++					cx.notify();
++				});
++			}
++		});
++		window.draw(cx).clear(cx);
++	});
++	cx.run_until_parked();
++
++	let (slider_after, slider_dragging, picker_open, draft_r, text_after) = visual.read(|cx| {
++		let v = view.read(cx);
++		let (sv, sd) = match &v.controls[0].kind {
++			ControlKind::Slider(s) => (s.read(cx).value().to_f64(), s.read(cx).is_dragging()),
++			_ => panic!(),
++		};
++		let (po, dr) = match &v.controls[1].kind {
++			ControlKind::Color(p) => (p.read(cx).open, p.read(cx).draft.r),
++			_ => panic!(),
++		};
++		let txt = match &v.controls[2].kind {
++			ControlKind::Text { editor, .. } => editor.value(cx),
++			_ => panic!(),
++		};
++		(sv, sd, po, dr, txt)
++	});
++	assert!(slider_dragging);
++	assert!(
++		(slider_after - dragged_val).abs() < 1e-4,
++		"slider value must not be clobbered mid-drag during playback"
++	);
++	assert!(picker_open && (draft_r - 0.9).abs() < 1e-4);
++	assert_eq!(text_after, "user typing");
++
++	visual.simulate_mouse_up(
++		point(start_pt.x + px(30.0), start_pt.y),
++		MouseButton::Left,
++		Modifiers::default(),
++	);
++}
++
++#[gpui_kit::test]
++async fn real_engine_curve_editor_drag_creates_single_undo_entry_and_parametric_unchanged(
++	cx: &mut TestAppContext,
++) {
++	use crate::oakui::engine::EngineGateway;
++	use crate::oakui::mock::MockEngine;
++	use crate::oakui::real::RealEngine;
++	use crate::widgets::curve_editor::{CurveEditorEvent, CurvePoint};
++	use crate::widgets::effect_stack::EffectStackDataSource;
++	use crate::widgets::timeline::{ClipData, TimelineDataSource, TrackData};
++
++	struct Host<E: AppEngine> {
++		view: Entity<OfxParamsView<E>>,
++	}
++	impl<E: AppEngine> Render for Host<E> {
++		fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
++			div().size_full().child(self.view.clone())
++		}
++	}
++
++	let _lock = crate::oakui::graphops::test_lock();
++	cx.update(|cx| {
++		gpui_kit::init(cx);
++		cx.init_colors();
++	});
++
++	let engine = cx.update(|cx| cx.new(RealEngine::create));
++	cx.update(|app| {
++		engine.update(app, |e, cx| {
++			e.new_project(cx);
++			e.add_adjustment_layer(0, Frame(0), cx)
++				.expect("adjustment layer");
++			let clip_id = e.track(0).expect("V1 track").clips()[0].id();
++			e.set_selected_clips(vec![clip_id], cx);
++			e.add_effect(0, "org.olivevideoeditor.Olive.blur", cx)
++				.expect("insert built-in blur effect");
++		});
++	});
++	let effect_id = cx.read(|app| engine.read(app).effects()[0].id());
++	let window = cx.open_window(size(px(380.0), px(700.0)), |window, cx| {
++		let view = cx.new(|cx| OfxParamsView::new(effect_id, engine.clone(), window, cx));
++		Host { view }
++	});
++	cx.run_until_parked();
++	let view = window
++		.root(cx)
++		.unwrap()
++		.read_with(cx, |h, _| h.view.clone());
++	let visual = gpui_kit::VisualTestContext::from_window(window.into(), cx).into_mut();
++
++	// Seed two keyframes on radius_in: frame 0 -> 10.0, frame 20 -> 30.0.
++	visual.update(|_window, cx| {
++		engine.update(cx, |e, cx| {
++			e.upsert_effect_keyframe(
++				effect_id,
++				"radius_in",
++				Frame(0),
++				NodeValue::Float(10.0),
++				EffectKeyframeInterpolation::Hold,
++				(0.0, 0.0),
++				(0.0, 0.0),
++				cx,
++			)
++			.unwrap();
++			e.upsert_effect_keyframe(
++				effect_id,
++				"radius_in",
++				Frame(20),
++				NodeValue::Float(30.0),
++				EffectKeyframeInterpolation::Linear,
++				(0.0, 0.0),
++				(0.0, 0.0),
++				cx,
++			)
++			.unwrap();
++		});
++	});
++	cx.run_until_parked();
++	visual.update(|window, cx| {
++		window.draw(cx).clear(cx);
++	});
++
++	// Verify Hold interpolation holds 10.0 at frame 10 on RealEngine.
++	visual.update(|_window, cx| {
++		engine.update(cx, |e, cx| e.request_frame(Monitor::Program, Frame(10), cx));
++	});
++	cx.run_until_parked();
++	visual.update(|window, cx| {
++		window.draw(cx).clear(cx);
++	});
++	let hold_val_10 = visual.read(|cx| {
++		view.read(cx)
++			.controls
++			.iter()
++			.find(|c| c.input_id == "radius_in")
++			.and_then(|c| match &c.kind {
++				ControlKind::Slider(s) => Some(s.read(cx).value().to_f64()),
++				_ => None,
++			})
++			.expect("expected radius_in slider")
++	});
++	assert!(
++		(hold_val_10 - 10.0).abs() < 1e-4,
++		"Hold keyframe at frame 0 must keep value 10.0 at frame 10, got {hold_val_10}"
++	);
++
++	// Open the curve drawer and drag keyframe via real CurveEditor bounds on RealEngine.
++	let curve_toggle = visual
++		.debug_bounds("ofx-kf-curve-toggle-radius_in")
++		.unwrap();
++	visual.simulate_click(curve_toggle.center(), Modifiers::default());
++	cx.run_until_parked();
++	visual.update(|window, cx| {
++		window.draw(cx).clear(cx);
++	});
++	let curve_editor = visual.read(|cx| {
++		view.read(cx)
++			.controls
++			.iter()
++			.find(|c| c.input_id == "radius_in")
++			.unwrap()
++			.keyframe_curve_editor
++			.clone()
++			.unwrap()
++	});
++	let panel_bounds = visual
++		.debug_bounds("ofx-kf-curve-panel-radius_in")
++		.expect("curve panel painted");
++	let history_before = visual.read(|cx| engine.read(cx).history_entries().len());
++	let pts_before = visual.read(|cx| curve_editor.read(cx).points().to_vec());
++	// Drag point 1 from its canvas position to a new Y value across multiple move events.
++	// The h_24() (96px) CurveEditor box sits inside panel padding (4px) + border (1px) at the bottom.
++	let canvas_h = px(96.0);
++	let canvas_top = panel_bounds.origin.y + panel_bounds.size.height - px(5.0) - canvas_h;
++	let canvas_left = panel_bounds.origin.x + px(5.0);
++	let canvas_w = panel_bounds.size.width - px(10.0);
++	let p1_start = point(
++		canvas_left + px((pts_before[1].x as f32) * f32::from(canvas_w)),
++		canvas_top + px((1.0 - pts_before[1].y as f32) * f32::from(canvas_h)),
++	);
++	let p1_mid = point(p1_start.x, canvas_top + px(60.0));
++	let p1_end = point(p1_start.x, canvas_top + px(75.0));
++	visual.simulate_mouse_down(p1_start, MouseButton::Left, Modifiers::default());
++	visual.simulate_mouse_move(p1_mid, MouseButton::Left, Modifiers::default());
++	visual.simulate_mouse_move(p1_end, MouseButton::Left, Modifiers::default());
++	cx.run_until_parked();
++	assert_eq!(
++		visual.read(|cx| engine.read(cx).history_entries().len()),
++		history_before,
++		"mid-drag PointMoved must not create intermediate undo entries"
++	);
++	visual.simulate_mouse_up(p1_end, MouseButton::Left, Modifiers::default());
++	cx.run_until_parked();
++	let history_after = visual.read(|cx| engine.read(cx).history_entries().len());
++	assert_eq!(
++		history_after,
++		history_before + 1,
++		"completed curve drag must create exactly ONE undo entry"
++	);
++
++	// Parametric curve editing remains unaffected by DragStarted / DragFinished additions.
++	let mock_engine = cx.update(|cx| cx.new(MockEngine::create));
++	let param_effect = EffectId(704);
++	let json_init = quercus_engine_rs::ofx::curves_to_json(&[quercus_engine_rs::ofx::Curve {
++		points: vec![
++			quercus_engine_rs::ofx::ControlPoint {
++				key: 0.0,
++				value: 0.0,
++				slope: 1.0,
++			},
++			quercus_engine_rs::ofx::ControlPoint {
++				key: 1.0,
++				value: 1.0,
++				slope: 1.0,
++			},
++		],
++	}]);
++	cx.update(|cx| {
++		mock_engine.update(cx, |e, cx| {
++			e.set_effect_param_ok(true);
++			e.set_custom_effect_params(
++				param_effect,
++				vec![mk_param(
++					"lut_curve",
++					ValueType::Parametric,
++					NodeValue::Text(json_init),
++					Vec::new(),
++				)],
++				cx,
++			);
++		});
++	});
++	let p_win = cx.open_window(size(px(380.0), px(500.0)), |window, cx| {
++		let view = cx.new(|cx| OfxParamsView::new(param_effect, mock_engine.clone(), window, cx));
++		Host { view }
++	});
++	cx.run_until_parked();
++	let p_view = p_win.root(cx).unwrap().read_with(cx, |h, _| h.view.clone());
++	let param_editor = cx.read(|app| match &p_view.read(app).controls[0].kind {
++		ControlKind::Curve(eds) => eds[0].clone(),
++		_ => panic!("expected parametric curve editor"),
++	});
++	cx.update(|app| {
++		param_editor.update(app, |ed, cx| {
++			ed.set_points(
++				vec![CurvePoint::new(0.0, 0.25), CurvePoint::new(1.0, 0.75)],
++				cx,
++			);
++			cx.emit(CurveEditorEvent::PointMoved {
++				control: 0,
++				index: 0,
++				point: CurvePoint::new(0.0, 0.25),
++			});
++		});
++	});
++	cx.run_until_parked();
++	let attempts = cx.read(|app| mock_engine.read(app).effect_param_attempts());
++	assert!(
++		attempts.iter().any(|(id, name, v)| *id == param_effect
++			&& name == "lut_curve"
++			&& v.starts_with("Text(")),
++		"parametric curve editing must still commit JSON mirror writes"
++	);
++}
+diff --git a/crates/oak-app/src/widgets/curve_editor/mod.rs b/crates/oak-app/src/widgets/curve_editor/mod.rs
+index d549d0375..65571f294 100644
+--- a/crates/oak-app/src/widgets/curve_editor/mod.rs
++++ b/crates/oak-app/src/widgets/curve_editor/mod.rs
+@@ -57,6 +57,16 @@ pub enum CurveEditorEvent {
+ 		/// The new point.
+ 		point: CurvePoint,
+ 	},
++	/// A point or handle drag gesture started.
++	DragStarted {
++		/// The control's stable id.
++		control: usize,
++	},
++	/// A point or handle drag gesture finished.
++	DragFinished {
++		/// The control's stable id.
++		control: usize,
++	},
+ }
+ 
+ /// What a drag gesture is editing.
+@@ -92,6 +102,12 @@ pub struct CurveEditor {
+ 	bounds: Bounds<Pixels>,
+ 	/// Hit target recorded on mouse-down, consumed when the drag starts.
+ 	pending_drag: Option<DragTarget>,
++	/// True while a point or handle drag is actively in flight.
++	dragging: bool,
++	/// Curve snapshot taken when a drag starts, restored on Escape cancel.
++	drag_origin_points: Option<Vec<CurvePoint>>,
++	/// Optional host scope so identically numbered controls in sibling panels do not collide.
++	element_scope: Option<usize>,
+ }
+ 
+ impl CurveEditor {
+@@ -108,9 +124,17 @@ impl CurveEditor {
+ 			focus_handle: cx.focus_handle(),
+ 			bounds: Bounds::default(),
+ 			pending_drag: None,
++			dragging: false,
++			drag_origin_points: None,
++			element_scope: None,
+ 		}
+ 	}
+ 
++	/// Assigns an element ID scope (such as the owning effect ID) to isolate sibling editors.
++	pub fn set_element_scope(&mut self, scope: usize) {
++		self.element_scope = Some(scope);
++	}
++
+ 	/// The current working copy of the curve.
+ 	pub fn points(&self) -> &[CurvePoint] {
+ 		&self.points
+@@ -119,7 +143,35 @@ impl CurveEditor {
+ 	/// Whether a point/handle drag is in progress (hosts must not push a
+ 	/// `set_points` re-sync mid-drag — it would steal the gesture).
+ 	pub fn is_dragging(&self) -> bool {
+-		self.pending_drag.is_some()
++		self.dragging || self.pending_drag.is_some()
++	}
++
++	/// Ends any active drag gesture and emits [`CurveEditorEvent::DragFinished`].
++	fn finish_drag(&mut self, cx: &mut Context<Self>) {
++		self.pending_drag = None;
++		self.drag_origin_points = None;
++		if self.dragging {
++			self.dragging = false;
++			cx.emit(CurveEditorEvent::DragFinished {
++				control: self.control,
++			});
++			cx.notify();
++		}
++	}
++
++	/// Cancels an active drag gesture, restoring the curve to its pre-drag points
++	/// without emitting [`CurveEditorEvent::DragFinished`].
++	fn cancel_drag(&mut self, cx: &mut Context<Self>) {
++		self.pending_drag = None;
++		if self.dragging {
++			self.dragging = false;
++			if let Some(origin) = self.drag_origin_points.take() {
++				self.points = origin;
++			}
++			cx.notify();
++		} else {
++			self.drag_origin_points = None;
++		}
+ 	}
+ 
+ 	/// Apply the host's reconciled curve and repaint.
+@@ -211,7 +263,11 @@ impl CurveEditor {
+ 		let Some(point) = self.points.get_mut(index) else {
+ 			return;
+ 		};
+-		let offset = CurveVec2::new(pos.x - point.x, pos.y - point.y);
++		let dx = match side {
++			HandleSide::In => (pos.x - point.x).min(0.0),
++			HandleSide::Out => (pos.x - point.x).max(0.0),
++		};
++		let offset = CurveVec2::new(dx, pos.y - point.y);
+ 		match side {
+ 			HandleSide::In => point.handle_in = Some(offset),
+ 			HandleSide::Out => point.handle_out = Some(offset),
+@@ -264,17 +320,26 @@ impl Render for CurveEditor {
+ 		let points = self.points.clone();
+ 		let control = self.control;
+ 
++		let element_id = match self.element_scope {
++			Some(scope) => ElementId::Name(gpui_kit::SharedString::from(format!(
++				"gpui-widgets-curve-{scope}-{control}"
++			))),
++			None => ElementId::named_usize("gpui-widgets-curve", control),
++		};
++
+ 		div()
+-			.id(ElementId::named_usize("gpui-widgets-curve", control))
++			.id(element_id)
+ 			.h(px(EDITOR_HEIGHT))
+ 			.rounded_md()
+ 			.bg(colors.background)
+ 			.border_1()
+ 			.border_color(colors.border)
+ 			.overflow_hidden()
++			.track_focus(&self.focus_handle)
+ 			.on_mouse_down(
+ 				MouseButton::Left,
+-				cx.listener(|this, event: &MouseDownEvent, _window, _cx| {
++				cx.listener(|this, event: &MouseDownEvent, window, cx| {
++					window.focus(&this.focus_handle, cx);
+ 					this.pending_drag = Some(this.hit_test(event.position));
+ 				}),
+ 			)
+@@ -300,6 +365,18 @@ impl Render for CurveEditor {
+ 					}
+ 				},
+ 			))
++			.on_mouse_up(
++				MouseButton::Left,
++				cx.listener(|this, _event: &gpui_kit::MouseUpEvent, _window, cx| {
++					this.finish_drag(cx);
++				}),
++			)
++			.on_mouse_up_out(
++				MouseButton::Left,
++				cx.listener(|this, _event: &gpui_kit::MouseUpEvent, _window, cx| {
++					this.finish_drag(cx);
++				}),
++			)
+ 			.on_click(cx.listener(|this, event: &ClickEvent, _window, cx| {
+ 				if event.click_count() >= 2 {
+ 					this.add_point(this.normalize(event.position()), cx);
+@@ -307,7 +384,7 @@ impl Render for CurveEditor {
+ 			}))
+ 			.on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+ 				if matches!(event.keystroke.key.as_str(), "escape") {
+-					this.pending_drag = None;
++					this.cancel_drag(cx);
+ 				}
+ 				cx.notify();
+ 			}))
+@@ -334,8 +411,15 @@ fn curve_ghost(
+ 	cx: &mut App,
+ 	entity: Entity<CurveEditor>,
+ ) -> Entity<CurveGhost> {
+-	entity.update(cx, |this, _| {
++	entity.update(cx, |this, cx| {
+ 		let target = this.pending_drag.take().unwrap_or(DragTarget::None);
++		if target != DragTarget::None && !this.dragging {
++			this.drag_origin_points = Some(this.points.clone());
++			this.dragging = true;
++			cx.emit(CurveEditorEvent::DragStarted {
++				control: this.control,
++			});
++		}
+ 		if let Ok(mut drag) = drag.write() {
+ 			drag.target = target;
+ 		}
+diff --git a/crates/oak-app/src/widgets/curve_editor/tests.rs b/crates/oak-app/src/widgets/curve_editor/tests.rs
+index 36c44d3b8..063cc8945 100644
+--- a/crates/oak-app/src/widgets/curve_editor/tests.rs
++++ b/crates/oak-app/src/widgets/curve_editor/tests.rs
+@@ -139,3 +139,189 @@ async fn double_click_adds_point(cx: &mut TestAppContext) {
+ 	assert_eq!(count, 3);
+ 	assert!(added);
+ }
++
++#[gpui_kit::test]
++async fn dragging_emits_drag_started_and_finished_and_clears_is_dragging(cx: &mut TestAppContext) {
++	struct Host {
++		editor: Entity<CurveEditor>,
++		events: Vec<CurveEditorEvent>,
++	}
++	impl Render for Host {
++		fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
++			div().size_full().child(self.editor.clone())
++		}
++	}
++
++	cx.update(|cx| cx.init_colors());
++	let window = cx.open_window(size(px(400.0), px(200.0)), |window, cx| {
++		let editor = cx.new(|cx| CurveEditor::new(7, demo_points(), window, cx));
++		let host = Host {
++			editor,
++			events: Vec::new(),
++		};
++		cx.subscribe(
++			&host.editor,
++			|host: &mut Host,
++			 _e: Entity<CurveEditor>,
++			 event: &CurveEditorEvent,
++			 _cx: &mut Context<Host>| {
++				host.events.push(event.clone());
++			},
++		)
++		.detach();
++		host
++	});
++	cx.run_until_parked();
++	let host = window.root(cx).unwrap();
++	let visual = VisualTestContext::from_window(window.into(), cx).into_mut();
++
++	let start = point(px(5.0), px(115.0));
++	let mid = point(px(5.0), px(90.0));
++	let end = point(px(5.0), px(65.0));
++	visual.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
++	visual.simulate_mouse_move(mid, MouseButton::Left, Modifiers::none());
++	visual.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
++	cx.run_until_parked();
++	assert!(
++		visual.read(|app| host.read(app).editor.read(app).is_dragging()),
++		"editor should report is_dragging while pointer is down and dragging"
++	);
++
++	visual.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
++	cx.run_until_parked();
++	let (dragging_after, started, finished) = visual.read(|app| {
++		let host = host.read(app);
++		(
++			host.editor.read(app).is_dragging(),
++			host.events
++				.iter()
++				.any(|e| matches!(e, CurveEditorEvent::DragStarted { control: 7 })),
++			host.events
++				.iter()
++				.any(|e| matches!(e, CurveEditorEvent::DragFinished { control: 7 })),
++		)
++	});
++	assert!(!dragging_after, "mouse up clears is_dragging");
++	assert!(started, "DragStarted emitted");
++	assert!(finished, "DragFinished emitted");
++}
++
++#[gpui_kit::test]
++async fn single_click_does_not_leave_is_dragging_stuck(cx: &mut TestAppContext) {
++	cx.update(|cx| cx.init_colors());
++	let window = cx.open_window(size(px(400.0), px(200.0)), |window, cx| {
++		CurveEditor::new(3, demo_points(), window, cx)
++	});
++	cx.run_until_parked();
++	let editor = window.root(cx).unwrap();
++	let visual = VisualTestContext::from_window(window.into(), cx).into_mut();
++
++	let pt = point(px(200.0), px(60.0));
++	visual.simulate_mouse_down(pt, MouseButton::Left, Modifiers::none());
++	visual.simulate_mouse_up(pt, MouseButton::Left, Modifiers::none());
++	cx.run_until_parked();
++
++	assert!(
++		!visual.read(|app| editor.read(app).is_dragging()),
++		"plain click must not leave is_dragging true"
++	);
++}
++
++#[gpui_kit::test]
++async fn escape_cancels_drag_without_emitting_drag_finished_or_inverting_handles(
++	cx: &mut TestAppContext,
++) {
++	struct Host {
++		editor: Entity<CurveEditor>,
++		events: Vec<CurveEditorEvent>,
++	}
++	impl Render for Host {
++		fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
++			div().size_full().child(self.editor.clone())
++		}
++	}
++
++	cx.update(|cx| cx.init_colors());
++	let window = cx.open_window(size(px(400.0), px(200.0)), |window, cx| {
++		let editor = cx.new(|cx| CurveEditor::new(9, demo_points(), window, cx));
++		let host = Host {
++			editor,
++			events: Vec::new(),
++		};
++		cx.subscribe(
++			&host.editor,
++			|host: &mut Host,
++			 _e: Entity<CurveEditor>,
++			 event: &CurveEditorEvent,
++			 _cx: &mut Context<Host>| {
++				host.events.push(event.clone());
++			},
++		)
++		.detach();
++		host
++	});
++	cx.run_until_parked();
++	let host = window.root(cx).unwrap();
++	let visual = VisualTestContext::from_window(window.into(), cx).into_mut();
++
++	// Focus the editor and verify Escape cancels an active point drag cleanly.
++	visual.update(|window, cx| {
++		let fh = host.read(cx).editor.read(cx).focus_handle(cx);
++		window.focus(&fh, cx);
++	});
++	cx.run_until_parked();
++
++	let start = point(px(5.0), px(115.0));
++	visual.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
++	visual.simulate_mouse_move(
++		point(px(5.0), px(80.0)),
++		MouseButton::Left,
++		Modifiers::none(),
++	);
++	cx.run_until_parked();
++	assert!(visual.read(|app| host.read(app).editor.read(app).is_dragging()));
++
++	visual.simulate_keystrokes("escape");
++	cx.run_until_parked();
++	let (dragging_after, y_restored, finished_count) = visual.read(|app| {
++		let h = host.read(app);
++		(
++			h.editor.read(app).is_dragging(),
++			h.editor.read(app).points()[0].y,
++			h.events
++				.iter()
++				.filter(|e| matches!(e, CurveEditorEvent::DragFinished { .. }))
++				.count(),
++		)
++	});
++	assert!(!dragging_after, "escape must clear is_dragging");
++	assert!(
++		y_restored.abs() < 1e-6,
++		"escape must restore pre-drag point position, got {y_restored}"
++	);
++	assert_eq!(
++		finished_count, 0,
++		"escape cancel must not emit DragFinished"
++	);
++
++	// Directly verify handle clamping prevents inverted Bezier handle X offsets.
++	visual.update(|_window, cx| {
++		let ed = host.read(cx).editor.clone();
++		ed.update(cx, |ed, cx| {
++			ed.move_handle(0, HandleSide::Out, CurveVec2::new(-0.4, 0.5), cx);
++			ed.move_handle(1, HandleSide::In, CurveVec2::new(1.4, 0.5), cx);
++		});
++	});
++	let (out_x, in_x) = visual.read(|app| {
++		let pts = host.read(app).editor.read(app).points().to_vec();
++		(pts[0].handle_out.unwrap().x, pts[1].handle_in.unwrap().x)
++	});
++	assert!(
++		out_x >= 0.0,
++		"HandleSide::Out must stay non-negative, got {out_x}"
++	);
++	assert!(
++		in_x <= 0.0,
++		"HandleSide::In must stay non-positive, got {in_x}"
++	);
++}
+diff --git a/crates/oak-app/src/widgets/glyphs.rs b/crates/oak-app/src/widgets/glyphs.rs
+index b67596f28..073b1efc4 100644
+--- a/crates/oak-app/src/widgets/glyphs.rs
++++ b/crates/oak-app/src/widgets/glyphs.rs
+@@ -8,8 +8,10 @@ pub enum Glyph {
+ 	Grid,
+ 	Close,
+ 	Check,
++	ChevronLeft,
+ 	ChevronRight,
+ 	ChevronDown,
++	Curve,
+ }
+ 
+ /// Paint a vector glyph and return it as a 16×16 element.
+@@ -58,6 +60,14 @@ pub fn icon(glyph: Glyph, color: Rgba) -> impl IntoElement {
+ 					bounds,
+ 				);
+ 			}
++			Glyph::ChevronLeft => {
++				stroke(
++					window,
++					color,
++					&[(10.0, 3.0), (5.0, 8.0), (10.0, 13.0)],
++					bounds,
++				);
++			}
+ 			Glyph::ChevronRight => {
+ 				stroke(
+ 					window,
+@@ -74,6 +84,14 @@ pub fn icon(glyph: Glyph, color: Rgba) -> impl IntoElement {
+ 					bounds,
+ 				);
+ 			}
++			Glyph::Curve => {
++				stroke(
++					window,
++					color,
++					&[(2.5, 12.5), (5.5, 11.5), (10.5, 4.5), (13.5, 3.5)],
++					bounds,
++				);
++			}
+ 		},
+ 	)
+ 	.size(px(16.0))
+diff --git a/crates/oak-app/src/widgets/keyable.rs b/crates/oak-app/src/widgets/keyable.rs
+index 532d40083..7ada16dff 100644
+--- a/crates/oak-app/src/widgets/keyable.rs
++++ b/crates/oak-app/src/widgets/keyable.rs
+@@ -74,6 +74,14 @@ const DIAMOND_SIZE: f32 = 14.0;
+ /// The returned element is interactive: chain `.on_click(...)` (or
+ /// `cx.listener(...)`) to receive clicks, then emit a [`KeyingRequest`].
+ pub fn keying_diamond(control: usize, state: KeyingState) -> Stateful<Div> {
++	keying_diamond_with_id(
++		ElementId::named_usize("gpui-widgets-keying", control),
++		state,
++	)
++}
++
++/// Build a keying diamond element with a caller-supplied [`ElementId`].
++pub fn keying_diamond_with_id(id: impl Into<ElementId>, state: KeyingState) -> Stateful<Div> {
+ 	div()
+ 		.size(px(20.0))
+ 		.flex()
+@@ -89,7 +97,7 @@ pub fn keying_diamond(control: usize, state: KeyingState) -> Stateful<Div> {
+ 			move |_bounds, _window, _cx| (),
+ 			move |bounds, (), window, cx| paint_diamond(bounds, state, window, cx),
+ 		))
+-		.id(ElementId::named_usize("gpui-widgets-keying", control))
++		.id(id)
+ }
+ 
+ /// Convenience constructor for the [`KeyingRequest`] a diamond click should
+-- 
+2.56.0.windows.4
+
+
+From 489f2cd35005e075128b0c7bf21ff995e6dc9517 Mon Sep 17 00:00:00 2001
+From: liangsheng12333 <liangshengsheng06@gmail.com>
+Date: Sat, 5 Dec 2026 14:00:47 +0800
+Subject: [PATCH 3/3] fix(ofx): address PR #98 review feedback on keyframe
+ editing and hold curves
+
+---
+ crates/oak-app/src/oakui/effectchain.rs       | 114 ++++++++++++++++--
+ crates/oak-app/src/panels/ofx_params.rs       |  12 +-
+ crates/oak-app/src/panels/ofx_params/tests.rs |  52 ++++++++
+ .../oak-app/src/widgets/curve_editor/curve.rs |  47 +++++++-
+ .../oak-app/src/widgets/curve_editor/mod.rs   |   4 +
+ .../oak-app/src/widgets/curve_editor/tests.rs |  31 ++++-
+ 6 files changed, 241 insertions(+), 19 deletions(-)
+
+diff --git a/crates/oak-app/src/oakui/effectchain.rs b/crates/oak-app/src/oakui/effectchain.rs
+index 75767da5c..aed82c73d 100644
+--- a/crates/oak-app/src/oakui/effectchain.rs
++++ b/crates/oak-app/src/oakui/effectchain.rs
+@@ -661,19 +661,31 @@ pub fn remove_sdk_keyframe(
+ 		.map(|_| ())
+ }
+ 
+-/// RAII guard for wrapping multi-command keyframe edits in one undo entry.
+-struct UndoGroupGuard(bool);
++/// Rolls back a multi-command keyframe edit unless explicitly committed.
++struct UndoGroupGuard {
++	pending: bool,
++}
+ 
+ impl UndoGroupGuard {
+-	fn begin(name: &str) -> Self {
+-		Self(quercus_engine_rs::node::undo_group_begin(name))
++	fn begin(name: &str) -> Result<Self, String> {
++		if !quercus_engine_rs::node::undo_group_begin(name) {
++			return Err("keyframe: could not begin undo group".into());
++		}
++		Ok(Self { pending: true })
++	}
++
++	fn commit(mut self) -> Result<(), String> {
++		self.pending = false;
++		quercus_engine_rs::node::undo_group_end()
++			.then_some(())
++			.ok_or_else(|| "keyframe: could not close undo group".into())
+ 	}
+ }
+ 
+ impl Drop for UndoGroupGuard {
+ 	fn drop(&mut self) {
+-		if self.0 {
+-			let _ = quercus_engine_rs::node::undo_group_end();
++		if self.pending && !quercus_engine_rs::node::undo_group_abort() {
++			eprintln!("[keyframe] could not roll back undo group");
+ 		}
+ 	}
+ }
+@@ -685,6 +697,19 @@ pub fn replace_sdk_keyframes(
+ 	input_id: &str,
+ 	keyframes: &[super::engine::EffectKeyframe],
+ 	tb: (i64, i64),
++) -> Result<(), String> {
++	replace_sdk_keyframes_with(session, node, input_id, keyframes, tb, |command| {
++		session.execute(command).map(|_| ())
++	})
++}
++
++fn replace_sdk_keyframes_with(
++	session: &quercus_engine_rs::editor::EditorSession,
++	node: NodeId,
++	input_id: &str,
++	keyframes: &[super::engine::EffectKeyframe],
++	tb: (i64, i64),
++	mut execute: impl FnMut(EditCommand) -> Result<(), String>,
+ ) -> Result<(), String> {
+ 	let snapshot = session
+ 		.parameters(node)
+@@ -715,9 +740,9 @@ pub fn replace_sdk_keyframes(
+ 		encoded.push((time, pod, kf.interpolation, kf.bezier_in, kf.bezier_out));
+ 	}
+ 
+-	let _guard = UndoGroupGuard::begin("Edit Keyframes");
++	let group = UndoGroupGuard::begin("Edit Keyframes")?;
+ 	for old_time in old_times {
+-		session.execute(EditCommand::RemoveNodeKeyframe {
++		execute(EditCommand::RemoveNodeKeyframe {
+ 			node,
+ 			input_id: input_id.into(),
+ 			element: -1,
+@@ -725,7 +750,7 @@ pub fn replace_sdk_keyframes(
+ 		})?;
+ 	}
+ 	for (time, pod, interpolation, bezier_in, bezier_out) in encoded {
+-		session.execute(EditCommand::UpsertNodeKeyframe {
++		execute(EditCommand::UpsertNodeKeyframe {
+ 			node,
+ 			input_id: input_id.into(),
+ 			element: -1,
+@@ -736,7 +761,7 @@ pub fn replace_sdk_keyframes(
+ 			bezier_out,
+ 		})?;
+ 	}
+-	Ok(())
++	group.commit()
+ }
+ 
+ /// Returns the `combo_option` text properties of a parameter.
+@@ -968,3 +993,72 @@ pub fn effect_params(p: &ProjectRef, effect: NodeId) -> Option<Vec<super::engine
+ fn graphops_id(node: quercus_engine_rs::node::NodeId) -> NodeId {
+ 	super::graphops::id_of(node.raw()).unwrap_or(node)
+ }
++
++#[cfg(test)]
++mod tests {
++	use super::super::engine::{EffectKeyframe, EffectKeyframeInterpolation, EffectValue};
++	use super::*;
++	use crate::widgets::timeline::Frame;
++	use quercus_engine_rs::editor::EditorSession;
++	use quercus_engine_rs::node::{Project, undo_count};
++
++	#[test]
++	fn failed_keyframe_replacement_restores_track_and_leaves_no_history_entry() {
++		let _lock = super::super::graphops::test_lock();
++		let session = EditorSession::from_project(Project::new()).expect("editor session");
++		let host = session.project().create_clip().expect("clip");
++		let node = session
++			.execute(EditCommand::EffectInsert {
++				host,
++				index: 0,
++				type_id: "org.olivevideoeditor.Olive.blur".into(),
++			})
++			.expect("insert blur")
++			.primary
++			.expect("blur node");
++		let input = "radius_in";
++		let tb = (1, 25);
++		let key = |frame, value| EffectKeyframe {
++			frame: Frame(frame),
++			time_num: frame,
++			time_den: 25,
++			value: EffectValue::Float(value),
++			interpolation: EffectKeyframeInterpolation::Bezier,
++			bezier_in: (-0.01, -0.5),
++			bezier_out: (0.01, 0.5),
++		};
++		let track = || {
++			params_from_sdk(&session.parameters(node).expect("effect parameters"), "")
++				.into_iter()
++				.find(|p| p.input_id == input)
++				.expect("radius parameter")
++				.keyframes
++		};
++		replace_sdk_keyframes(&session, node, input, &[key(0, 2.0), key(10, 3.0)], tb)
++			.expect("seed track");
++		let original = track();
++		assert_eq!(original.len(), 2);
++		let history = undo_count();
++
++		let replacement = [key(2, 4.0), key(12, 5.0)];
++		let mut successful_commands = 0;
++		let error =
++			replace_sdk_keyframes_with(&session, node, input, &replacement, tb, |command| {
++				if successful_commands == 3 {
++					assert!(matches!(command, EditCommand::UpsertNodeKeyframe { .. }));
++					return Err("injected upsert failure".into());
++				}
++				session.execute(command)?;
++				successful_commands += 1;
++				Ok(())
++			})
++			.expect_err("second upsert should fail");
++		assert_eq!(error, "injected upsert failure");
++		assert_eq!(track(), original);
++		assert_eq!(undo_count(), history);
++
++		replace_sdk_keyframes(&session, node, input, &replacement, tb)
++			.expect("a retry can open and commit a new group");
++		assert_eq!(undo_count(), history + 1);
++	}
++}
+diff --git a/crates/oak-app/src/panels/ofx_params.rs b/crates/oak-app/src/panels/ofx_params.rs
+index 00db85b4f..19ba2d2f5 100644
+--- a/crates/oak-app/src/panels/ofx_params.rs
++++ b/crates/oak-app/src/panels/ofx_params.rs
+@@ -624,6 +624,7 @@ fn curve_point_to_editor(
+ 		y,
+ 		handle_in,
+ 		handle_out,
++		..Default::default()
+ 	}
+ }
+ 
+@@ -815,6 +816,7 @@ fn keyframes_to_editor_points(
+ 				y,
+ 				handle_in,
+ 				handle_out,
++				hold_out: k.interpolation == EffectKeyframeInterpolation::Hold,
+ 			}
+ 		})
+ 		.collect()
+@@ -899,15 +901,14 @@ fn editor_points_to_keyframes(
+ 	out
+ }
+ 
+-/// Cheap curve equality for the per-render re-sync (epsilon on
+-/// coordinates; handles compared too).
++/// Cheap curve equality for the per-render re-sync.
+ ///
+ /// `a` and `b` are two normalized point lists, e.g. the editor's current
+ /// points versus the ones re-derived from the engine snapshot. Returns
+ /// `true` only for equal lengths and every point matching within `1e-6` on
+ /// `x`/`y` and on both handles (`None` matches only `None`). The per-render
+-/// sync uses this to skip `set_points` when nothing changed, which keeps an
+-/// in-progress drag from being reset.
++/// sync also checks the outgoing Hold flag before deciding whether to replace
++/// the editor points.
+ fn curve_points_close(
+ 	a: &[crate::widgets::curve_editor::CurvePoint],
+ 	b: &[crate::widgets::curve_editor::CurvePoint],
+@@ -922,7 +923,8 @@ fn curve_points_close(
+ 	};
+ 	a.len() == b.len()
+ 		&& a.iter().zip(b.iter()).all(|(a, b)| {
+-			vec_close(&CurveVec2::new(a.x, a.y), &CurveVec2::new(b.x, b.y))
++			a.hold_out == b.hold_out
++				&& vec_close(&CurveVec2::new(a.x, a.y), &CurveVec2::new(b.x, b.y))
+ 				&& handle_close(&a.handle_in, &b.handle_in)
+ 				&& handle_close(&a.handle_out, &b.handle_out)
+ 		})
+diff --git a/crates/oak-app/src/panels/ofx_params/tests.rs b/crates/oak-app/src/panels/ofx_params/tests.rs
+index 7ff127ac0..fe2568692 100644
+--- a/crates/oak-app/src/panels/ofx_params/tests.rs
++++ b/crates/oak-app/src/panels/ofx_params/tests.rs
+@@ -1388,12 +1388,14 @@ fn curve_from_editor_recovers_slopes_from_handles_and_neighbours() {
+ 			y: 0.0,
+ 			handle_in: None,
+ 			handle_out: Some(v(1.0 / 3.0, 0.1)),
++			..Default::default()
+ 		},
+ 		CurvePoint {
+ 			x: 1.0,
+ 			y: 1.0,
+ 			handle_in: Some(v(-1.0 / 3.0, -0.1)),
+ 			handle_out: None,
++			..Default::default()
+ 		},
+ 	];
+ 	let c = curve_from_editor(&points, unit);
+@@ -1408,12 +1410,14 @@ fn curve_from_editor_recovers_slopes_from_handles_and_neighbours() {
+ 			y: 0.0,
+ 			handle_in: None,
+ 			handle_out: Some(v(0.1, 0.1)),
++			..Default::default()
+ 		},
+ 		CurvePoint {
+ 			x: 0.5,
+ 			y: 1.0,
+ 			handle_in: None,
+ 			handle_out: None,
++			..Default::default()
+ 		},
+ 	];
+ 	let c = curve_from_editor(&points, unit);
+@@ -1427,12 +1431,14 @@ fn curve_from_editor_recovers_slopes_from_handles_and_neighbours() {
+ 			y: 1.0,
+ 			handle_in: None,
+ 			handle_out: None,
++			..Default::default()
+ 		},
+ 		CurvePoint {
+ 			x: 0.5,
+ 			y: 0.0,
+ 			handle_in: Some(v(-0.1, 0.3)),
+ 			handle_out: None,
++			..Default::default()
+ 		},
+ 	];
+ 	let c = curve_from_editor(&points, unit);
+@@ -3860,6 +3866,37 @@ fn effect_param_keyframable_gates_and_navigation_queries() {
+ 	assert!(!vec2.is_scalar_curve_keyframable());
+ }
+ 
++#[test]
++fn ordinary_keyframe_curve_holds_until_the_next_key() {
++	use crate::widgets::curve_editor::sample_curve;
++
++	let key = |frame, value, interpolation| EffectKeyframe {
++		frame: Frame(frame),
++		time_num: frame,
++		time_den: 25,
++		value: NodeValue::Float(value),
++		interpolation,
++		bezier_in: (0.0, 0.0),
++		bezier_out: (0.0, 0.0),
++	};
++	let keys = [
++		key(0, 2.0, EffectKeyframeInterpolation::Hold),
++		key(10, 8.0, EffectKeyframeInterpolation::Linear),
++		key(20, 4.0, EffectKeyframeInterpolation::Linear),
++	];
++	let domain = (0.0, 20.0, 0.0, 10.0);
++	let points = keyframes_to_editor_points(&keys, domain, (1, 25));
++	assert_eq!(sample_curve(&points, 0.25), 0.2);
++	assert_eq!(sample_curve(&points, 0.499), 0.2);
++	assert_eq!(sample_curve(&points, 0.5), 0.8);
++	assert!((sample_curve(&points, 0.75) - 0.6).abs() < 1e-6);
++
++	let mut linear_keys = keys;
++	linear_keys[0].interpolation = EffectKeyframeInterpolation::Linear;
++	let linear = keyframes_to_editor_points(&linear_keys, domain, (1, 25));
++	assert!(!curve_points_close(&points, &linear));
++}
++
+ #[test]
+ fn keyframe_curve_coordinate_roundtrip_and_frame_separation() {
+ 	let tb = (1001, 30000); // 29.97 NTSC
+@@ -3994,6 +4031,7 @@ fn keyframe_curve_coordinate_roundtrip_and_frame_separation() {
+ 		y: 0.5,
+ 		handle_in: Some(crate::widgets::curve_editor::CurveVec2::new(0.2, 0.0)),
+ 		handle_out: Some(crate::widgets::curve_editor::CurveVec2::new(-0.2, 0.0)),
++		..Default::default()
+ 	}];
+ 	let clamped = editor_points_to_keyframes(&inverted_pts, &[], domain, ValueType::Float, (1, 25));
+ 	assert!(clamped[0].bezier_in.0 <= 0.0);
+@@ -5116,6 +5154,20 @@ async fn real_engine_curve_editor_drag_creates_single_undo_entry_and_parametric_
+ 	);
+ 	let p1_mid = point(p1_start.x, canvas_top + px(60.0));
+ 	let p1_end = point(p1_start.x, canvas_top + px(75.0));
++	visual.simulate_mouse_down(p1_start, MouseButton::Left, Modifiers::default());
++	visual.simulate_mouse_move(p1_mid, MouseButton::Left, Modifiers::default());
++	visual.simulate_mouse_move(p1_end, MouseButton::Left, Modifiers::default());
++	cx.run_until_parked();
++	assert!(visual.read(|app| curve_editor.read(app).is_dragging()));
++	visual.simulate_keystrokes("escape");
++	visual.simulate_mouse_move(p1_mid, MouseButton::Left, Modifiers::default());
++	visual.simulate_mouse_up(p1_mid, MouseButton::Left, Modifiers::default());
++	cx.run_until_parked();
++	visual.read(|app| {
++		assert_eq!(curve_editor.read(app).points(), pts_before.as_slice());
++		assert_eq!(engine.read(app).history_entries().len(), history_before);
++	});
++
+ 	visual.simulate_mouse_down(p1_start, MouseButton::Left, Modifiers::default());
+ 	visual.simulate_mouse_move(p1_mid, MouseButton::Left, Modifiers::default());
+ 	visual.simulate_mouse_move(p1_end, MouseButton::Left, Modifiers::default());
+diff --git a/crates/oak-app/src/widgets/curve_editor/curve.rs b/crates/oak-app/src/widgets/curve_editor/curve.rs
+index 816359390..d8c66f41a 100644
+--- a/crates/oak-app/src/widgets/curve_editor/curve.rs
++++ b/crates/oak-app/src/widgets/curve_editor/curve.rs
+@@ -32,7 +32,7 @@ pub enum HandleSide {
+ 
+ /// A keyframe point with optional bezier control handles (offsets from the
+ /// point, in normalized units).
+-#[derive(Debug, Clone, Copy, PartialEq)]
++#[derive(Debug, Clone, Copy, PartialEq, Default)]
+ pub struct CurvePoint {
+ 	/// Input position, `0..1`.
+ 	pub x: f64,
+@@ -42,6 +42,8 @@ pub struct CurvePoint {
+ 	pub handle_in: Option<CurveVec2>,
+ 	/// Control point offset for the outgoing segment.
+ 	pub handle_out: Option<CurveVec2>,
++	/// Whether the outgoing segment holds this value until the next point.
++	pub hold_out: bool,
+ }
+ 
+ impl CurvePoint {
+@@ -58,6 +60,7 @@ impl CurvePoint {
+ 			y,
+ 			handle_in: None,
+ 			handle_out: None,
++			hold_out: false,
+ 		}
+ 	}
+ 
+@@ -73,6 +76,7 @@ impl CurvePoint {
+ 			y,
+ 			handle_in: Some(offset),
+ 			handle_out: Some(offset),
++			hold_out: false,
+ 		}
+ 	}
+ }
+@@ -129,6 +133,9 @@ pub fn sample_curve(points: &[CurvePoint], x: f64) -> f64 {
+ 		.unwrap_or(points.len() - 2);
+ 	let p0 = &points[index];
+ 	let p1 = &points[index + 1];
++	if p0.hold_out {
++		return if x < p1.x { p0.y } else { p1.y };
++	}
+ 	let (c1, c2) = segment_controls(p0, p1);
+ 	sample_segment(
+ 		CurveVec2::new(p0.x, p0.y),
+@@ -158,8 +165,8 @@ fn sample_segment(p0: CurveVec2, c1: CurveVec2, c2: CurveVec2, p1: CurveVec2, x:
+ 	cubic_bezier(p0, c1, c2, p1, t).y
+ }
+ 
+-/// Approximate the whole curve as a polyline (for painting). Each segment is
+-/// sampled `samples` times.
++/// Approximate the whole curve as a polyline (for painting). Each continuous
++/// segment is sampled `samples` times. Hold segments have an exact step.
+ pub fn polyline(points: &[CurvePoint], samples: usize) -> Vec<CurveVec2> {
+ 	let mut out = Vec::new();
+ 	if points.is_empty() {
+@@ -168,6 +175,11 @@ pub fn polyline(points: &[CurvePoint], samples: usize) -> Vec<CurveVec2> {
+ 	out.push(CurveVec2::new(points[0].x, points[0].y));
+ 	for window in points.windows(2) {
+ 		let (p0, p1) = (&window[0], &window[1]);
++		if p0.hold_out {
++			out.push(CurveVec2::new(p1.x, p0.y));
++			out.push(CurveVec2::new(p1.x, p1.y));
++			continue;
++		}
+ 		let (c1, c2) = segment_controls(p0, p1);
+ 		let p0v = CurveVec2::new(p0.x, p0.y);
+ 		let p1v = CurveVec2::new(p1.x, p1.y);
+@@ -305,6 +317,34 @@ mod tests {
+ 		assert_eq!(polyline(&[], 8).len(), 0);
+ 	}
+ 
++	#[test]
++	fn hold_segment_draws_horizontal_then_vertical_even_with_an_incoming_handle() {
++		let points = [
++			CurvePoint {
++				hold_out: true,
++				..CurvePoint::new(0.0, 0.25)
++			},
++			CurvePoint {
++				handle_in: Some(CurveVec2::new(-0.25, 0.1)),
++				..CurvePoint::new(0.5, 0.75)
++			},
++			CurvePoint::new(1.0, 0.5),
++		];
++		let line = polyline(&points, 4);
++		assert_eq!(
++			&line[..3],
++			&[
++				CurveVec2::new(0.0, 0.25),
++				CurveVec2::new(0.5, 0.25),
++				CurveVec2::new(0.5, 0.75),
++			]
++		);
++		assert_eq!(line.len(), 7, "only the continuous segment is sampled");
++		assert_eq!(line.last(), Some(&CurveVec2::new(1.0, 0.5)));
++		assert_eq!(sample_curve(&points, 0.499), 0.25);
++		assert_eq!(sample_curve(&points, 0.5), 0.75);
++	}
++
+ 	#[test]
+ 	fn hit_test_finds_nearest_point() {
+ 		let points = vec![
+@@ -334,6 +374,7 @@ mod tests {
+ 			y: 0.5,
+ 			handle_in: Some(CurveVec2::new(-0.1, -0.1)),
+ 			handle_out: Some(CurveVec2::new(0.1, 0.1)),
++			..Default::default()
+ 		}];
+ 		// The outgoing handle endpoint sits at (0.3, 0.6).
+ 		let hit = hit_test_handle(&points, CurveVec2::new(0.31, 0.61), 0.05);
+diff --git a/crates/oak-app/src/widgets/curve_editor/mod.rs b/crates/oak-app/src/widgets/curve_editor/mod.rs
+index 65571f294..54310db06 100644
+--- a/crates/oak-app/src/widgets/curve_editor/mod.rs
++++ b/crates/oak-app/src/widgets/curve_editor/mod.rs
+@@ -353,6 +353,10 @@ impl Render for CurveEditor {
+ 			)
+ 			.on_drag_move(cx.listener(
+ 				|this, event: &DragMoveEvent<Arc<RwLock<CurveDrag>>>, _window, cx| {
++					// GPUI keeps the drag payload until mouse-up, even after Escape.
++					if !this.dragging {
++						return;
++					}
+ 					let drag = event.drag(cx).clone();
+ 					let target = drag.read().unwrap().target;
+ 					let pos = this.normalize(event.event.position);
+diff --git a/crates/oak-app/src/widgets/curve_editor/tests.rs b/crates/oak-app/src/widgets/curve_editor/tests.rs
+index 063cc8945..757267391 100644
+--- a/crates/oak-app/src/widgets/curve_editor/tests.rs
++++ b/crates/oak-app/src/widgets/curve_editor/tests.rs
+@@ -278,8 +278,21 @@ async fn escape_cancels_drag_without_emitting_drag_finished_or_inverting_handles
+ 		MouseButton::Left,
+ 		Modifiers::none(),
+ 	);
++	visual.simulate_mouse_move(
++		point(px(5.0), px(65.0)),
++		MouseButton::Left,
++		Modifiers::none(),
++	);
+ 	cx.run_until_parked();
+-	assert!(visual.read(|app| host.read(app).editor.read(app).is_dragging()));
++	visual.read(|app| {
++		let host = host.read(app);
++		assert!(host.editor.read(app).is_dragging());
++		assert!(
++			host.events
++				.iter()
++				.any(|event| matches!(event, CurveEditorEvent::PointMoved { .. }))
++		);
++	});
+ 
+ 	visual.simulate_keystrokes("escape");
+ 	cx.run_until_parked();
+@@ -304,6 +317,22 @@ async fn escape_cancels_drag_without_emitting_drag_finished_or_inverting_handles
+ 		"escape cancel must not emit DragFinished"
+ 	);
+ 
++	let event_count = visual.read(|app| host.read(app).events.len());
++	let end = point(px(5.0), px(40.0));
++	visual.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
++	visual.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
++	cx.run_until_parked();
++	visual.read(|app| {
++		let host = host.read(app);
++		assert_eq!(host.editor.read(app).points(), demo_points().as_slice());
++		assert_eq!(
++			host.events.len(),
++			event_count,
++			"cancelled drag emitted an edit"
++		);
++		assert!(!host.editor.read(app).is_dragging());
++	});
++
+ 	// Directly verify handle clamping prevents inverted Bezier handle X offsets.
+ 	visual.update(|_window, cx| {
+ 		let ed = host.read(cx).editor.clone();
+-- 
+2.56.0.windows.4
+

@@ -1,0 +1,1763 @@
+From 968dc54273095324c794abc72d6672b531e3d0c2 Mon Sep 17 00:00:00 2001
+From: liangsheng12333 <liangshengsheng06@gmail.com>
+Date: Mon, 7 Dec 2026 16:40:30 +0800
+Subject: [PATCH] feat(audio): expose full master-bus effect chain in Audio
+ Properties (#99)
+
+---
+ assets/i18n/de.yaml                           |   5 +
+ assets/i18n/en-US.yaml                        |   5 +
+ assets/i18n/es.yaml                           |   5 +
+ assets/i18n/fr.yaml                           |   5 +
+ assets/i18n/ja.yaml                           |   5 +
+ assets/i18n/pt.yaml                           |   5 +
+ assets/i18n/ru.yaml                           |   5 +
+ assets/i18n/zh-CN.yaml                        |   5 +
+ crates/oak-app/src/app/dialogs.rs             |   6 +-
+ crates/oak-app/src/app/modal.rs               | 114 ++--
+ crates/oak-app/src/app/tests.rs               | 109 ++++
+ crates/oak-app/src/dialogs/audio.rs           | 532 +++++++++++++-----
+ crates/oak-app/src/dialogs/tests.rs           |  81 +++
+ .../oak-app/src/oakui/component/controls.rs   |  26 +-
+ crates/oak-app/src/oakui/engine.rs            |  87 +++
+ crates/oak-app/src/oakui/real.rs              | 302 ++++++++--
+ 16 files changed, 1055 insertions(+), 242 deletions(-)
+
+diff --git a/assets/i18n/de.yaml b/assets/i18n/de.yaml
+index aba74171a..94fd21870 100644
+--- a/assets/i18n/de.yaml
++++ b/assets/i18n/de.yaml
+@@ -148,6 +148,11 @@
+ "audio.props.bus_limiter_ceiling": "Bus ceiling (dB)"
+ "audio.props.bus_limiter_release": "Bus release (ms)"
+ "audio.props.loudness": "Loudness"
++"audio.props.master_bus": "Master Bus Effects"
++"audio.props.clip_audio": "Clip Audio"
++"audio.props.eq": "EQ"
++"audio.props.compressor": "Compressor"
++"audio.props.gate": "Gate"
+ "menu.sequence.audio": "Audio"
+ "menu.sequence.audio_gain_50": "Gain 50%"
+ "menu.sequence.audio_gain_100": "Gain 100%"
+diff --git a/assets/i18n/en-US.yaml b/assets/i18n/en-US.yaml
+index bb272e6ed..11d957456 100644
+--- a/assets/i18n/en-US.yaml
++++ b/assets/i18n/en-US.yaml
+@@ -141,6 +141,11 @@
+ "audio.props.bus_limiter_ceiling": "Bus ceiling (dB)"
+ "audio.props.bus_limiter_release": "Bus release (ms)"
+ "audio.props.loudness": "Loudness"
++"audio.props.master_bus": "Master Bus Effects"
++"audio.props.clip_audio": "Clip Audio"
++"audio.props.eq": "EQ"
++"audio.props.compressor": "Compressor"
++"audio.props.gate": "Gate"
+ "menu.sequence.remove_marker": "Remove Marker"
+ "menu.sequence.audio": "Audio"
+ "menu.sequence.audio_gain_50": "Gain 50%"
+diff --git a/assets/i18n/es.yaml b/assets/i18n/es.yaml
+index c80133d9b..934b0ac7e 100644
+--- a/assets/i18n/es.yaml
++++ b/assets/i18n/es.yaml
+@@ -148,6 +148,11 @@
+ "audio.props.bus_limiter_ceiling": "Bus ceiling (dB)"
+ "audio.props.bus_limiter_release": "Bus release (ms)"
+ "audio.props.loudness": "Loudness"
++"audio.props.master_bus": "Master Bus Effects"
++"audio.props.clip_audio": "Clip Audio"
++"audio.props.eq": "EQ"
++"audio.props.compressor": "Compressor"
++"audio.props.gate": "Gate"
+ "menu.sequence.audio": "Audio"
+ "menu.sequence.audio_gain_50": "Gain 50%"
+ "menu.sequence.audio_gain_100": "Gain 100%"
+diff --git a/assets/i18n/fr.yaml b/assets/i18n/fr.yaml
+index b7ede5f19..fc75535f1 100644
+--- a/assets/i18n/fr.yaml
++++ b/assets/i18n/fr.yaml
+@@ -148,6 +148,11 @@
+ "audio.props.bus_limiter_ceiling": "Bus ceiling (dB)"
+ "audio.props.bus_limiter_release": "Bus release (ms)"
+ "audio.props.loudness": "Loudness"
++"audio.props.master_bus": "Master Bus Effects"
++"audio.props.clip_audio": "Clip Audio"
++"audio.props.eq": "EQ"
++"audio.props.compressor": "Compressor"
++"audio.props.gate": "Gate"
+ "menu.sequence.audio": "Audio"
+ "menu.sequence.audio_gain_50": "Gain 50%"
+ "menu.sequence.audio_gain_100": "Gain 100%"
+diff --git a/assets/i18n/ja.yaml b/assets/i18n/ja.yaml
+index 16da1e02e..cfbd2c4a4 100644
+--- a/assets/i18n/ja.yaml
++++ b/assets/i18n/ja.yaml
+@@ -148,6 +148,11 @@
+ "audio.props.bus_limiter_ceiling": "Bus ceiling (dB)"
+ "audio.props.bus_limiter_release": "Bus release (ms)"
+ "audio.props.loudness": "Loudness"
++"audio.props.master_bus": "Master Bus Effects"
++"audio.props.clip_audio": "Clip Audio"
++"audio.props.eq": "EQ"
++"audio.props.compressor": "Compressor"
++"audio.props.gate": "Gate"
+ "menu.sequence.audio": "Audio"
+ "menu.sequence.audio_gain_50": "Gain 50%"
+ "menu.sequence.audio_gain_100": "Gain 100%"
+diff --git a/assets/i18n/pt.yaml b/assets/i18n/pt.yaml
+index 6f124f0d3..5b4f531b0 100644
+--- a/assets/i18n/pt.yaml
++++ b/assets/i18n/pt.yaml
+@@ -148,6 +148,11 @@
+ "audio.props.bus_limiter_ceiling": "Bus ceiling (dB)"
+ "audio.props.bus_limiter_release": "Bus release (ms)"
+ "audio.props.loudness": "Loudness"
++"audio.props.master_bus": "Master Bus Effects"
++"audio.props.clip_audio": "Clip Audio"
++"audio.props.eq": "EQ"
++"audio.props.compressor": "Compressor"
++"audio.props.gate": "Gate"
+ "menu.sequence.audio": "Audio"
+ "menu.sequence.audio_gain_50": "Gain 50%"
+ "menu.sequence.audio_gain_100": "Gain 100%"
+diff --git a/assets/i18n/ru.yaml b/assets/i18n/ru.yaml
+index 9d35bd665..acefb5e84 100644
+--- a/assets/i18n/ru.yaml
++++ b/assets/i18n/ru.yaml
+@@ -148,6 +148,11 @@
+ "audio.props.bus_limiter_ceiling": "Bus ceiling (dB)"
+ "audio.props.bus_limiter_release": "Bus release (ms)"
+ "audio.props.loudness": "Loudness"
++"audio.props.master_bus": "Master Bus Effects"
++"audio.props.clip_audio": "Clip Audio"
++"audio.props.eq": "EQ"
++"audio.props.compressor": "Compressor"
++"audio.props.gate": "Gate"
+ "menu.sequence.audio": "Audio"
+ "menu.sequence.audio_gain_50": "Gain 50%"
+ "menu.sequence.audio_gain_100": "Gain 100%"
+diff --git a/assets/i18n/zh-CN.yaml b/assets/i18n/zh-CN.yaml
+index 649ce97eb..23a6be43f 100644
+--- a/assets/i18n/zh-CN.yaml
++++ b/assets/i18n/zh-CN.yaml
+@@ -141,6 +141,11 @@
+ "audio.props.bus_limiter_ceiling": "总线限制上限（dB）"
+ "audio.props.bus_limiter_release": "总线限制释放（ms）"
+ "audio.props.loudness": "响度"
++"audio.props.master_bus": "主总线效果"
++"audio.props.clip_audio": "片段音频"
++"audio.props.eq": "均衡器"
++"audio.props.compressor": "压缩器"
++"audio.props.gate": "噪声门"
+ "menu.sequence.remove_marker": "清除标记"
+ "menu.sequence.audio": "音频"
+ "menu.sequence.audio_gain_50": "音量 50%"
+diff --git a/crates/oak-app/src/app/dialogs.rs b/crates/oak-app/src/app/dialogs.rs
+index 18376e289..6a1035c12 100644
+--- a/crates/oak-app/src/app/dialogs.rs
++++ b/crates/oak-app/src/app/dialogs.rs
+@@ -502,9 +502,9 @@ impl<E: AppEngine> OakApp<E> {
+ 	/// Reads the clip's mix state with `clip_audio` (falling back to defaults
+ 	/// when the clip is not resolvable) and the current sequence's master-bus
+ 	/// chain with `audio_bus_effects`, then builds
+-	/// [`crate::dialogs::AudioPropertiesContent`] over both. Buttons are OK
+-	/// (apply, see [`Self::on_modal`]), `audio.props.measure` (button 1,
+-	/// runs a loudness measurement and displays it) and Cancel.
++	/// [`crate::dialogs::AudioPropertiesContent`] over both. Dialog edits are
++	/// staged until OK (see [`Self::on_modal`]). The other buttons measure
++	/// loudness and cancel the dialog.
+ 	///
+ 	/// `cx` is the entity context; the dialog is created through
+ 	/// [`Self::spawn_modal`] and stored as
+diff --git a/crates/oak-app/src/app/modal.rs b/crates/oak-app/src/app/modal.rs
+index 17c0a06a1..a30df2f2d 100644
+--- a/crates/oak-app/src/app/modal.rs
++++ b/crates/oak-app/src/app/modal.rs
+@@ -515,78 +515,54 @@ impl<E: AppEngine> OakApp<E> {
+ 							else {
+ 								return;
+ 							};
+-							let (gain, pan, fade_in, fade_out) = content.read(cx).mix(cx);
+-							let initial = content.read(cx).initial_effects().to_vec();
+-							let desired = content.read(cx).effects(cx);
+-							let mut used = vec![false; initial.len()];
+-							let mut updates: Vec<(usize, Vec<(String, f64)>)> = Vec::new();
+-							let mut additions: Vec<(String, Vec<(String, f64)>)> = Vec::new();
+-							for (type_id, params) in &desired {
+-								if let Some(position) = initial
++							let clip_changed = content.read(cx).clip_changed(cx);
++							let bus_edits = content.read(cx).bus_effect_edits(cx);
++							let clip_commit = if clip_changed {
++								let mix = content.read(cx).mix(cx);
++								let initial = content.read(cx).initial_effects().to_vec();
++								let desired = content.read(cx).effects(cx);
++								let mut used = vec![false; initial.len()];
++								let mut updates: Vec<(usize, Vec<(String, f64)>)> = Vec::new();
++								let mut enable_indices: Vec<usize> = Vec::new();
++								let mut additions: Vec<(String, Vec<(String, f64)>)> = Vec::new();
++								for (type_id, params) in &desired {
++									if let Some(position) = initial
++										.iter()
++										.enumerate()
++										.find(|(index, effect)| {
++											!used[*index] && effect.type_id == *type_id
++										})
++										.map(|(index, _)| index)
++									{
++										used[position] = true;
++										if !initial[position].enabled {
++											enable_indices.push(position);
++										}
++										updates.push((position, params.clone()));
++									} else {
++										additions.push((type_id.clone(), params.clone()));
++									}
++								}
++								let removals: Vec<usize> = initial
+ 									.iter()
+ 									.enumerate()
+-									.find(|(index, effect)| {
+-										!used[*index] && effect.type_id == *type_id
+-									})
+-									.map(|(index, _)| index)
+-								{
+-									used[position] = true;
+-									updates.push((position, params.clone()));
+-								} else {
+-									additions.push((type_id.clone(), params.clone()));
+-								}
+-							}
+-							let removals: Vec<usize> = initial
+-								.iter()
+-								.enumerate()
+-								.filter_map(|(index, _)| (!used[index]).then_some(index))
+-								.collect();
+-							let final_len = initial.len() - removals.len();
++									.filter_map(|(index, _)| (!used[index]).then_some(index))
++									.collect();
++								let final_len = initial.len() - removals.len();
++								Some(crate::oakui::engine::ClipAudioCommit {
++									clip,
++									mix,
++									updates,
++									enable_indices,
++									removals,
++									final_len,
++									additions,
++								})
++							} else {
++								None
++							};
+ 							let result = self.engine.update(cx, |engine, cx| {
+-								engine.set_clip_audio_gain(&[clip], gain, cx)?;
+-								engine.set_clip_audio_pan(&[clip], pan, cx)?;
+-								engine.set_clip_audio_fade(
+-									&[clip],
+-									((fade_in * 1000.0) as i64, 1000),
+-									((fade_out * 1000.0) as i64, 1000),
+-									cx,
+-								)?;
+-								for (index, params) in &updates {
+-									for (input, value) in params {
+-										engine.set_clip_audio_effect_param(
+-											clip, *index, input, *value, cx,
+-										)?;
+-									}
+-									if !initial[*index].enabled {
+-										engine.set_clip_audio_effect_enabled(
+-											clip, *index, true, cx,
+-										)?;
+-									}
+-								}
+-								for index in removals.iter().rev() {
+-									engine.remove_clip_audio_effect(clip, *index, cx)?;
+-								}
+-								for (offset, (type_id, params)) in additions.iter().enumerate() {
+-									engine.add_clip_audio_effect(&[clip], type_id, cx)?;
+-									for (input, value) in params {
+-										engine.set_clip_audio_effect_param(
+-											clip,
+-											final_len + offset,
+-											input,
+-											*value,
+-											cx,
+-										)?;
+-									}
+-								}
+-								let (bus_enabled, bus_ceiling, bus_release) =
+-									content.read(cx).bus_limiter(cx);
+-								engine.set_audio_bus_limiter(
+-									bus_enabled,
+-									bus_ceiling,
+-									bus_release,
+-									cx,
+-								)?;
+-								Ok(())
++								engine.commit_audio_properties(clip_commit.as_ref(), &bus_edits, cx)
+ 							});
+ 							match result {
+ 								Ok(()) => self.close_modal(cx),
+diff --git a/crates/oak-app/src/app/tests.rs b/crates/oak-app/src/app/tests.rs
+index 25b7316c5..5e31ff58b 100644
+--- a/crates/oak-app/src/app/tests.rs
++++ b/crates/oak-app/src/app/tests.rs
+@@ -6,6 +6,115 @@ use gpui_kit::{
+ 	AnyWindowHandle, ExternalPaths, FileDropEvent, TestAppContext, VisualTestContext, px, size,
+ };
+ 
++#[gpui_kit::test]
++async fn master_bus_audio_properties_ok_commits_and_cancel_discards(cx: &mut TestAppContext) {
++	struct UndoClearGuard;
++	impl Drop for UndoClearGuard {
++		fn drop(&mut self) {
++			quercus_engine_rs::node::undo_clear();
++		}
++	}
++
++	let _lock = crate::oakui::graphops::test_lock();
++	let _undo_guard = UndoClearGuard;
++	cx.update(|cx| {
++		gpui_kit::init(cx);
++		cx.init_colors();
++	});
++	let window = cx.open_window(size(px(1000.0), px(800.0)), |window, cx| {
++		OakApp::<RealEngine>::new(window, None, cx)
++	});
++	let root = window.root(cx).unwrap();
++	let engine = cx.read(|cx| root.read(cx).engine.clone());
++	let (clip, initial_bus, initial_clip, initial_history) = cx.update(|cx| {
++		engine.update(cx, |engine, cx| {
++			engine.new_project(cx);
++			engine
++				.drop_generator_clip(
++					"org.olivevideoeditor.Olive.solidgenerator",
++					0,
++					Frame::ZERO,
++					cx,
++				)
++				.unwrap();
++			let clip = engine.track(0).unwrap().clips()[0].id();
++			engine
++				.add_clip_audio_effect(&[clip.0], "org.olivevideoeditor.Olive.volume", cx)
++				.unwrap();
++			engine
++				.set_clip_audio_effect_param(clip.0, 0, "volume_in", 0.5, cx)
++				.unwrap();
++			engine
++				.set_clip_audio_effect_enabled(clip.0, 0, false, cx)
++				.unwrap();
++			engine.set_audio_bus_limiter(true, -6.0, 75.0, cx).unwrap();
++			(
++				clip,
++				engine.audio_bus_effects(),
++				engine.clip_audio(clip.0).unwrap(),
++				engine.history_index(),
++			)
++		})
++	});
++	assert!(!initial_clip.effects[0].enabled);
++	for button in ["dialog-button-2", "dialog-button-0"] {
++		cx.update(|cx| {
++			root.update(cx, |app, cx| {
++				app.timeline.update(cx, |timeline, cx| {
++					timeline.state.select(clip);
++					cx.notify();
++				});
++				app.dispatch_action_id(ActionId::AudioProperties, cx);
++			})
++		});
++		let mut visual = VisualTestContext::from_window(window.into(), cx);
++		for selector in [
++			"master-bus-add-eq",
++			"master-bus-param-1-low_gain_db",
++			button,
++		] {
++			visual.update(|window, cx| window.draw(cx).clear(cx));
++			let bounds = visual
++				.debug_bounds(selector)
++				.expect("Audio Properties control");
++			visual.simulate_click(bounds.center(), gpui_kit::Modifiers::none());
++			if selector == "master-bus-param-1-low_gain_db" {
++				visual.simulate_keystrokes("6");
++			}
++		}
++		assert!(visual.read(|cx| root.read(cx).modal.modal_entity().is_none()));
++		if button == "dialog-button-2" {
++			assert_eq!(
++				visual.read(|cx| engine.read(cx).audio_bus_effects()),
++				initial_bus
++			);
++			assert_eq!(
++				visual.read(|cx| engine.read(cx).clip_audio(clip.0)),
++				Some(initial_clip.clone())
++			);
++			assert_eq!(
++				visual.read(|cx| engine.read(cx).history_index()),
++				initial_history
++			);
++		}
++	}
++	cx.update(|cx| {
++		engine.update(cx, |engine, cx| {
++			let effects = engine.audio_bus_effects();
++			assert_eq!(effects.len(), 2, "OK commits the new master EQ");
++			assert_eq!(effects[0], initial_bus[0]);
++			assert_eq!(effects[1].type_id, "org.olivevideoeditor.Olive.eq");
++			assert!(effects[1].enabled);
++			assert_eq!(effects[1].params, vec![("low_gain_db".into(), 6.0)]);
++			assert_eq!(engine.clip_audio(clip.0), Some(initial_clip));
++			assert_eq!(engine.history_index(), initial_history + 1);
++			engine.undo(cx);
++			assert_eq!(engine.audio_bus_effects(), initial_bus);
++			engine.close_project(cx);
++		})
++	});
++}
++
+ /// The 视图/View menu carries a 语言/Language submenu whose items are
+ /// labeled in their own language and whose checkmark follows the active
+ /// language — and the whole menu bar flips language with `i18n`.
+diff --git a/crates/oak-app/src/dialogs/audio.rs b/crates/oak-app/src/dialogs/audio.rs
+index 1cfb17034..6fab03ac7 100644
+--- a/crates/oak-app/src/dialogs/audio.rs
++++ b/crates/oak-app/src/dialogs/audio.rs
+@@ -1,7 +1,8 @@
+ use super::*;
++use crate::oakui::engine::AudioBusEdit;
++use quercus_engine_rs::editor::AudioBusEffect;
+ 
+-/// Audio properties editor: per-clip gain/pan/fades plus Volume/Pan effect
+-/// parameters. The host applies through the SDK's undoable audio commands.
++/// Per-clip audio properties and the sequence's master-bus effect chain.
+ pub struct AudioPropertiesContent {
+ 	gain: Entity<SpinBox>,
+ 	pan: Entity<SpinBox>,
+@@ -34,14 +35,231 @@ pub struct AudioPropertiesContent {
+ 	duck_amount: Entity<SpinBox>,
+ 	duck_attack: Entity<SpinBox>,
+ 	duck_release: Entity<SpinBox>,
+-	bus_limiter_enabled: Entity<CheckBox>,
+-	bus_limiter_ceiling: Entity<SpinBox>,
+-	bus_limiter_release: Entity<SpinBox>,
++	bus_effects: Vec<BusEffectRow>,
++	removed_bus_effects: Vec<usize>,
++	next_bus_control: usize,
+ 	loudness: Option<quercus_engine_rs::editor::LoudnessMeasurement>,
++	initial_mix: (f64, f64, f64, f64),
++	initial_clip_effects: Vec<(String, Vec<(String, f64)>)>,
+ 	initial_effects: Vec<quercus_engine_rs::editor::ClipAudioEffect>,
+ 	error: Option<String>,
+ }
+ 
++type BusParam = (&'static str, &'static str, f64, f64, f64, f64);
++
++struct BusEffectSpec {
++	id: &'static str,
++	name: &'static str,
++	add_label: &'static str,
++	params: &'static [BusParam],
++}
++
++// Parameter entries are (input id, label, minimum, maximum, step, default).
++const BUS_EFFECTS: &[BusEffectSpec] = &[
++	BusEffectSpec {
++		id: "org.olivevideoeditor.Olive.volume",
++		name: "audio.props.volume",
++		add_label: "audio.props.volume_effect",
++		params: &[("volume_in", "audio.props.volume", 0.0, 4.0, 0.05, 1.0)],
++	},
++	BusEffectSpec {
++		id: "org.olivevideoeditor.Olive.pan",
++		name: "audio.props.pan",
++		add_label: "audio.props.pan_effect",
++		params: &[("panning_in", "audio.props.pan_value", -1.0, 1.0, 0.05, 0.0)],
++	},
++	BusEffectSpec {
++		id: "org.olivevideoeditor.Olive.eq",
++		name: "audio.props.eq",
++		add_label: "audio.props.eq_effect",
++		params: &[
++			("low_gain_db", "audio.props.eq_low", -24.0, 24.0, 1.0, 0.0),
++			("mid_gain_db", "audio.props.eq_mid", -24.0, 24.0, 1.0, 0.0),
++			("high_gain_db", "audio.props.eq_high", -24.0, 24.0, 1.0, 0.0),
++		],
++	},
++	BusEffectSpec {
++		id: "org.olivevideoeditor.Olive.compressor",
++		name: "audio.props.compressor",
++		add_label: "audio.props.comp_effect",
++		params: &[
++			(
++				"threshold_db",
++				"audio.props.comp_threshold",
++				-80.0,
++				0.0,
++				1.0,
++				-24.0,
++			),
++			("ratio", "audio.props.comp_ratio", 1.0, 40.0, 0.1, 4.0),
++			(
++				"attack_ms",
++				"audio.props.comp_attack",
++				0.1,
++				1000.0,
++				0.1,
++				10.0,
++			),
++			(
++				"release_ms",
++				"audio.props.comp_release",
++				1.0,
++				5000.0,
++				1.0,
++				100.0,
++			),
++			(
++				"makeup_db",
++				"audio.props.comp_makeup",
++				-24.0,
++				24.0,
++				1.0,
++				0.0,
++			),
++		],
++	},
++	BusEffectSpec {
++		id: "org.olivevideoeditor.Olive.limiter",
++		name: "audio.props.bus_limiter",
++		add_label: "audio.props.limiter_effect",
++		params: &[
++			(
++				"ceiling_db",
++				"audio.props.bus_limiter_ceiling",
++				-60.0,
++				0.0,
++				0.1,
++				-1.0,
++			),
++			(
++				"release_ms",
++				"audio.props.bus_limiter_release",
++				1.0,
++				5000.0,
++				1.0,
++				50.0,
++			),
++		],
++	},
++	BusEffectSpec {
++		id: "org.olivevideoeditor.Olive.gate",
++		name: "audio.props.gate",
++		add_label: "audio.props.gate_effect",
++		params: &[
++			(
++				"threshold_db",
++				"audio.props.gate_threshold",
++				-100.0,
++				0.0,
++				1.0,
++				-40.0,
++			),
++			(
++				"attack_ms",
++				"audio.props.gate_attack",
++				0.1,
++				1000.0,
++				0.1,
++				5.0,
++			),
++			(
++				"release_ms",
++				"audio.props.gate_release",
++				1.0,
++				5000.0,
++				1.0,
++				100.0,
++			),
++			("hold_ms", "audio.props.gate_hold", 0.0, 5000.0, 1.0, 20.0),
++		],
++	},
++];
++
++enum BusEffectSource {
++	Existing(usize),
++	Added(&'static str),
++}
++
++struct BusEffectRow {
++	control: usize,
++	source: BusEffectSource,
++	was_enabled: bool,
++	enabled: Entity<CheckBox>,
++	params: Vec<BusParamField>,
++}
++
++struct BusParamField {
++	input: &'static str,
++	label: &'static str,
++	initial: f64,
++	field: Entity<SpinBox>,
++}
++
++impl BusEffectRow {
++	fn new(
++		control: usize,
++		source: BusEffectSource,
++		spec: Option<&BusEffectSpec>,
++		initial: Option<&AudioBusEffect>,
++		window: &mut Window,
++		cx: &mut Context<AudioPropertiesContent>,
++	) -> Self {
++		let was_enabled = initial.is_none_or(|effect| effect.enabled);
++		let name: SharedString = match spec {
++			Some(spec) => i18n::tr(spec.name).into(),
++			None => initial
++				.map_or_else(String::new, |effect| effect.type_id.clone())
++				.into(),
++		};
++		let enabled = cx.new(|cx| {
++			let state = if was_enabled {
++				CheckState::Checked
++			} else {
++				CheckState::Unchecked
++			};
++			CheckBox::new(control, state, window, cx).with_label(name)
++		});
++		subscribe_checkbox(&enabled, cx);
++		let params = spec
++			.into_iter()
++			.flat_map(|spec| spec.params)
++			.enumerate()
++			.map(|(offset, &(input, label, min, max, step, default))| {
++				let value = initial
++					.and_then(|effect| effect.params.iter().find(|(id, _)| id == input))
++					.map(|(_, value)| *value)
++					.filter(|value| value.is_finite())
++					.unwrap_or(default);
++				let (eff_min, eff_max) = (min.min(value), max.max(value));
++				let field = cx.new(|cx| {
++					SpinBox::new(
++						control + offset + 1,
++						SliderModel::new(ValueKind::Float, eff_min, eff_max, step, value),
++						window,
++						cx,
++					)
++				});
++				BusParamField {
++					input,
++					label,
++					initial: value,
++					field,
++				}
++			})
++			.collect();
++		Self {
++			control,
++			source,
++			was_enabled,
++			enabled,
++			params,
++		}
++	}
++}
++
++const BUS_CONTROL_START: usize = 130;
++const BUS_CONTROL_STRIDE: usize = 8;
++
+ impl AudioPropertiesContent {
+ 	/// Builds the audio properties editor seeded from `audio` and `bus`.
+ 	///
+@@ -57,15 +275,11 @@ impl AudioPropertiesContent {
+ 	/// hold `20.0`, ducking threshold `-30.0`/amount `-12.0`/attack `50.0`/
+ 	/// release `300.0`).
+ 	///
+-	/// `bus` is the master-bus effect chain; only its limiter entry is read
+-	/// (ceiling `-1.0`, release `50.0` as fallbacks). `window` is needed for the
+-	/// input widgets and `cx` for the new entities, and every checkbox is
+-	/// subscribed with [`subscribe_checkbox`]. The incoming effect list is
+-	/// cloned into [`Self::initial_effects`] so the host can diff it against the
+-	/// edited state, and the loudness row and error start empty.
++	/// `bus` seeds the ordered master-bus controls with their stored enabled
++	/// states and parameters. All edits stay in the dialog until confirmation.
+ 	pub fn new(
+ 		audio: &quercus_engine_rs::editor::ClipAudioState,
+-		bus: &[quercus_engine_rs::editor::AudioBusEffect],
++		bus: &[AudioBusEffect],
+ 		window: &mut Window,
+ 		cx: &mut Context<Self>,
+ 	) -> Self {
+@@ -556,63 +770,22 @@ impl AudioPropertiesContent {
+ 				cx,
+ 			)
+ 		});
+-		let bus_limiter = bus
++		let bus_effects = bus
+ 			.iter()
+-			.find(|effect| effect.type_id == "org.olivevideoeditor.Olive.limiter");
+-		let bus_param = |input: &str, default: f64| {
+-			bus_limiter
+-				.and_then(|effect| {
+-					effect
+-						.params
+-						.iter()
+-						.find(|(id, _)| id == input)
+-						.map(|(_, v)| *v)
+-				})
+-				.unwrap_or(default)
+-		};
+-		let bus_limiter_enabled = cx.new(|cx| {
+-			CheckBox::new(
+-				130,
+-				if bus_limiter.is_some() {
+-					CheckState::Checked
+-				} else {
+-					CheckState::Unchecked
+-				},
+-				window,
+-				cx,
+-			)
+-			.with_label(i18n::tr("audio.props.bus_limiter"))
+-		});
+-		subscribe_checkbox(&bus_limiter_enabled, cx);
+-		let bus_limiter_ceiling = cx.new(|cx| {
+-			SpinBox::new(
+-				131,
+-				SliderModel::new(
+-					ValueKind::Float,
+-					-24.0,
+-					0.0,
+-					0.1,
+-					bus_param("ceiling_db", -1.0),
+-				),
+-				window,
+-				cx,
+-			)
+-		});
+-		let bus_limiter_release = cx.new(|cx| {
+-			SpinBox::new(
+-				132,
+-				SliderModel::new(
+-					ValueKind::Float,
+-					1.0,
+-					1000.0,
+-					1.0,
+-					bus_param("release_ms", 50.0),
+-				),
+-				window,
+-				cx,
+-			)
+-		});
+-		Self {
++			.enumerate()
++			.map(|(index, effect)| {
++				let spec = BUS_EFFECTS.iter().find(|spec| spec.id == effect.type_id);
++				BusEffectRow::new(
++					BUS_CONTROL_START + index * BUS_CONTROL_STRIDE,
++					BusEffectSource::Existing(index),
++					spec,
++					Some(effect),
++					window,
++					cx,
++				)
++			})
++			.collect();
++		let mut content = Self {
+ 			gain,
+ 			pan,
+ 			fade_in,
+@@ -644,13 +817,18 @@ impl AudioPropertiesContent {
+ 			duck_amount,
+ 			duck_attack,
+ 			duck_release,
+-			bus_limiter_enabled,
+-			bus_limiter_ceiling,
+-			bus_limiter_release,
++			bus_effects,
++			removed_bus_effects: Vec::new(),
++			next_bus_control: BUS_CONTROL_START + bus.len() * BUS_CONTROL_STRIDE,
+ 			loudness: None,
++			initial_mix: (0.0, 0.0, 0.0, 0.0),
++			initial_clip_effects: Vec::new(),
+ 			initial_effects: audio.effects.clone(),
+ 			error: None,
+-		}
++		};
++		content.initial_mix = content.mix(cx);
++		content.initial_clip_effects = content.effects(cx);
++		content
+ 	}
+ 
+ 	/// Returns the per-clip mix controls as
+@@ -663,13 +841,18 @@ impl AudioPropertiesContent {
+ 	/// the widgets.
+ 	pub fn mix(&self, cx: &App) -> (f64, f64, f64, f64) {
+ 		(
+-			self.gain.read(cx).value().to_f64(),
+-			self.pan.read(cx).value().to_f64(),
+-			self.fade_in.read(cx).value().to_f64(),
+-			self.fade_out.read(cx).value().to_f64(),
++			self.gain.read(cx).value_on_commit(cx).to_f64(),
++			self.pan.read(cx).value_on_commit(cx).to_f64(),
++			self.fade_in.read(cx).value_on_commit(cx).to_f64(),
++			self.fade_out.read(cx).value_on_commit(cx).to_f64(),
+ 		)
+ 	}
+ 
++	/// Whether any per-clip audio control changed since the dialog opened.
++	pub fn clip_changed(&self, cx: &App) -> bool {
++		self.mix(cx) != self.initial_mix || self.effects(cx) != self.initial_clip_effects
++	}
++
+ 	/// Collects the enabled clip audio effects for the commit.
+ 	///
+ 	/// Returns one `(effect_type_id, params)` pair per checked effect section,
+@@ -691,7 +874,7 @@ impl AudioPropertiesContent {
+ 				"org.olivevideoeditor.Olive.volume".to_string(),
+ 				vec![(
+ 					"volume_in".to_string(),
+-					self.volume.read(cx).value().to_f64(),
++					self.volume.read(cx).value_on_commit(cx).to_f64(),
+ 				)],
+ 			));
+ 		}
+@@ -700,7 +883,7 @@ impl AudioPropertiesContent {
+ 				"org.olivevideoeditor.Olive.pan".to_string(),
+ 				vec![(
+ 					"panning_in".to_string(),
+-					self.pan_effect.read(cx).value().to_f64(),
++					self.pan_effect.read(cx).value_on_commit(cx).to_f64(),
+ 				)],
+ 			));
+ 		}
+@@ -710,15 +893,15 @@ impl AudioPropertiesContent {
+ 				vec![
+ 					(
+ 						"low_gain_db".to_string(),
+-						self.eq_low.read(cx).value().to_f64(),
++						self.eq_low.read(cx).value_on_commit(cx).to_f64(),
+ 					),
+ 					(
+ 						"mid_gain_db".to_string(),
+-						self.eq_mid.read(cx).value().to_f64(),
++						self.eq_mid.read(cx).value_on_commit(cx).to_f64(),
+ 					),
+ 					(
+ 						"high_gain_db".to_string(),
+-						self.eq_high.read(cx).value().to_f64(),
++						self.eq_high.read(cx).value_on_commit(cx).to_f64(),
+ 					),
+ 				],
+ 			));
+@@ -729,23 +912,23 @@ impl AudioPropertiesContent {
+ 				vec![
+ 					(
+ 						"threshold_db".to_string(),
+-						self.comp_threshold.read(cx).value().to_f64(),
++						self.comp_threshold.read(cx).value_on_commit(cx).to_f64(),
+ 					),
+ 					(
+ 						"ratio".to_string(),
+-						self.comp_ratio.read(cx).value().to_f64(),
++						self.comp_ratio.read(cx).value_on_commit(cx).to_f64(),
+ 					),
+ 					(
+ 						"attack_ms".to_string(),
+-						self.comp_attack.read(cx).value().to_f64(),
++						self.comp_attack.read(cx).value_on_commit(cx).to_f64(),
+ 					),
+ 					(
+ 						"release_ms".to_string(),
+-						self.comp_release.read(cx).value().to_f64(),
++						self.comp_release.read(cx).value_on_commit(cx).to_f64(),
+ 					),
+ 					(
+ 						"makeup_db".to_string(),
+-						self.comp_makeup.read(cx).value().to_f64(),
++						self.comp_makeup.read(cx).value_on_commit(cx).to_f64(),
+ 					),
+ 				],
+ 			));
+@@ -756,11 +939,11 @@ impl AudioPropertiesContent {
+ 				vec![
+ 					(
+ 						"ceiling_db".to_string(),
+-						self.limiter_ceiling.read(cx).value().to_f64(),
++						self.limiter_ceiling.read(cx).value_on_commit(cx).to_f64(),
+ 					),
+ 					(
+ 						"release_ms".to_string(),
+-						self.limiter_release.read(cx).value().to_f64(),
++						self.limiter_release.read(cx).value_on_commit(cx).to_f64(),
+ 					),
+ 				],
+ 			));
+@@ -771,19 +954,19 @@ impl AudioPropertiesContent {
+ 				vec![
+ 					(
+ 						"threshold_db".to_string(),
+-						self.gate_threshold.read(cx).value().to_f64(),
++						self.gate_threshold.read(cx).value_on_commit(cx).to_f64(),
+ 					),
+ 					(
+ 						"attack_ms".to_string(),
+-						self.gate_attack.read(cx).value().to_f64(),
++						self.gate_attack.read(cx).value_on_commit(cx).to_f64(),
+ 					),
+ 					(
+ 						"release_ms".to_string(),
+-						self.gate_release.read(cx).value().to_f64(),
++						self.gate_release.read(cx).value_on_commit(cx).to_f64(),
+ 					),
+ 					(
+ 						"hold_ms".to_string(),
+-						self.gate_hold.read(cx).value().to_f64(),
++						self.gate_hold.read(cx).value_on_commit(cx).to_f64(),
+ 					),
+ 				],
+ 			));
+@@ -794,19 +977,19 @@ impl AudioPropertiesContent {
+ 				vec![
+ 					(
+ 						"threshold_db".to_string(),
+-						self.duck_threshold.read(cx).value().to_f64(),
++						self.duck_threshold.read(cx).value_on_commit(cx).to_f64(),
+ 					),
+ 					(
+ 						"amount_db".to_string(),
+-						self.duck_amount.read(cx).value().to_f64(),
++						self.duck_amount.read(cx).value_on_commit(cx).to_f64(),
+ 					),
+ 					(
+ 						"attack_ms".to_string(),
+-						self.duck_attack.read(cx).value().to_f64(),
++						self.duck_attack.read(cx).value_on_commit(cx).to_f64(),
+ 					),
+ 					(
+ 						"release_ms".to_string(),
+-						self.duck_release.read(cx).value().to_f64(),
++						self.duck_release.read(cx).value_on_commit(cx).to_f64(),
+ 					),
+ 				],
+ 			));
+@@ -814,20 +997,27 @@ impl AudioPropertiesContent {
+ 		effects
+ 	}
+ 
+-	/// Returns the master (bus) limiter controls as
+-	/// `(enabled, ceiling_db, release_ms)`.
+-	///
+-	/// `enabled` is the bus-limiter checkbox state, `ceiling_db` the ceiling in
+-	/// dBFS (widget range `-24.0..=0.0`, default `-1.0`) and `release_ms` the
+-	/// release time in milliseconds (range `1.0..=1000.0`, default `50.0`).
+-	/// The host forwards the triple to the engine's `set_audio_bus_limiter` when
+-	/// committing the dialog; `cx` is only used to read the widgets.
+-	pub fn bus_limiter(&self, cx: &App) -> (bool, f64, f64) {
+-		(
+-			self.bus_limiter_enabled.read(cx).state() == CheckState::Checked,
+-			self.bus_limiter_ceiling.read(cx).value().to_f64(),
+-			self.bus_limiter_release.read(cx).value().to_f64(),
+-		)
++	/// Returns only the changes the user made to the master-bus chain.
++	pub(crate) fn bus_effect_edits(&self, cx: &App) -> Vec<AudioBusEdit> {
++		let mut removed = self.removed_bus_effects.clone();
++		removed.sort_unstable_by(|a, b| b.cmp(a));
++		let mut edits: Vec<_> = removed.into_iter().map(AudioBusEdit::Remove).collect();
++		for (index, row) in self.bus_effects.iter().enumerate() {
++			if let BusEffectSource::Added(type_id) = row.source {
++				edits.push(AudioBusEdit::Add(type_id));
++			}
++			let enabled = row.enabled.read(cx).state() == CheckState::Checked;
++			if enabled != row.was_enabled {
++				edits.push(AudioBusEdit::SetEnabled(index, enabled));
++			}
++			for param in &row.params {
++				let value = param.field.read(cx).value_on_commit(cx).to_f64();
++				if value != param.initial {
++					edits.push(AudioBusEdit::SetParam(index, param.input, value));
++				}
++			}
++		}
++		edits
+ 	}
+ 
+ 	/// Shows an integrated-LUFS / peak measurement under the audio form.
+@@ -835,7 +1025,7 @@ impl AudioPropertiesContent {
+ 	/// `loudness` is the measurement to display (`None` hides the row); `cx` is
+ 	/// notified so the dialog repaints. The text is formatted as
+ 	/// "N.N LUFS / N.N dBFS". This is display-only: the value is not read by
+-	/// [`Self::mix`], [`Self::effects`] or [`Self::bus_limiter`], so it never
++	/// [`Self::mix`], [`Self::effects`] or [`Self::bus_effect_edits`], so it never
+ 	/// feeds back into the commit.
+ 	pub fn set_loudness(
+ 		&mut self,
+@@ -864,13 +1054,102 @@ impl AudioPropertiesContent {
+ }
+ 
+ impl Render for AudioPropertiesContent {
+-	fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
++	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+ 		let colors = cx.default_colors().clone();
+-		div()
++		let fields = div()
+ 			.flex()
+ 			.flex_col()
+ 			.gap_3()
+ 			.w_full()
++			.child(section_header(
++				&colors,
++				i18n::tr("audio.props.master_bus").into(),
++			))
++			.child(
++				div()
++					.flex()
++					.flex_wrap()
++					.gap_2()
++					.children(BUS_EFFECTS.iter().map(|spec| {
++						let name = spec.id.rsplit('.').next().unwrap_or(spec.id);
++						pill_button(
++							spec.id,
++							i18n::tr(spec.add_label),
++							colors.background,
++							crate::widgets::theme::neutral_hover(&colors),
++							colors.text,
++						)
++						.debug_selector(move || format!("master-bus-add-{name}"))
++						.on_click(cx.listener(move |this, _, window, cx| {
++							this.bus_effects.push(BusEffectRow::new(
++								this.next_bus_control,
++								BusEffectSource::Added(spec.id),
++								Some(spec),
++								None,
++								window,
++								cx,
++							));
++							this.next_bus_control += BUS_CONTROL_STRIDE;
++							cx.notify();
++						}))
++					})),
++			)
++			.children(self.bus_effects.iter().enumerate().map(|(index, row)| {
++				div()
++					.id(ElementId::named_usize("master-bus-effect", row.control))
++					.flex()
++					.flex_col()
++					.gap_2()
++					.p_2()
++					.rounded_md()
++					.border_1()
++					.border_color(colors.border)
++					.child(
++						div()
++							.flex()
++							.items_center()
++							.justify_between()
++							.gap_2()
++							.child(
++								div()
++									.debug_selector(move || format!("master-bus-enable-{index}"))
++									.child(row.enabled.clone()),
++							)
++							.child(
++								pill_button(
++									"remove-master-bus-effect",
++									i18n::tr("inspector.context.remove"),
++									colors.background,
++									crate::widgets::theme::neutral_hover(&colors),
++									colors.text,
++								)
++								.debug_selector(move || format!("master-bus-remove-{index}"))
++								.on_click(cx.listener(move |this, _, _, cx| {
++									if let BusEffectSource::Existing(original) =
++										this.bus_effects.remove(index).source
++									{
++										this.removed_bus_effects.push(original);
++									}
++									cx.notify();
++								})),
++							),
++					)
++					.children(row.params.iter().map(|param| {
++						let input = param.input;
++						form_row(
++							&colors,
++							i18n::tr(param.label).into(),
++							div()
++								.debug_selector(move || format!("master-bus-param-{index}-{input}"))
++								.child(param.field.clone()),
++						)
++					}))
++			}))
++			.child(div().h_px().border_t_1().border_color(colors.border))
++			.child(section_header(
++				&colors,
++				i18n::tr("audio.props.clip_audio").into(),
++			))
+ 			.child(form_row(
+ 				&colors,
+ 				i18n::tr("audio.props.gain").into(),
+@@ -997,24 +1276,19 @@ impl Render for AudioPropertiesContent {
+ 				&colors,
+ 				i18n::tr("audio.props.duck_release").into(),
+ 				self.duck_release.clone(),
+-			))
++			));
++		div()
++			.flex()
++			.flex_col()
++			.gap_2()
+ 			.child(
+-				gpui_kit::div()
+-					.h_px()
+-					.border_t_1()
+-					.border_color(colors.border),
++				div()
++					.id("audio-properties-scroll")
++					.overflow_y_scroll()
++					.max_h(window.viewport_size().height * 0.65)
++					.pr_2()
++					.child(fields),
+ 			)
+-			.child(self.bus_limiter_enabled.clone())
+-			.child(form_row(
+-				&colors,
+-				i18n::tr("audio.props.bus_limiter_ceiling").into(),
+-				self.bus_limiter_ceiling.clone(),
+-			))
+-			.child(form_row(
+-				&colors,
+-				i18n::tr("audio.props.bus_limiter_release").into(),
+-				self.bus_limiter_release.clone(),
+-			))
+ 			.child(if let Some(l) = self.loudness {
+ 				gpui_kit::div().text_xs().child(format!(
+ 					"{}: {:.1} LUFS / {:.1} dBFS",
+diff --git a/crates/oak-app/src/dialogs/tests.rs b/crates/oak-app/src/dialogs/tests.rs
+index 4d42d96b7..507c6e0a1 100644
+--- a/crates/oak-app/src/dialogs/tests.rs
++++ b/crates/oak-app/src/dialogs/tests.rs
+@@ -2869,3 +2869,84 @@ async fn action_search_filters_navigates_and_executes(cx: &mut gpui_kit::TestApp
+ 
+ 	crate::i18n::set_language_code(&previous_language);
+ }
++#[gpui_kit::test]
++async fn master_bus_controls_stage_chain_edits(cx: &mut gpui_kit::TestAppContext) {
++	use crate::oakui::engine::AudioBusEdit;
++	use quercus_engine_rs::editor::AudioBusEffect;
++
++	cx.update(|cx| {
++		gpui_kit::init(cx);
++		cx.init_colors();
++	});
++	let before = vec![
++		AudioBusEffect {
++			type_id: "org.olivevideoeditor.Olive.limiter".into(),
++			enabled: true,
++			params: vec![("ceiling_db".into(), -3.0), ("release_ms".into(), 75.0)],
++		},
++		AudioBusEffect {
++			type_id: "org.olivevideoeditor.Olive.volume".into(),
++			enabled: true,
++			params: vec![("volume_in".into(), 8.0)],
++		},
++	];
++	let window = cx.open_window(gpui_kit::size(px(640.0), px(800.0)), |window, cx| {
++		AudioPropertiesContent::new(&Default::default(), &before, window, cx)
++	});
++	let content = window.root(cx).unwrap();
++	let mut visual = gpui_kit::VisualTestContext::from_window(window.into(), cx);
++	let click = |visual: &mut gpui_kit::VisualTestContext, selector, checkbox: bool| {
++		visual.update(|window, cx| window.draw(cx).clear(cx));
++		let bounds = visual
++			.debug_bounds(selector)
++			.unwrap_or_else(|| panic!("Missing {selector}"));
++		let mut point = bounds.center();
++		if checkbox {
++			point.x = bounds.origin.x + px(8.0);
++		}
++		visual.simulate_click(point, gpui_kit::Modifiers::none());
++	};
++
++	// An untouched out-of-range stored gain (8.0 > 4.0) stays unchanged; typing 4 emits SetParam.
++	assert_eq!(
++		visual.read(|cx| content.read(cx).bus_effect_edits(cx)),
++		Vec::new()
++	);
++	click(&mut visual, "master-bus-param-1-volume_in", false);
++	visual.simulate_keystrokes("4");
++	assert_eq!(
++		visual.read(|cx| content.read(cx).bus_effect_edits(cx)),
++		vec![AudioBusEdit::SetParam(1, "volume_in", 4.0)]
++	);
++
++	click(&mut visual, "master-bus-enable-0", true);
++	click(&mut visual, "master-bus-remove-1", false);
++	click(&mut visual, "master-bus-add-pan", false);
++	click(&mut visual, "master-bus-param-1-panning_in", false);
++	visual.simulate_keystrokes("end");
++	for selector in [
++		"master-bus-add-volume",
++		"master-bus-add-eq",
++		"master-bus-add-compressor",
++		"master-bus-add-limiter",
++		"master-bus-add-gate",
++	] {
++		visual.update(|window, cx| window.draw(cx).clear(cx));
++		let add = visual.debug_bounds(selector).unwrap();
++		visual.simulate_click(add.center(), gpui_kit::Modifiers::none());
++	}
++	assert_eq!(
++		visual.read(|cx| content.read(cx).bus_effect_edits(cx)),
++		vec![
++			AudioBusEdit::Remove(1),
++			AudioBusEdit::SetEnabled(0, false),
++			AudioBusEdit::Add("org.olivevideoeditor.Olive.pan"),
++			AudioBusEdit::SetParam(1, "panning_in", 1.0),
++			AudioBusEdit::Add("org.olivevideoeditor.Olive.volume"),
++			AudioBusEdit::Add("org.olivevideoeditor.Olive.eq"),
++			AudioBusEdit::Add("org.olivevideoeditor.Olive.compressor"),
++			AudioBusEdit::Add("org.olivevideoeditor.Olive.limiter"),
++			AudioBusEdit::Add("org.olivevideoeditor.Olive.gate"),
++		]
++	);
++}
+diff --git a/crates/oak-app/src/oakui/component/controls.rs b/crates/oak-app/src/oakui/component/controls.rs
+index 27b86b4bf..3a96a6058 100644
+--- a/crates/oak-app/src/oakui/component/controls.rs
++++ b/crates/oak-app/src/oakui/component/controls.rs
+@@ -43,7 +43,7 @@ use gpui_kit::base::input::InputState;
+ use gpui_kit::component::input::InputEvent;
+ use gpui_kit::prelude::FluentBuilder;
+ use gpui_kit::{
+-	AppContext, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
++	App, AppContext, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
+ 	InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent,
+ 	ParentElement, Render, ScrollWheelEvent, SharedString, StatefulInteractiveElement, Styled,
+ 	Window, canvas, colors::DefaultColors, div, px,
+@@ -1283,6 +1283,17 @@ impl SpinBox {
+ 		self.model.value()
+ 	}
+ 
++	/// Reads a direct-entry edit when a dialog is confirmed before focus leaves the field.
++	pub(crate) fn value_on_commit(&self, cx: &App) -> SliderValue {
++		let mut model = self.model;
++		if let Some(editor) = self.edit.as_ref().filter(|_| !self.edit_cancel)
++			&& let Some(raw) = self.parse_text(&editor.read(cx).value().to_string())
++		{
++			model.apply_raw(raw);
++		}
++		model.value()
++	}
++
+ 	/// Whether `value` falls within this spin box's configured `[min, max]` range.
+ 	pub fn in_range(&self, value: f64) -> bool {
+ 		self.model.in_range(value)
+@@ -1355,11 +1366,7 @@ impl SpinBox {
+ 	/// * `text` - Raw editor text; surrounding whitespace is ignored.
+ 	/// * `cx` - Context used to emit the change and repaint.
+ 	fn apply_text(&mut self, text: &str, cx: &mut Context<Self>) {
+-		let parsed: Option<f64> = match self.model.value() {
+-			SliderValue::Integer(_) => text.trim().parse::<i64>().ok().map(|v| v as f64),
+-			_ => text.trim().parse::<f64>().ok(),
+-		};
+-		let Some(raw) = parsed else {
++		let Some(raw) = self.parse_text(text) else {
+ 			return;
+ 		};
+ 		// The commit reports through ValueChanged like every other gesture
+@@ -1369,6 +1376,13 @@ impl SpinBox {
+ 		self.emit_changed(changed, cx);
+ 	}
+ 
++	fn parse_text(&self, text: &str) -> Option<f64> {
++		match self.model.value() {
++			SliderValue::Integer(_) => text.trim().parse::<i64>().ok().map(|v| v as f64),
++			_ => text.trim().parse::<f64>().ok(),
++		}
++	}
++
+ 	/// Format the current value for display.
+ 	fn display(&self) -> SharedString {
+ 		match self.model.value() {
+diff --git a/crates/oak-app/src/oakui/engine.rs b/crates/oak-app/src/oakui/engine.rs
+index e140de779..d15222356 100644
+--- a/crates/oak-app/src/oakui/engine.rs
++++ b/crates/oak-app/src/oakui/engine.rs
+@@ -492,6 +492,38 @@ struct EyedropperMailbox {
+ 
+ impl gpui_kit::Global for EyedropperMailbox {}
+ 
++/// One edit against the master-bus chain as it stands after preceding edits.
++#[derive(Debug, Clone, PartialEq)]
++pub enum AudioBusEdit {
++	/// Append an enabled effect with the engine's default parameters.
++	Add(&'static str),
++	/// Remove the effect at this chain position.
++	Remove(usize),
++	/// Change whether the effect at this position participates in the mix.
++	SetEnabled(usize, bool),
++	/// Change one scalar input of the effect at this position.
++	SetParam(usize, &'static str, f64),
++}
++
++/// Staged per-clip edits from the Audio Properties dialog.
++#[derive(Debug, Clone, PartialEq)]
++pub struct ClipAudioCommit {
++	/// Target clip id.
++	pub clip: u64,
++	/// `(gain, pan, fade_in_s, fade_out_s)`.
++	pub mix: (f64, f64, f64, f64),
++	/// `(index, params)` updates for existing effects.
++	pub updates: Vec<(usize, Vec<(String, f64)>)>,
++	/// Existing effect indices to re-enable.
++	pub enable_indices: Vec<usize>,
++	/// Existing effect indices to remove (ascending; applied in reverse).
++	pub removals: Vec<usize>,
++	/// Surviving effect count after removals.
++	pub final_len: usize,
++	/// `(type_id, params)` effects to append.
++	pub additions: Vec<(String, Vec<(String, f64)>)>,
++}
++
+ /// The full app-facing engine surface: the gateway plus every widget
+ /// data-source trait and the app-only operations (clocks, viewer frames,
+ /// edits, undo/redo, file operations).
+@@ -1209,6 +1241,61 @@ pub trait AppEngine:
+ 		Vec::new()
+ 	}
+ 
++	/// Applies staged master-bus edits in order as one undoable change.
++	fn edit_audio_bus_effects(
++		&mut self,
++		_edits: &[AudioBusEdit],
++		_cx: &mut Context<Self>,
++	) -> Result<(), String> {
++		Err("audio bus is not supported".into())
++	}
++
++	/// Applies staged per-clip and master-bus edits from Audio Properties.
++	fn commit_audio_properties(
++		&mut self,
++		clip_edits: Option<&ClipAudioCommit>,
++		bus_edits: &[AudioBusEdit],
++		cx: &mut Context<Self>,
++	) -> Result<(), String> {
++		if let Some(clip) = clip_edits {
++			self.set_clip_audio_gain(&[clip.clip], clip.mix.0, cx)?;
++			self.set_clip_audio_pan(&[clip.clip], clip.mix.1, cx)?;
++			self.set_clip_audio_fade(
++				&[clip.clip],
++				((clip.mix.2 * 1000.0) as i64, 1000),
++				((clip.mix.3 * 1000.0) as i64, 1000),
++				cx,
++			)?;
++			for (index, params) in &clip.updates {
++				for (input, value) in params {
++					self.set_clip_audio_effect_param(clip.clip, *index, input, *value, cx)?;
++				}
++			}
++			for index in &clip.enable_indices {
++				self.set_clip_audio_effect_enabled(clip.clip, *index, true, cx)?;
++			}
++			for index in clip.removals.iter().rev() {
++				self.remove_clip_audio_effect(clip.clip, *index, cx)?;
++			}
++			for (offset, (type_id, params)) in clip.additions.iter().enumerate() {
++				self.add_clip_audio_effect(&[clip.clip], type_id, cx)?;
++				for (input, value) in params {
++					self.set_clip_audio_effect_param(
++						clip.clip,
++						clip.final_len + offset,
++						input,
++						*value,
++						cx,
++					)?;
++				}
++			}
++		}
++		if !bus_edits.is_empty() {
++			self.edit_audio_bus_effects(bus_edits, cx)?;
++		}
++		Ok(())
++	}
++
+ 	/// Replaces the master-bus limiter settings.
+ 	///
+ 	/// `enabled` toggles the limiter, `ceiling_db` is the output ceiling
+diff --git a/crates/oak-app/src/oakui/real.rs b/crates/oak-app/src/oakui/real.rs
+index 615bfc662..a7cb5f4e9 100644
+--- a/crates/oak-app/src/oakui/real.rs
++++ b/crates/oak-app/src/oakui/real.rs
+@@ -79,8 +79,8 @@ use quercus_engine_rs::state::Config;
+ use quercus_engine_rs::types::{Rational, TimeRange};
+ 
+ use super::engine::{
+-	AppEngine, EngineGateway, ExportSession, LibraryProject, Monitor, MulticamState, Project,
+-	ScopeData, Sequence, SequenceParameters, VideoFormat, WizardFootage, WizardSyncOffset,
++	AppEngine, AudioBusEdit, EngineGateway, ExportSession, LibraryProject, Monitor, MulticamState,
++	Project, ScopeData, Sequence, SequenceParameters, VideoFormat, WizardFootage, WizardSyncOffset,
+ };
+ use super::frames::{f32_rgba_to_bgra_image, synthetic_frame_samples};
+ use super::graphops::{self, ProjectRef};
+@@ -2282,6 +2282,19 @@ impl RealEngine {
+ 		self.clear_multicam_frames();
+ 	}
+ 
++	fn reset_program_audio(&mut self, frame: Frame) {
++		self.audio_playback = None;
++		let _ = quercus_engine_rs::audio::clear_buffered_output();
++		let _ = quercus_engine_rs::audio::reset_output_clock();
++		let (audio_tx, audio_rx) = mpsc::channel();
++		*self.audio_tx.lock().unwrap_or_else(|e| e.into_inner()) = audio_tx;
++		*self.audio_rx.lock().unwrap_or_else(|e| e.into_inner()) = audio_rx;
++		self.audio_prefetch
++			.lock()
++			.unwrap_or_else(|e| e.into_inner())
++			.reset(frame.0, 1);
++	}
++
+ 	/// The bin entry's proxy badge (角标): the footage's proxy lifecycle
+ 	/// mapped onto the widget's badge enum; folders and footage without
+ 	/// proxy state get none.
+@@ -3007,10 +3020,7 @@ impl RealEngine {
+ 		self.sequence = None;
+ 		// The audio prefetch belongs to the dropped project's sequence time:
+ 		// invalidate it so the next playback restarts the submission cursor.
+-		self.audio_prefetch
+-			.lock()
+-			.unwrap_or_else(|e| e.into_inner())
+-			.reset(0, 1);
++		self.reset_program_audio(Frame::ZERO);
+ 		// The sequence an in-flight full-res job may still be rendering is
+ 		// gone (the job holds its own project `Arc`, so it stays valid, but
+ 		// its frame belongs to the dropped project): mark it stale.
+@@ -3182,6 +3192,9 @@ impl RealEngine {
+ 		self.refresh_sequence_info();
+ 		self.rebuild_timeline();
+ 		self.invalidate_rendered_frames();
++		if self.program_playing {
++			self.reset_program_audio(self.program_clock.read(cx).transport.frame());
++		}
+ 		self.push_graph_snapshot();
+ 		cx.notify();
+ 	}
+@@ -3523,14 +3536,7 @@ impl EngineGateway for RealEngine {
+ 			// dedup guard could suppress the re-push of the seek target).
+ 			// The audio master anchor is dropped too — the next play run
+ 			// re-anchors at its own first push.
+-			self.audio_playback = None;
+-			let _ = quercus_engine_rs::audio::clear_buffered_output();
+-			let _ = quercus_engine_rs::audio::reset_output_clock();
+-			let mut st = self
+-				.audio_prefetch
+-				.lock()
+-				.unwrap_or_else(|e| e.into_inner());
+-			st.reset(frame.0, 1);
++			self.reset_program_audio(frame);
+ 		}
+ 		self.mirror_program_playhead(cx);
+ 		self.update_ofx_viewer_time(cx);
+@@ -5564,6 +5570,44 @@ impl AppEngine for RealEngine {
+ 		session.audio_bus_effects()
+ 	}
+ 
++	fn edit_audio_bus_effects(
++		&mut self,
++		edits: &[AudioBusEdit],
++		cx: &mut Context<Self>,
++	) -> Result<(), String> {
++		if edits.is_empty() {
++			return Ok(());
++		}
++		let session = self.editor_session().ok_or("no project open")?;
++		let guard = AudioUndoGuard::begin("Edit Master Bus Effects")?;
++		apply_bus_edits(&session, edits)?;
++		guard.commit()?;
++		self.apply_stack_change(cx);
++		Ok(())
++	}
++
++	fn commit_audio_properties(
++		&mut self,
++		clip_edits: Option<&super::engine::ClipAudioCommit>,
++		bus_edits: &[AudioBusEdit],
++		cx: &mut Context<Self>,
++	) -> Result<(), String> {
++		if clip_edits.is_none() && bus_edits.is_empty() {
++			return Ok(());
++		}
++		let session = self.editor_session().ok_or("no project open")?;
++		let guard = AudioUndoGuard::begin("Audio Properties")?;
++		if let Some(clip) = clip_edits {
++			apply_clip_audio_commit(&session, clip)?;
++		}
++		if !bus_edits.is_empty() {
++			apply_bus_edits(&session, bus_edits)?;
++		}
++		guard.commit()?;
++		self.apply_stack_change(cx);
++		Ok(())
++	}
++
+ 	fn set_audio_bus_limiter(
+ 		&mut self,
+ 		enabled: bool,
+@@ -5571,34 +5615,25 @@ impl AppEngine for RealEngine {
+ 		release_ms: f64,
+ 		cx: &mut Context<Self>,
+ 	) -> Result<(), String> {
+-		let Some(session) = self.editor_session() else {
+-			return Err("no project open".into());
+-		};
++		let session = self.editor_session().ok_or("no project open")?;
+ 		let limiter = "org.olivevideoeditor.Olive.limiter";
+-		let mut indices: Vec<usize> = session
+-			.audio_bus_effects()
++		let effects = session.audio_bus_effects();
++		let mut edits: Vec<_> = effects
+ 			.iter()
+ 			.enumerate()
++			.rev()
+ 			.filter(|(_, effect)| effect.type_id == limiter)
+-			.map(|(index, _)| index)
++			.map(|(index, _)| AudioBusEdit::Remove(index))
+ 			.collect();
+-		for index in indices.drain(..).rev() {
+-			session.remove_audio_bus_effect(index);
+-		}
+ 		if enabled {
+-			if !session.add_audio_bus_effect(limiter, i32::MAX as usize) {
+-				return Err("failed to add master limiter".into());
+-			}
+-			let index = session.audio_bus_effects().len().saturating_sub(1);
+-			if !session.set_audio_bus_effect_param(index, "ceiling_db", ceiling_db)
+-				|| !session.set_audio_bus_effect_param(index, "release_ms", release_ms)
+-			{
+-				return Err("failed to set master limiter parameters".into());
+-			}
++			let index = effects.len() - edits.len();
++			edits.extend([
++				AudioBusEdit::Add(limiter),
++				AudioBusEdit::SetParam(index, "ceiling_db", ceiling_db),
++				AudioBusEdit::SetParam(index, "release_ms", release_ms),
++			]);
+ 		}
+-		self.rebuild_timeline();
+-		cx.notify();
+-		Ok(())
++		self.edit_audio_bus_effects(&edits, cx)
+ 	}
+ 
+ 	fn set_subtitle_style(
+@@ -7852,6 +7887,101 @@ pub fn library_list() -> Result<Vec<LibraryProject>, String> {
+ 	graphops::library_list()
+ }
+ 
++struct AudioUndoGuard {
++	pending: bool,
++}
++
++impl AudioUndoGuard {
++	fn begin(name: &str) -> Result<Self, String> {
++		if !quercus_engine_rs::node::undo_group_begin(name) {
++			return Err("failed to start audio properties edit".into());
++		}
++		Ok(Self { pending: true })
++	}
++
++	fn commit(mut self) -> Result<(), String> {
++		self.pending = false;
++		quercus_engine_rs::node::undo_group_end()
++			.then_some(())
++			.ok_or_else(|| "failed to record audio properties edit".into())
++	}
++}
++
++impl Drop for AudioUndoGuard {
++	fn drop(&mut self) {
++		if self.pending && !quercus_engine_rs::node::undo_group_abort() {
++			eprintln!("[real engine] failed to roll back audio undo group");
++		}
++	}
++}
++
++fn apply_bus_edits(session: &EditorSession, edits: &[AudioBusEdit]) -> Result<(), String> {
++	for edit in edits {
++		let applied = match *edit {
++			AudioBusEdit::Add(type_id) => session.add_audio_bus_effect(type_id, i32::MAX as usize),
++			AudioBusEdit::Remove(index) => session.remove_audio_bus_effect(index),
++			AudioBusEdit::SetEnabled(index, enabled) => {
++				session.set_audio_bus_effect_enabled(index, enabled)
++			}
++			AudioBusEdit::SetParam(index, input, value) => {
++				session.set_audio_bus_effect_param(index, input, value)
++			}
++		};
++		if !applied {
++			return Err("failed to edit master bus effects".into());
++		}
++	}
++	Ok(())
++}
++
++fn apply_clip_audio_commit(
++	session: &EditorSession,
++	clip: &super::engine::ClipAudioCommit,
++) -> Result<(), String> {
++	let id = quercus_engine_rs::node::NodeId::from_raw(clip.clip);
++	if !session.set_clip_gain(id, clip.mix.0) {
++		return Err("failed to set clip gain".into());
++	}
++	if !session.set_clip_pan(id, clip.mix.1) {
++		return Err("failed to set clip pan".into());
++	}
++	if !session.set_clip_fade(
++		id,
++		quercus_engine_rs::types::Rational::new((clip.mix.2 * 1000.0) as i64, 1000),
++		quercus_engine_rs::types::Rational::new((clip.mix.3 * 1000.0) as i64, 1000),
++	) {
++		return Err("failed to set clip fade".into());
++	}
++	for (index, params) in &clip.updates {
++		for (input, value) in params {
++			if !session.set_clip_audio_effect_param(id, *index, input, *value) {
++				return Err("failed to set audio effect parameter".into());
++			}
++		}
++	}
++	for index in &clip.enable_indices {
++		if !session.set_clip_audio_effect_enabled(id, *index, true) {
++			return Err("failed to set audio effect enabled".into());
++		}
++	}
++	for index in clip.removals.iter().rev() {
++		if !session.remove_clip_audio_effect(id, *index) {
++			return Err("failed to remove audio effect".into());
++		}
++	}
++	for (offset, (type_id, params)) in clip.additions.iter().enumerate() {
++		if !session.add_clip_audio_effect(id, type_id, i32::MAX as usize) {
++			return Err("failed to add clip audio effect".into());
++		}
++		for (input, value) in params {
++			if !session.set_clip_audio_effect_param(id, clip.final_len + offset, input, *value) {
++				return Err("failed to set audio effect parameter".into());
++			}
++		}
++	}
++	Ok(())
++}
++
+ #[cfg(test)]
+ mod session_smoke_tests {
+ 	use super::*;
+@@ -7872,6 +8002,108 @@ mod session_smoke_tests {
+ 		std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/demo.mp4")
+ 	}
+ 
++	#[gpui_kit::test]
++	async fn master_bus_edits_round_trip_as_one_undo_step(cx: &mut TestAppContext) {
++		struct UndoClearGuard;
++		impl Drop for UndoClearGuard {
++			fn drop(&mut self) {
++				quercus_engine_rs::node::undo_clear();
++			}
++		}
++
++		let _lock = crate::oakui::graphops::test_lock();
++		let _undo_guard = UndoClearGuard;
++		let engine = cx.update(|cx| {
++			gpui_kit::init(cx);
++			cx.init_colors();
++			cx.new(RealEngine::create)
++		});
++		cx.update(|cx| {
++			engine.update(cx, |engine, cx| {
++				engine.new_project(cx);
++				engine.set_audio_bus_limiter(true, -3.0, 75.0, cx).unwrap();
++				let before = engine.audio_bus_effects();
++				let history = engine.history_index();
++				let edits = [
++					AudioBusEdit::Add("org.olivevideoeditor.Olive.volume"),
++					AudioBusEdit::SetParam(1, "volume_in", 0.5),
++					AudioBusEdit::SetEnabled(0, false),
++				];
++				engine.edit_audio_bus_effects(&edits, cx).unwrap();
++				let after = engine.audio_bus_effects();
++				assert_eq!(after.len(), 2);
++				assert_eq!(after[0].type_id, "org.olivevideoeditor.Olive.limiter");
++				assert!(!after[0].enabled);
++				assert_eq!(after[0].params, before[0].params);
++				assert_eq!(after[1].type_id, "org.olivevideoeditor.Olive.volume");
++				assert!(after[1].enabled);
++				assert_eq!(after[1].params, vec![("volume_in".into(), 0.5)]);
++				assert_eq!(engine.history_index(), history + 1);
++				engine.undo(cx);
++				assert_eq!(engine.audio_bus_effects(), before);
++				engine.redo(cx);
++				assert_eq!(engine.audio_bus_effects(), after);
++
++				// A failing command mid-batch rolls back earlier writes and preserves redo state.
++				engine.undo(cx);
++				let history_at_before = engine.history_index();
++				let can_redo_at_before = engine.can_redo();
++				let failed = engine.edit_audio_bus_effects(
++					&[
++						AudioBusEdit::Add("org.olivevideoeditor.Olive.volume"),
++						AudioBusEdit::SetParam(1, "volume_in", f64::NAN),
++					],
++					cx,
++				);
++				assert!(failed.is_err());
++				assert_eq!(engine.audio_bus_effects(), before);
++				assert_eq!(engine.history_index(), history_at_before);
++				assert_eq!(engine.can_redo(), can_redo_at_before);
++
++				// Combined clip + bus commit rolls back clip writes if the bus step fails,
++				// and rejects upfront when an external undo group is already open.
++				engine
++					.drop_generator_clip(
++						"org.olivevideoeditor.Olive.solidgenerator",
++						0,
++						Frame::ZERO,
++						cx,
++					)
++					.unwrap();
++				let clip = engine.track(0).unwrap().clips()[0].id().0;
++				let initial_clip = engine.clip_audio(clip).unwrap();
++				let clip_commit = super::super::engine::ClipAudioCommit {
++					clip,
++					mix: (2.0, 0.0, 0.0, 0.0),
++					updates: Vec::new(),
++					enable_indices: Vec::new(),
++					removals: Vec::new(),
++					final_len: 0,
++					additions: Vec::new(),
++				};
++				let failed_combined = engine.commit_audio_properties(
++					Some(&clip_commit),
++					&[
++						AudioBusEdit::Add("org.olivevideoeditor.Olive.volume"),
++						AudioBusEdit::SetParam(1, "volume_in", f64::NAN),
++					],
++					cx,
++				);
++				assert!(failed_combined.is_err());
++				assert_eq!(engine.clip_audio(clip), Some(initial_clip.clone()));
++				assert_eq!(engine.audio_bus_effects(), before);
++
++				assert!(quercus_engine_rs::node::undo_group_begin("External Txn"));
++				let blocked = engine.commit_audio_properties(Some(&clip_commit), &[], cx);
++				assert!(blocked.is_err());
++				assert_eq!(engine.clip_audio(clip), Some(initial_clip));
++				assert!(quercus_engine_rs::node::undo_group_abort());
++
++				engine.close_project(cx);
++			});
++		});
++	}
++
+ 	#[test]
+ 	fn preview_rebuild_distinguishes_audio_correction_from_seek() {
+ 		assert!(!preview_discontinuity(Some(2), 7, 100, true, false));
+-- 
+2.56.0.windows.4
+

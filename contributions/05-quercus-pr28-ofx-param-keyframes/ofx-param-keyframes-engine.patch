@@ -1,0 +1,3203 @@
+From c19981ad8f61c5e66c1ee287d197f5b86f096656 Mon Sep 17 00:00:00 2001
+From: liangsheng12333 <liangshengsheng06@gmail.com>
+Date: Fri, 27 Nov 2026 21:49:32 +0800
+Subject: [PATCH] feat(ofx): bridge ordinary parameters to node keyframes and
+ time-based evaluation (#6)
+
+---
+ .../quercus-engine-rs/src/editor/workflow.rs  |  90 +++
+ crates/quercus-engine/src/worker/ofx_host.rs  |   5 +
+ .../src/worker/ofx_host/tests.rs              |   1 +
+ .../src/worker/process_tests.rs               |   2 +
+ crates/quercus-node/src/nodes/plugin.rs       |   9 +
+ .../quercus-ofx-plugin/cbits/ofx_param_shim.c | 171 +++--
+ crates/quercus-ofx-plugin/src/instance.rs     |  61 +-
+ crates/quercus-ofx-plugin/src/node.rs         | 315 +++++++++
+ crates/quercus-ofx-plugin/src/node_factory.rs |   2 +
+ .../src/node_factory/tests.rs                 |   2 +
+ crates/quercus-ofx-plugin/src/param.rs        |  90 ++-
+ .../quercus-ofx-plugin/src/render_driver.rs   |  66 ++
+ .../src/render_driver/tests.rs                |   1 +
+ crates/quercus-ofx-plugin/src/suites/param.rs | 636 +++++++++++++-----
+ .../src/suites/param/tests.rs                 | 402 ++++++++++-
+ .../tests/gl_render_test.rs                   |   3 +
+ .../quercus-ofx-plugin/tests/node_e2e_test.rs | 188 +++++-
+ .../quercus-ofx-plugin/tests/suites_test.rs   |  29 +-
+ crates/quercus-render/src/eval.rs             |   3 +
+ crates/quercus-render/src/eval/job_hooks.rs   |   2 +
+ crates/quercus-render/src/eval/tests.rs       |   3 +
+ crates/quercus-render/src/ipc.rs              |  87 +++
+ crates/quercus-render/src/ipc/tests.rs        |  46 ++
+ crates/quercus-render/src/ofxhost.rs          |  14 +-
+ crates/quercus-undo/src/global.rs             |  62 +-
+ 25 files changed, 1994 insertions(+), 296 deletions(-)
+
+diff --git a/crates/quercus-engine-rs/src/editor/workflow.rs b/crates/quercus-engine-rs/src/editor/workflow.rs
+index f881aa6..bab9b44 100644
+--- a/crates/quercus-engine-rs/src/editor/workflow.rs
++++ b/crates/quercus-engine-rs/src/editor/workflow.rs
+@@ -127,4 +127,94 @@ mod tests {
+ 		let _ = fs::remove_file(path);
+ 		let _ = fs::remove_file(media);
+ 	}
++
++	#[test]
++	fn animated_gain_keyframes_render_interpolate_and_reload() {
++		let _guard = crate::node::UNDO_SERIAL
++			.lock()
++			.unwrap_or_else(|e| e.into_inner());
++		let Some(plugin_dir) = test_support::ofx_plugin_scan_dir() else {
++			println!("SKIP: bundled CPU test plugin is unavailable");
++			return;
++		};
++		assert!(ofx::scan_path(&plugin_dir.to_string_lossy()));
++		ofx::register_plugin_nodes();
++		let _ = crate::render::manager_init(RenderBackend::Threads);
++		let session = EditorSession::new().expect("session");
++		let sequence = session.create_sequence("AnimatedGain").expect("sequence");
++		let media = test_support::make_test_clip("p3_animated_gain");
++		let footage = session.project().import_footage(&media).expect("footage");
++		let clip = session
++			.execute(EditCommand::PlaceFootageClip {
++				footage,
++				kind: TrackKind::Video,
++				track_index: 0,
++				in_ts: 0,
++				out_ts: 60,
++				media_in_ts: 0,
++			})
++			.expect("place")
++			.primary
++			.expect("clip");
++		let effect = session
++			.execute(EditCommand::EffectInsert {
++				host: clip,
++				index: usize::MAX,
++				type_id: "org.quercus.test-plugin".into(),
++			})
++			.expect("insert effect")
++			.primary
++			.expect("effect");
++
++		for (time, gain) in [(0, 0.0), (1, 1.0)] {
++			session
++				.execute(EditCommand::UpsertNodeKeyframe {
++					node: effect,
++					input_id: "animatedGain".into(),
++					element: -1,
++					time: Rational::new(time, 1),
++					value: float(gain),
++					interpolation: KeyframeInterpolation::Linear,
++					bezier_in: (0.0, 0.0),
++					bezier_out: (0.0, 0.0),
++				})
++				.expect("animatedGain key");
++		}
++
++		let expected_at = [
++			(Rational::new(0, 1), 0.5_f32),
++			(Rational::new(1, 2), 1.0_f32),
++			(Rational::new(1, 1), 1.5_f32),
++		];
++		let mut before_reload = Vec::new();
++		for (time, expected_rgb) in expected_at {
++			let rendered =
++				crate::render::render_frame_f32(&session.project(), sequence, time, (8, 8))
++					.expect("render animated frame");
++			assert!(
++				rendered
++					.chunks_exact(4)
++					.all(|px| (px[0] - expected_rgb).abs() < 1e-5
++						&& (px[1] - expected_rgb).abs() < 1e-5
++						&& (px[2] - expected_rgb).abs() < 1e-5
++						&& (px[3] - 1.0).abs() < 1e-5)
++			);
++			before_reload.push(rendered);
++		}
++
++		let path = env::temp_dir()
++			.join(format!("quercus_animated_gain_{}.ove", process::id()))
++			.to_string_lossy()
++			.into_owned();
++		session.save(&path).expect("save");
++		let opened = EditorSession::open(&path).expect("reopen");
++		for ((time, _), prev) in expected_at.iter().zip(before_reload.iter()) {
++			let reopened =
++				crate::render::render_frame_f32(&opened.project(), sequence, *time, (8, 8))
++					.expect("reopened render");
++			assert_eq!(&reopened, prev, "reloaded frame mismatch at {time:?}");
++		}
++		let _ = fs::remove_file(path);
++		let _ = fs::remove_file(media);
++	}
+ }
+diff --git a/crates/quercus-engine/src/worker/ofx_host.rs b/crates/quercus-engine/src/worker/ofx_host.rs
+index 21eb037..63bfac6 100644
+--- a/crates/quercus-engine/src/worker/ofx_host.rs
++++ b/crates/quercus-engine/src/worker/ofx_host.rs
+@@ -437,6 +437,11 @@ fn handle_job(msg: serde_json::Value, pools: &HostPools) -> serde_json::Value {
+ 			.iter()
+ 			.map(|param| (param.input.clone(), param.value.to_node_value()))
+ 			.collect(),
++		animations: job
++			.animations
++			.iter()
++			.map(crate::worker::ipc::WireEffectAnimation::to_track)
++			.collect(),
+ 	};
+ 	match executor(&PluginJobRequest { spec: &spec, src }) {
+ 		Ok(texture) => match texture.to_frame() {
+diff --git a/crates/quercus-engine/src/worker/ofx_host/tests.rs b/crates/quercus-engine/src/worker/ofx_host/tests.rs
+index 91c50a1..1ab3626 100644
+--- a/crates/quercus-engine/src/worker/ofx_host/tests.rs
++++ b/crates/quercus-engine/src/worker/ofx_host/tests.rs
+@@ -552,6 +552,7 @@ fn handle_job_renders_through_the_executor_and_reports_errors() {
+ 				effect_input_id,
+ 				inputs,
+ 				values,
++				animations: _,
+ 			} => {
+ 				assert_eq!(*instance, 7);
+ 				assert_eq!(type_id, "org.quercus.test");
+diff --git a/crates/quercus-engine/src/worker/process_tests.rs b/crates/quercus-engine/src/worker/process_tests.rs
+index 8521d16..ef2111e 100644
+--- a/crates/quercus-engine/src/worker/process_tests.rs
++++ b/crates/quercus-engine/src/worker/process_tests.rs
+@@ -126,6 +126,7 @@ fn plugin_spec(src: &Texture) -> JobSpec {
+ 		effect_input_id: Some("Source".to_string()),
+ 		inputs: vec![("Source".to_string(), src.clone())],
+ 		values: Vec::new(),
++		animations: Vec::new(),
+ 	}
+ }
+ 
+@@ -237,6 +238,7 @@ fn host_cancels_an_in_flight_slow_render() {
+ 		effect_input_id: Some("Source".to_string()),
+ 		inputs: vec![("Source".to_string(), src.clone())],
+ 		values: Vec::new(),
++		animations: Vec::new(),
+ 	};
+ 	let submitter = client.clone();
+ 	let src_for_job = src.clone();
+diff --git a/crates/quercus-node/src/nodes/plugin.rs b/crates/quercus-node/src/nodes/plugin.rs
+index eb69e3d..d84646c 100644
+--- a/crates/quercus-node/src/nodes/plugin.rs
++++ b/crates/quercus-node/src/nodes/plugin.rs
+@@ -94,6 +94,8 @@ pub struct PluginJobPayload {
+ 	/// `NodeValueRow`: the tagged non-texture values become param
+ 	/// overrides, the texture values feed the clip inputs).
+ 	pub values: NodeValueRow,
++	/// Non-empty keyframe tracks for animatable node inputs (`element = -1`).
++	pub animations: Vec<(String, crate::keyframe::KeyframeTrack)>,
+ }
+ 
+ /// OFX plugin node. Wraps one plugin instance; inputs mirror the
+@@ -247,12 +249,19 @@ impl NodeBehavior for PluginNode {
+ 			.or_else(|| inputs.values().find(|v| matches!(v, NodeValue::Texture(_))));
+ 
+ 		if tex.is_some() && !self.instance.is_null() {
++			let animations = core
++				.keyframes
++				.iter()
++				.filter(|(_, element, track)| *element == -1 && !track.keys().is_empty())
++				.map(|(id, _, track)| (id.clone(), track.clone()))
++				.collect();
+ 			let payload = Job::PluginJob(PluginJobPayload {
+ 				instance: self.instance,
+ 				type_id: self.type_id.clone(),
+ 				time,
+ 				effect_input_id: core.effect_input.clone(),
+ 				values: inputs.clone(),
++				animations,
+ 			});
+ 			table.push(
+ 				crate::value::ValueType::Texture,
+diff --git a/crates/quercus-ofx-plugin/cbits/ofx_param_shim.c b/crates/quercus-ofx-plugin/cbits/ofx_param_shim.c
+index b22c53f..c012289 100644
+--- a/crates/quercus-ofx-plugin/cbits/ofx_param_shim.c
++++ b/crates/quercus-ofx-plugin/cbits/ofx_param_shim.c
+@@ -37,10 +37,15 @@
+ 
+ /* Rust exports */
+ extern int ofx_param_kind_of(void *param);
++extern int ofx_param_invalid_kind_impl(void *param);
+ extern int ofx_param_get_impl(void *param, int kind, void *out);
++extern int ofx_param_get_at_time_impl(void *param, double time, int kind, void *out);
+ extern int ofx_param_set_impl(void *param, int kind, const void *in);
++extern int ofx_param_set_at_time_impl(void *param, double time, int kind, const void *in);
+ extern int ofx_param_get_string_impl(void *param, char **out);
++extern int ofx_param_get_string_at_time_impl(void *param, double time, char **out);
+ extern int ofx_param_set_string_impl(void *param, const char *in);
++extern int ofx_param_set_string_at_time_impl(void *param, double time, const char *in);
+ extern int ofx_param_missing_feature_impl(void *param);
+ 
+ enum {
+@@ -58,70 +63,126 @@ enum {
+     KIND_STRCHOICE = 12
+ };
+ 
++static int call_get_numeric(void *param, int has_time, double time, int kind, void *out)
++{
++    return has_time
++        ? ofx_param_get_at_time_impl(param, time, kind, out)
++        : ofx_param_get_impl(param, kind, out);
++}
++
++static int call_get_string(void *param, int has_time, double time, char **out)
++{
++    return has_time
++        ? ofx_param_get_string_at_time_impl(param, time, out)
++        : ofx_param_get_string_impl(param, out);
++}
++
++static int call_set_numeric(void *param, int has_time, double time, int kind, const void *in)
++{
++    return has_time
++        ? ofx_param_set_at_time_impl(param, time, kind, in)
++        : ofx_param_set_impl(param, kind, in);
++}
++
++static int call_set_string(void *param, int has_time, double time, const char *in)
++{
++    return has_time
++        ? ofx_param_set_string_at_time_impl(param, time, in)
++        : ofx_param_set_string_impl(param, in);
++}
++
+ /* get: gather the pointer sequence from the plugin into a local buffer, call
+- * Rust, then scatter back. */
+-static int get_dispatch(void *param, int kind, va_list ap)
++ * Rust, then scatter back on success. */
++static int get_dispatch(void *param, int has_time, double time, int kind, va_list ap)
+ {
++    if (kind == 0) {
++        return ofx_param_invalid_kind_impl(param);
++    }
+     switch (kind) {
+     case KIND_INT:
+     case KIND_BOOL:
+     case KIND_CHOICE: {
+         int *v = va_arg(ap, int *);
+-        return ofx_param_get_impl(param, kind, v);
++        return call_get_numeric(param, has_time, time, kind, v);
+     }
+     case KIND_INT2: {
+         int *a = va_arg(ap, int *);
+         int *b = va_arg(ap, int *);
+-        int buf[2] = { *a, *b };
+-        int r = ofx_param_get_impl(param, kind, buf);
+-        *a = buf[0];
+-        *b = buf[1];
++        if (!a || !b) {
++            return 11; /* kOfxStatErrValue */
++        }
++        int buf[2] = { 0, 0 };
++        int r = call_get_numeric(param, has_time, time, kind, buf);
++        if (r == 0) {
++            *a = buf[0];
++            *b = buf[1];
++        }
+         return r;
+     }
+     case KIND_INT3: {
+         int *a = va_arg(ap, int *);
+         int *b = va_arg(ap, int *);
+         int *c = va_arg(ap, int *);
+-        int buf[3] = { *a, *b, *c };
+-        int r = ofx_param_get_impl(param, kind, buf);
+-        *a = buf[0];
+-        *b = buf[1];
+-        *c = buf[2];
++        if (!a || !b || !c) {
++            return 11; /* kOfxStatErrValue */
++        }
++        int buf[3] = { 0, 0, 0 };
++        int r = call_get_numeric(param, has_time, time, kind, buf);
++        if (r == 0) {
++            *a = buf[0];
++            *b = buf[1];
++            *c = buf[2];
++        }
+         return r;
+     }
+     case KIND_DOUBLE: {
+         double *v = va_arg(ap, double *);
+-        return ofx_param_get_impl(param, kind, v);
++        return call_get_numeric(param, has_time, time, kind, v);
+     }
+     case KIND_DOUBLE2: {
+         double *a = va_arg(ap, double *);
+         double *b = va_arg(ap, double *);
+-        double buf[2] = { *a, *b };
+-        int r = ofx_param_get_impl(param, kind, buf);
+-        *a = buf[0];
+-        *b = buf[1];
++        if (!a || !b) {
++            return 11; /* kOfxStatErrValue */
++        }
++        double buf[2] = { 0.0, 0.0 };
++        int r = call_get_numeric(param, has_time, time, kind, buf);
++        if (r == 0) {
++            *a = buf[0];
++            *b = buf[1];
++        }
+         return r;
+     }
+     case KIND_DOUBLE3: {
+         double *a = va_arg(ap, double *);
+         double *b = va_arg(ap, double *);
+         double *c = va_arg(ap, double *);
+-        double buf[3] = { *a, *b, *c };
+-        int r = ofx_param_get_impl(param, kind, buf);
+-        *a = buf[0];
+-        *b = buf[1];
+-        *c = buf[2];
++        if (!a || !b || !c) {
++            return 11; /* kOfxStatErrValue */
++        }
++        double buf[3] = { 0.0, 0.0, 0.0 };
++        int r = call_get_numeric(param, has_time, time, kind, buf);
++        if (r == 0) {
++            *a = buf[0];
++            *b = buf[1];
++            *c = buf[2];
++        }
+         return r;
+     }
+     case KIND_RGB: {
+         double *a = va_arg(ap, double *);
+         double *b = va_arg(ap, double *);
+         double *c = va_arg(ap, double *);
+-        double buf[3] = { *a, *b, *c };
+-        int r = ofx_param_get_impl(param, kind, buf);
+-        *a = buf[0];
+-        *b = buf[1];
+-        *c = buf[2];
++        if (!a || !b || !c) {
++            return 11; /* kOfxStatErrValue */
++        }
++        double buf[3] = { 0.0, 0.0, 0.0 };
++        int r = call_get_numeric(param, has_time, time, kind, buf);
++        if (r == 0) {
++            *a = buf[0];
++            *b = buf[1];
++            *c = buf[2];
++        }
+         return r;
+     }
+     case KIND_RGBA: {
+@@ -129,18 +190,23 @@ static int get_dispatch(void *param, int kind, va_list ap)
+         double *b = va_arg(ap, double *);
+         double *c = va_arg(ap, double *);
+         double *d = va_arg(ap, double *);
+-        double buf[4] = { *a, *b, *c, *d };
+-        int r = ofx_param_get_impl(param, kind, buf);
+-        *a = buf[0];
+-        *b = buf[1];
+-        *c = buf[2];
+-        *d = buf[3];
++        if (!a || !b || !c || !d) {
++            return 11; /* kOfxStatErrValue */
++        }
++        double buf[4] = { 0.0, 0.0, 0.0, 0.0 };
++        int r = call_get_numeric(param, has_time, time, kind, buf);
++        if (r == 0) {
++            *a = buf[0];
++            *b = buf[1];
++            *c = buf[2];
++            *d = buf[3];
++        }
+         return r;
+     }
+     case KIND_STRING:
+     case KIND_STRCHOICE: {
+         char **p = va_arg(ap, char **);
+-        return ofx_param_get_string_impl(param, p);
++        return call_get_string(param, has_time, time, p);
+     }
+     default:
+         return 1; /* kOfxStatFailed: unknown kind */
+@@ -148,51 +214,54 @@ static int get_dispatch(void *param, int kind, va_list ap)
+ }
+ 
+ /* set: gather by value into a local buffer, call Rust. */
+-static int set_dispatch(void *param, int kind, va_list ap)
++static int set_dispatch(void *param, int has_time, double time, int kind, va_list ap)
+ {
++    if (kind == 0) {
++        return ofx_param_invalid_kind_impl(param);
++    }
+     switch (kind) {
+     case KIND_INT:
+     case KIND_BOOL:
+     case KIND_CHOICE: {
+         int v = va_arg(ap, int);
+-        return ofx_param_set_impl(param, kind, &v);
++        return call_set_numeric(param, has_time, time, kind, &v);
+     }
+     case KIND_INT2: {
+         int a = va_arg(ap, int);
+         int b = va_arg(ap, int);
+         int buf[2] = { a, b };
+-        return ofx_param_set_impl(param, kind, buf);
++        return call_set_numeric(param, has_time, time, kind, buf);
+     }
+     case KIND_INT3: {
+         int a = va_arg(ap, int);
+         int b = va_arg(ap, int);
+         int c = va_arg(ap, int);
+         int buf[3] = { a, b, c };
+-        return ofx_param_set_impl(param, kind, buf);
++        return call_set_numeric(param, has_time, time, kind, buf);
+     }
+     case KIND_DOUBLE: {
+         double v = va_arg(ap, double);
+-        return ofx_param_set_impl(param, kind, &v);
++        return call_set_numeric(param, has_time, time, kind, &v);
+     }
+     case KIND_DOUBLE2: {
+         double a = va_arg(ap, double);
+         double b = va_arg(ap, double);
+         double buf[2] = { a, b };
+-        return ofx_param_set_impl(param, kind, buf);
++        return call_set_numeric(param, has_time, time, kind, buf);
+     }
+     case KIND_DOUBLE3: {
+         double a = va_arg(ap, double);
+         double b = va_arg(ap, double);
+         double c = va_arg(ap, double);
+         double buf[3] = { a, b, c };
+-        return ofx_param_set_impl(param, kind, buf);
++        return call_set_numeric(param, has_time, time, kind, buf);
+     }
+     case KIND_RGB: {
+         double a = va_arg(ap, double);
+         double b = va_arg(ap, double);
+         double c = va_arg(ap, double);
+         double buf[3] = { a, b, c };
+-        return ofx_param_set_impl(param, kind, buf);
++        return call_set_numeric(param, has_time, time, kind, buf);
+     }
+     case KIND_RGBA: {
+         double a = va_arg(ap, double);
+@@ -200,12 +269,12 @@ static int set_dispatch(void *param, int kind, va_list ap)
+         double c = va_arg(ap, double);
+         double d = va_arg(ap, double);
+         double buf[4] = { a, b, c, d };
+-        return ofx_param_set_impl(param, kind, buf);
++        return call_set_numeric(param, has_time, time, kind, buf);
+     }
+     case KIND_STRING:
+     case KIND_STRCHOICE: {
+         const char *s = va_arg(ap, const char *);
+-        return ofx_param_set_string_impl(param, s);
++        return call_set_string(param, has_time, time, s);
+     }
+     default:
+         return 1; /* kOfxStatFailed */
+@@ -217,18 +286,17 @@ int ofx_param_get_value_shim(void *param, ...)
+     va_list ap;
+     va_start(ap, param);
+     int kind = ofx_param_kind_of(param);
+-    int r = get_dispatch(param, kind, ap);
++    int r = get_dispatch(param, 0, 0.0, kind, ap);
+     va_end(ap);
+     return r;
+ }
+ 
+ int ofx_param_get_value_at_time_shim(void *param, double time, ...)
+ {
+-    (void)time; /* no animation in phase 1: AtTime is the current value (implemented Rust-side) */
+     va_list ap;
+     va_start(ap, time);
+     int kind = ofx_param_kind_of(param);
+-    int r = get_dispatch(param, kind, ap);
++    int r = get_dispatch(param, 1, time, kind, ap);
+     va_end(ap);
+     return r;
+ }
+@@ -238,24 +306,23 @@ int ofx_param_set_value_shim(void *param, ...)
+     va_list ap;
+     va_start(ap, param);
+     int kind = ofx_param_kind_of(param);
+-    int r = set_dispatch(param, kind, ap);
++    int r = set_dispatch(param, 0, 0.0, kind, ap);
+     va_end(ap);
+     return r;
+ }
+ 
+ int ofx_param_set_value_at_time_shim(void *param, double time, ...)
+ {
+-    (void)time; /* no animation in phase 1 */
+     va_list ap;
+     va_start(ap, time);
+     int kind = ofx_param_kind_of(param);
+-    int r = set_dispatch(param, kind, ap);
++    int r = set_dispatch(param, 1, time, kind, ap);
+     va_end(ap);
+     return r;
+ }
+ 
+-/* derivative/integral: no animation support in phase 1; consumes no va_args and
+- * always returns kOfxStatErrMissingHostFeature. */
++/* derivative/integral: deferred to follow-up work when interpolation derivatives/integrals
++ * are implemented; consumes no va_args and returns kOfxStatErrMissingHostFeature. */
+ int ofx_param_get_derivative_shim(void *param, double time, ...)
+ {
+     (void)time;
+diff --git a/crates/quercus-ofx-plugin/src/instance.rs b/crates/quercus-ofx-plugin/src/instance.rs
+index 13a418d..3ac72e2 100644
+--- a/crates/quercus-ofx-plugin/src/instance.rs
++++ b/crates/quercus-ofx-plugin/src/instance.rs
+@@ -57,6 +57,7 @@ impl EditTransaction {
+ }
+ 
+ /// A time range (OFX canonical double seconds).
++#[repr(C)]
+ #[derive(Clone, Copy, Debug, Default)]
+ pub struct OfxRangeD {
+ 	/// Start (inclusive).
+@@ -66,6 +67,7 @@ pub struct OfxRangeD {
+ }
+ 
+ /// A rectangle (canonical coordinates, double).
++#[repr(C)]
+ #[derive(Clone, Copy, Debug, Default)]
+ pub struct OfxRectD {
+ 	/// Left.
+@@ -80,6 +82,7 @@ pub struct OfxRectD {
+ 
+ /// Rendering parameters such as pixel aspect and field order (the in_args
+ /// subset of the render action).
++#[repr(C)]
+ #[derive(Clone, Copy, Debug)]
+ pub struct RenderScale {
+ 	/// Render scale on the x axis.
+@@ -164,34 +167,48 @@ impl Instance {
+ 	/// paramEditBegin: enters the edit transaction (nestable; the first entry
+ 	/// resets the transaction state).
+ 	pub fn edit_begin(&self) {
++		self.edit_begin_with_label(None);
++	}
++
++	/// paramEditBegin with an optional undo-group label from the plugin.
++	pub fn edit_begin_with_label(&self, label: Option<&str>) {
+ 		let mut e = self.edit.lock().unwrap_or_else(|e| e.into_inner());
+ 		e.depth += 1;
+ 		if e.depth == 1 {
+ 			e.multi = None;
+ 			e.param_count = 0;
+-			e.first_label.clear();
++			e.first_label = label
++				.filter(|s| !s.is_empty())
++				.map(str::to_string)
++				.unwrap_or_default();
+ 		}
+ 	}
+ 
+ 	/// paramEditEnd: leaves the edit transaction; when the outermost level
+-	/// ends, the accumulated multi command is redone into effect and released
+-	/// (this crate has no undo stack — commands are submitted on the
+-	/// quercusundo side, see the fallback branch of C++
+-	/// `submit_undo_command`).
++	/// ends, the accumulated multi command is pushed to the process-wide undo
++	/// stack as a single already-executed history entry.
+ 	pub fn edit_end(&self) {
+-		let mut e = self.edit.lock().unwrap_or_else(|e| e.into_inner());
+-		if e.depth > 0 {
+-			e.depth -= 1;
+-		}
+-		if e.depth == 0 {
+-			if let Some(mut multi) = e.multi.take() {
+-				multi.redo_now();
+-				// drop(multi): releases the multi and its sub-commands
+-				// (commands are value-semantic).
+-				drop(multi);
++		let pending = {
++			let mut e = self.edit.lock().unwrap_or_else(|e| e.into_inner());
++			if e.depth > 0 {
++				e.depth -= 1;
+ 			}
+-			e.param_count = 0;
+-			e.first_label.clear();
++			if e.depth == 0 {
++				let multi = e.multi.take();
++				let label = if e.first_label.is_empty() {
++					"Edit Parameters".to_string()
++				} else {
++					e.first_label.clone()
++				};
++				e.param_count = 0;
++				e.first_label.clear();
++				multi.map(|m| (m, label))
++			} else {
++				None
++			}
++		};
++		if let Some((multi, label)) = pending {
++			let _ = quercus_undo::global::push_pre_executed(multi, &label);
+ 		}
+ 	}
+ 
+@@ -206,14 +223,14 @@ impl Instance {
+ 	/// oliveplugininstance.cpp:390-414 `submit_undo_command`): inside an edit
+ 	/// transaction the command joins the multi (the sub-command is redone
+ 	/// immediately, so the value is visible at once); otherwise the single
+-	/// command is redone and released.
++	/// command is pushed onto the global undo stack (which executes redo once).
+ 	pub(crate) fn submit_undo_command(
+ 		&self,
+ 		mut cmd: quercus_undo::undocommand::UndoCommand,
+ 		label: &str,
+ 	) {
+-		if self.in_edit() {
+-			let mut e = self.edit.lock().unwrap_or_else(|e| e.into_inner());
++		let mut e = self.edit.lock().unwrap_or_else(|e| e.into_inner());
++		if e.depth > 0 {
+ 			if e.multi.is_none() {
+ 				e.multi = Some(quercus_undo::undocommand::UndoCommand::multi());
+ 			}
+@@ -227,8 +244,8 @@ impl Instance {
+ 				.expect("multi initialized above")
+ 				.multi_add_child(cmd);
+ 		} else {
+-			cmd.redo_now();
+-			drop(cmd);
++			drop(e);
++			let _ = quercus_undo::global::push(cmd, label);
+ 		}
+ 	}
+ 
+diff --git a/crates/quercus-ofx-plugin/src/node.rs b/crates/quercus-ofx-plugin/src/node.rs
+index c8e5b11..7b930b5 100644
+--- a/crates/quercus-ofx-plugin/src/node.rs
++++ b/crates/quercus-ofx-plugin/src/node.rs
+@@ -372,6 +372,41 @@ pub enum NodeBridgeError {
+ 	/// The input is not a string-family type (the string setter is limited to Text/StrCombo).
+ 	#[error("input '{0}' is not a string-family input")]
+ 	NotStringInput(String),
++	/// Time is non-finite (NaN or Inf).
++	#[error("non-finite time {0}")]
++	InvalidTime(f64),
++}
++
++/// Tolerance when matching OFX `f64` seconds against a rational keyframe time.
++pub const KEY_TIME_EPSILON: f64 = 1e-9;
++
++/// Converts an OFX time in seconds (`f64`) to a node [`quercus_core::Rational`].
++///
++/// Returns `None` for non-finite values or magnitudes outside `Rational`'s
++/// representable range (where `Rational::from_double` yields `Rational::NULL`).
++pub fn ofx_time_to_rational(time: f64) -> Option<quercus_core::Rational> {
++	if !time.is_finite() {
++		return None;
++	}
++	let r = quercus_core::Rational::from_double(time);
++	(!r.is_nan()).then_some(r)
++}
++
++/// Finds the index of the keyframe at `time` (exact rational match first,
++/// then nearest key within [`KEY_TIME_EPSILON`]).
++pub fn find_key_index_at(keys: &[quercus_node::keyframe::Keyframe], time: f64) -> Option<usize> {
++	let target = ofx_time_to_rational(time)?;
++	if let Some(idx) = keys.iter().position(|k| k.time == target) {
++		return Some(idx);
++	}
++	keys.iter()
++		.enumerate()
++		.filter_map(|(i, k)| {
++			let diff = (k.time.to_f64() - time).abs();
++			(diff <= KEY_TIME_EPSILON).then_some((i, diff))
++		})
++		.min_by(|a, b| a.1.total_cmp(&b.1))
++		.map(|(i, _)| i)
+ }
+ 
+ /// Take the mutex; on poisoning, adopt the inner value and keep using it (`PoisonError::into_inner`).
+@@ -510,6 +545,286 @@ pub fn set_input_string_undoable(
+ 	))
+ }
+ 
++/// Reads the keyframe track of `input` (element `-1`) from the bound node.
++pub fn read_keyframe_track(
++	node: &NodeRef,
++	input: &str,
++) -> Result<Option<quercus_node::keyframe::KeyframeTrack>, NodeBridgeError> {
++	let guard = lock_any(&node.project);
++	let entry = guard.graph.get(node.id).ok_or(NodeBridgeError::StaleNode)?;
++	if entry.core.input_data_type(input).is_none() {
++		return Err(NodeBridgeError::UnknownInput(input.to_string()));
++	}
++	Ok(entry.core.keyframe_track(input, -1).cloned())
++}
++
++/// Evaluates `input` (element `-1`) on the bound node at `time`.
++pub fn read_value_at_time(
++	node: &NodeRef,
++	input: &str,
++	time: quercus_core::Rational,
++) -> Result<quercus_node::value::NodeValue, NodeBridgeError> {
++	let guard = lock_any(&node.project);
++	let entry = guard.graph.get(node.id).ok_or(NodeBridgeError::StaleNode)?;
++	if entry.core.input_data_type(input).is_none() {
++		return Err(NodeBridgeError::UnknownInput(input.to_string()));
++	}
++	Ok(entry.core.value_at_time(input, -1, time))
++}
++
++/// Inserts or updates a keyframe on `input` (element `-1`) at `time` undoably.
++pub fn upsert_keyframe_undoable(
++	node: &NodeRef,
++	input: &str,
++	time: f64,
++	value: &Value,
++) -> Result<UndoCommand, NodeBridgeError> {
++	use quercus_node::keyframe::{Interpolation, Keyframe};
++
++	let target_time = ofx_time_to_rational(time).ok_or(NodeBridgeError::InvalidTime(time))?;
++	let nv = value
++		.to_node_value()
++		.ok_or(NodeBridgeError::InvalidValue(value.r#type))?;
++
++	enum ExistingKey {
++		Update(Keyframe),
++		Insert(Interpolation),
++	}
++
++	let existing = {
++		let guard = lock_any(&node.project);
++		let entry = guard.graph.get(node.id).ok_or(NodeBridgeError::StaleNode)?;
++		if entry.core.input_data_type(input).is_none() {
++			return Err(NodeBridgeError::UnknownInput(input.to_string()));
++		}
++		match entry.core.keyframe_track(input, -1) {
++			Some(track) => match find_key_index_at(track.keys(), time) {
++				Some(idx) => ExistingKey::Update(track.keys()[idx].clone()),
++				None => {
++					let interp = track
++						.keys()
++						.iter()
++						.rfind(|k| k.time <= target_time)
++						.map(|k| k.interpolation)
++						.unwrap_or(Interpolation::Linear);
++					ExistingKey::Insert(interp)
++				}
++			},
++			None => ExistingKey::Insert(Interpolation::Linear),
++		}
++	};
++
++	let project_redo = node.project.clone();
++	let project_undo = node.project.clone();
++	let id = node.id;
++	let input_redo = input.to_string();
++	let input_undo = input.to_string();
++
++	match existing {
++		ExistingKey::Update(old_key) => {
++			let key_time = old_key.time;
++			let value_redo = nv;
++			Ok(command_from_closures(
++				move || {
++					let mut guard = lock_any(&project_redo);
++					if let Some(entry) = guard.graph.get_mut(id) {
++						entry
++							.core
++							.keyframe_track_mut(&input_redo, -1)
++							.set_key_value(key_time, value_redo.clone());
++					}
++				},
++				move || {
++					let mut guard = lock_any(&project_undo);
++					if let Some(entry) = guard.graph.get_mut(id) {
++						entry
++							.core
++							.keyframe_track_mut(&input_undo, -1)
++							.set_key(old_key.clone());
++					}
++				},
++			))
++		}
++		ExistingKey::Insert(interp) => {
++			let new_key = Keyframe {
++				time: target_time,
++				value: nv,
++				interpolation: interp,
++				bezier_in: (0.0, 0.0),
++				bezier_out: (0.0, 0.0),
++			};
++			Ok(command_from_closures(
++				move || {
++					let mut guard = lock_any(&project_redo);
++					if let Some(entry) = guard.graph.get_mut(id) {
++						entry
++							.core
++							.keyframe_track_mut(&input_redo, -1)
++							.set_key(new_key.clone());
++					}
++				},
++				move || {
++					let mut guard = lock_any(&project_undo);
++					if let Some(entry) = guard.graph.get_mut(id) {
++						entry
++							.core
++							.keyframe_track_mut(&input_undo, -1)
++							.remove_key(target_time);
++					}
++				},
++			))
++		}
++	}
++}
++
++/// Deletes the keyframe on `input` (element `-1`) at `time` undoably.
++///
++/// Returns `Ok(None)` when no keyframe exists at `time`.
++pub fn delete_keyframe_undoable(
++	node: &NodeRef,
++	input: &str,
++	time: f64,
++) -> Result<Option<UndoCommand>, NodeBridgeError> {
++	if !time.is_finite() {
++		return Err(NodeBridgeError::InvalidTime(time));
++	}
++	let old_key = {
++		let guard = lock_any(&node.project);
++		let entry = guard.graph.get(node.id).ok_or(NodeBridgeError::StaleNode)?;
++		if entry.core.input_data_type(input).is_none() {
++			return Err(NodeBridgeError::UnknownInput(input.to_string()));
++		}
++		let Some(track) = entry.core.keyframe_track(input, -1) else {
++			return Ok(None);
++		};
++		let Some(idx) = find_key_index_at(track.keys(), time) else {
++			return Ok(None);
++		};
++		track.keys()[idx].clone()
++	};
++
++	let key_time = old_key.time;
++	let project_redo = node.project.clone();
++	let project_undo = node.project.clone();
++	let id = node.id;
++	let input_redo = input.to_string();
++	let input_undo = input.to_string();
++	Ok(Some(command_from_closures(
++		move || {
++			let mut guard = lock_any(&project_redo);
++			if let Some(entry) = guard.graph.get_mut(id) {
++				entry
++					.core
++					.keyframe_track_mut(&input_redo, -1)
++					.remove_key(key_time);
++			}
++		},
++		move || {
++			let mut guard = lock_any(&project_undo);
++			if let Some(entry) = guard.graph.get_mut(id) {
++				entry
++					.core
++					.keyframe_track_mut(&input_undo, -1)
++					.set_key(old_key.clone());
++			}
++		},
++	)))
++}
++
++/// Deletes all keyframes on `input` (element `-1`) undoably.
++///
++/// Returns `Ok(None)` when the track is already empty.
++pub fn delete_all_keyframes_undoable(
++	node: &NodeRef,
++	input: &str,
++) -> Result<Option<UndoCommand>, NodeBridgeError> {
++	let old_track = {
++		let guard = lock_any(&node.project);
++		let entry = guard.graph.get(node.id).ok_or(NodeBridgeError::StaleNode)?;
++		if entry.core.input_data_type(input).is_none() {
++			return Err(NodeBridgeError::UnknownInput(input.to_string()));
++		}
++		let Some(track) = entry.core.keyframe_track(input, -1) else {
++			return Ok(None);
++		};
++		if track.keys().is_empty() {
++			return Ok(None);
++		}
++		track.clone()
++	};
++
++	let project_redo = node.project.clone();
++	let project_undo = node.project.clone();
++	let id = node.id;
++	let input_redo = input.to_string();
++	let input_undo = input.to_string();
++	Ok(Some(command_from_closures(
++		move || {
++			let mut guard = lock_any(&project_redo);
++			if let Some(entry) = guard.graph.get_mut(id) {
++				*entry.core.keyframe_track_mut(&input_redo, -1) =
++					quercus_node::keyframe::KeyframeTrack::default();
++			}
++		},
++		move || {
++			let mut guard = lock_any(&project_undo);
++			if let Some(entry) = guard.graph.get_mut(id) {
++				*entry.core.keyframe_track_mut(&input_undo, -1) = old_track.clone();
++			}
++		},
++	)))
++}
++
++/// Atomically replaces `dst_input`'s standard value and keyframe track undoably.
++pub fn copy_param_undoable(
++	dst: &NodeRef,
++	dst_input: &str,
++	new_standard: quercus_node::value::NodeValue,
++	new_track: quercus_node::keyframe::KeyframeTrack,
++) -> Result<UndoCommand, NodeBridgeError> {
++	let (old_standard, old_track) = {
++		let guard = lock_any(&dst.project);
++		let entry = guard.graph.get(dst.id).ok_or(NodeBridgeError::StaleNode)?;
++		if entry.core.input_data_type(dst_input).is_none() {
++			return Err(NodeBridgeError::UnknownInput(dst_input.to_string()));
++		}
++		(
++			entry.core.standard_value(dst_input, -1),
++			entry
++				.core
++				.keyframe_track(dst_input, -1)
++				.cloned()
++				.unwrap_or_default(),
++		)
++	};
++
++	let project_redo = dst.project.clone();
++	let project_undo = dst.project.clone();
++	let id = dst.id;
++	let input_redo = dst_input.to_string();
++	let input_undo = dst_input.to_string();
++	Ok(command_from_closures(
++		move || {
++			let mut guard = lock_any(&project_redo);
++			if let Some(entry) = guard.graph.get_mut(id) {
++				entry
++					.core
++					.set_standard_value(&input_redo, -1, new_standard.clone());
++				*entry.core.keyframe_track_mut(&input_redo, -1) = new_track.clone();
++			}
++		},
++		move || {
++			let mut guard = lock_any(&project_undo);
++			if let Some(entry) = guard.graph.get_mut(id) {
++				entry
++					.core
++					.set_standard_value(&input_undo, -1, old_standard.clone());
++				*entry.core.keyframe_track_mut(&input_undo, -1) = old_track.clone();
++			}
++		},
++	))
++}
++
+ #[cfg(test)]
+ mod tests {
+ 	use super::*;
+diff --git a/crates/quercus-ofx-plugin/src/node_factory.rs b/crates/quercus-ofx-plugin/src/node_factory.rs
+index 3768b4e..b12a1a5 100644
+--- a/crates/quercus-ofx-plugin/src/node_factory.rs
++++ b/crates/quercus-ofx-plugin/src/node_factory.rs
+@@ -1097,6 +1097,7 @@ fn execute_plugin_job(
+ 		effect_input_id,
+ 		inputs,
+ 		values,
++		animations,
+ 	} = req.spec
+ 	else {
+ 		return Err(Error::Invalid);
+@@ -1191,6 +1192,7 @@ fn execute_plugin_job(
+ 		effect_input_id: effect_input_id.clone(),
+ 		inputs: inputs.clone(),
+ 		values: pod_values,
++		animations: animations.clone(),
+ 		// GL render path: OpenGL-only plugins (CImg suite) return
+ 		// kOfxStatErrMissingHostFeature directly in isIdentity on the CPU path
+ 		// (the purple-frame root cause). The marker context only serves
+diff --git a/crates/quercus-ofx-plugin/src/node_factory/tests.rs b/crates/quercus-ofx-plugin/src/node_factory/tests.rs
+index 92d0317..2166af5 100644
+--- a/crates/quercus-ofx-plugin/src/node_factory/tests.rs
++++ b/crates/quercus-ofx-plugin/src/node_factory/tests.rs
+@@ -216,6 +216,7 @@ fn render_real_plugin_smoke(identifier: &str) {
+ 		effect_input_id: Some("Source".to_string()),
+ 		inputs: Vec::new(),
+ 		values: Vec::new(),
++		animations: Vec::new(),
+ 	};
+ 	let out = execute_plugin_job(&quercus_render::eval::PluginJobRequest {
+ 		spec: &spec,
+@@ -1319,6 +1320,7 @@ fn execute_plugin_job_spec_and_source_branches() {
+ 			effect_input_id: Some(SOURCE_CLIP.to_string()),
+ 			inputs: Vec::new(),
+ 			values,
++			animations: Vec::new(),
+ 		}
+ 	}
+ 
+diff --git a/crates/quercus-ofx-plugin/src/param.rs b/crates/quercus-ofx-plugin/src/param.rs
+index cf8f8e9..bc34b42 100644
+--- a/crates/quercus-ofx-plugin/src/param.rs
++++ b/crates/quercus-ofx-plugin/src/param.rs
+@@ -263,6 +263,15 @@ fn is_numeric_type(ofx_type: &str) -> bool {
+ 	)
+ }
+ 
++/// Returns `true` if `ofx_type` is an ordinary parameter type that can carry
++/// node keyframes (`Double*`, `Integer*`, `RGB`, `RGBA`).
++///
++/// `Boolean`, `Choice`, string types, value-less types, and `Parametric`
++/// (which uses `OfxParametricParameterSuite`) are excluded.
++pub(crate) fn is_animatable_type(ofx_type: &str) -> bool {
++	is_numeric_type(ofx_type)
++}
++
+ /// The default ParamValue of this type (the describe-time baseline; HS keeps the property default
+ /// in props' kOfxParamPropDefault, with equivalent value semantics).
+ fn type_default(ofx_type: &str) -> ParamValue {
+@@ -421,11 +430,8 @@ impl ParamDef {
+ 				Value::String(cs(V_INVALIDATE_VALUE_CHANGE)),
+ 			);
+ 			// Animability (HS ofxhParam.cpp:367-372: custom/string/boolean/choice
+-			// are non-animatable by default).
+-			let animates = ofx_type != TYPE_CUSTOM
+-				&& ofx_type != TYPE_STRING
+-				&& ofx_type != TYPE_BOOLEAN
+-				&& ofx_type != TYPE_CHOICE;
++			// are non-animatable by default; strchoice is also non-animatable).
++			let animates = is_animatable_type(ofx_type);
+ 			props.set_one(P_ANIMATES, Value::Int(animates as i32));
+ 			props.define(P_DEFAULT, default_values(kind, dim));
+ 
+@@ -593,6 +599,10 @@ pub struct ParamInstance {
+ 	pub def: ParamDef,
+ 	/// The current value (the synchronization point between the node bridge and the OFX side).
+ 	value: std::sync::Mutex<ParamValue>,
++	/// Optional keyframe track snapshot (render-time snapshot or unbound-instance track).
++	animation: std::sync::Mutex<Option<quercus_node::keyframe::KeyframeTrack>>,
++	/// Per-render scoped animation override (`Some(track_opt)` takes precedence over bound node/local track during `render_frame`).
++	render_animation: std::sync::Mutex<Option<Option<quercus_node::keyframe::KeyframeTrack>>>,
+ }
+ 
+ impl ParamInstance {
+@@ -606,6 +616,8 @@ impl ParamInstance {
+ 			props,
+ 			def,
+ 			value: std::sync::Mutex::new(value),
++			animation: std::sync::Mutex::new(None),
++			render_animation: std::sync::Mutex::new(None),
+ 		}
+ 	}
+ 
+@@ -614,6 +626,74 @@ impl ParamInstance {
+ 		self.value.lock().unwrap_or_else(|e| e.into_inner()).clone()
+ 	}
+ 
++	/// Returns `true` if this parameter supports ordinary time-keyframe animation.
++	pub fn can_animate(&self) -> bool {
++		is_animatable_type(&self.def.ofx_type)
++			&& !matches!(self.props.get(P_ANIMATES, 0), Some(Value::Int(0)))
++	}
++
++	/// Updates `kOfxParamPropIsAnimating` on this parameter's property set.
++	pub(crate) fn set_is_animating(&self, animating: bool) {
++		self.props
++			.set_one(P_IS_ANIMATING, Value::Int(i32::from(animating)));
++	}
++
++	/// Returns a clone of the cached/local keyframe track, if any.
++	pub(crate) fn animation_track(&self) -> Option<quercus_node::keyframe::KeyframeTrack> {
++		self.animation
++			.lock()
++			.unwrap_or_else(|e| e.into_inner())
++			.clone()
++	}
++
++	/// Replaces the cached/local keyframe track and updates `kOfxParamPropIsAnimating`.
++	pub(crate) fn set_animation_track(&self, track: Option<quercus_node::keyframe::KeyframeTrack>) {
++		let animating = track.as_ref().is_some_and(|t| !t.keys().is_empty());
++		*self.animation.lock().unwrap_or_else(|e| e.into_inner()) = track;
++		self.set_is_animating(animating);
++	}
++
++	/// Returns the active scoped render-time override (`Some(track_opt)` when
++	/// `render_frame` has installed a job animation snapshot).
++	pub(crate) fn render_animation_override(
++		&self,
++	) -> Option<Option<quercus_node::keyframe::KeyframeTrack>> {
++		self.render_animation
++			.lock()
++			.unwrap_or_else(|e| e.into_inner())
++			.clone()
++	}
++
++	/// Installs or clears the scoped render-time animation override.
++	pub(crate) fn set_render_animation_override(
++		&self,
++		override_track: Option<Option<quercus_node::keyframe::KeyframeTrack>>,
++	) {
++		*self
++			.render_animation
++			.lock()
++			.unwrap_or_else(|e| e.into_inner()) = override_track;
++	}
++
++	/// Converts a `NodeValue` into this parameter's [`ParamValue`].
++	pub(crate) fn value_from_node_value(
++		&self,
++		nv: &quercus_node::value::NodeValue,
++	) -> Option<ParamValue> {
++		if let Some(pod) = crate::node::Value::from_node_value(nv) {
++			return param_value_from_node(&pod, &self.def.ofx_type);
++		}
++		match (nv, self.def.ofx_type.as_str()) {
++			(quercus_node::value::NodeValue::Text(s), TYPE_STRING) => {
++				CString::new(s.as_str()).ok().map(ParamValue::String)
++			}
++			(quercus_node::value::NodeValue::StrCombo(s), TYPE_STRCHOICE) => {
++				CString::new(s.as_str()).ok().map(ParamValue::StrChoice)
++			}
++			_ => None,
++		}
++	}
++
+ 	/// Write the current value with OFX's paramSetValue semantics: replace only the value stored on the instance,
+ 	/// bypassing the node bridge (no undo command, no host notification, no props change).
+ 	///
+diff --git a/crates/quercus-ofx-plugin/src/render_driver.rs b/crates/quercus-ofx-plugin/src/render_driver.rs
+index 5eae1b2..fe3d738 100644
+--- a/crates/quercus-ofx-plugin/src/render_driver.rs
++++ b/crates/quercus-ofx-plugin/src/render_driver.rs
+@@ -87,6 +87,8 @@ pub struct RenderJob {
+ 	pub inputs: Vec<(String, Texture)>,
+ 	/// Parameter overrides (parameter name → quercusnode_value POD; corresponds to NodeValueRow).
+ 	pub values: Vec<(String, crate::node::Value)>,
++	/// Non-empty keyframe tracks for animatable parameters (render-time snapshot).
++	pub animations: Vec<(String, quercus_node::keyframe::KeyframeTrack)>,
+ 	/// GL renderer (`None` → CPU path; `Some` → subject to the use_opengl decision).
+ 	pub renderer: Option<Renderer>,
+ 	/// Whether to clear the destination before rendering (informational — C++ render_plugin
+@@ -106,6 +108,7 @@ impl Default for RenderJob {
+ 			effect_input_id: None,
+ 			inputs: Vec::new(),
+ 			values: Vec::new(),
++			animations: Vec::new(),
+ 			renderer: None,
+ 			clear_destination: false,
+ 			interactive: false,
+@@ -113,6 +116,65 @@ impl Default for RenderJob {
+ 	}
+ }
+ 
++/// Scoped guard that installs render-time keyframe track snapshots onto an
++/// instance's parameters and restores their prior state on drop (preventing
++/// cross-job leakage on shared worker instances and overriding bound nodes
++/// or stale local tracks during `render_frame`).
++struct AnimationSnapshotGuard<'a> {
++	saved: Vec<(
++		&'a crate::param::ParamInstance,
++		Option<Option<quercus_node::keyframe::KeyframeTrack>>,
++		Option<Value>,
++	)>,
++}
++
++impl<'a> AnimationSnapshotGuard<'a> {
++	fn install(
++		inst: &'a Instance,
++		animations: &[(String, quercus_node::keyframe::KeyframeTrack)],
++		values: &[(String, crate::node::Value)],
++	) -> Self {
++		let mut saved = Vec::with_capacity(animations.len() + values.len());
++		for (name, _) in values {
++			let Some(param) = inst.params.find(name) else {
++				continue;
++			};
++			if !animations.iter().any(|(anim_name, _)| anim_name == name)
++				&& param.animation_track().is_some()
++			{
++				let prev_override = param.render_animation_override();
++				let prev_anim = param.props.get(crate::param::P_IS_ANIMATING, 0);
++				param.set_render_animation_override(Some(None));
++				param.set_is_animating(false);
++				saved.push((param, prev_override, prev_anim));
++			}
++		}
++		for (name, track) in animations {
++			let Some(param) = inst.params.find(name) else {
++				continue;
++			};
++			let prev_override = param.render_animation_override();
++			let prev_anim = param.props.get(crate::param::P_IS_ANIMATING, 0);
++			let animating = !track.keys().is_empty();
++			param.set_render_animation_override(Some(Some(track.clone())));
++			param.set_is_animating(animating);
++			saved.push((param, prev_override, prev_anim));
++		}
++		Self { saved }
++	}
++}
++
++impl Drop for AnimationSnapshotGuard<'_> {
++	fn drop(&mut self) {
++		for (param, prev_override, prev_anim) in self.saved.drain(..).rev() {
++			param.set_render_animation_override(prev_override);
++			if let Some(v) = prev_anim {
++				param.props.set_one(crate::param::P_IS_ANIMATING, v);
++			}
++		}
++	}
++}
++
+ /// beginSequenceRender bracket (ofxRendering: "bracketed by a pair of
+ /// begin/end sequence render actions"; in ofxGPURender.h's GL mode this
+ /// action's in args also carry kOfxImageEffectPropOpenGLEnabled).
+@@ -263,6 +325,10 @@ pub fn render_frame(
+ 		}
+ 	}
+ 
++	// Install render-time keyframe snapshots before any plugin actions
++	// (getClipPreferences, getRoI, isIdentity, render) and restore on drop.
++	let _anim_guard = AnimationSnapshotGuard::install(inst, &job.animations, &job.values);
++
+ 	// 4. getClipPreferences (pluginrenderer.cpp:1554-1594).
+ 	let prefs = inst.get_clip_preferences()?;
+ 	if std::env::var_os("QUERCUS_OFX_TRACE").is_some() {
+diff --git a/crates/quercus-ofx-plugin/src/render_driver/tests.rs b/crates/quercus-ofx-plugin/src/render_driver/tests.rs
+index 76f1ac8..8911e35 100644
+--- a/crates/quercus-ofx-plugin/src/render_driver/tests.rs
++++ b/crates/quercus-ofx-plugin/src/render_driver/tests.rs
+@@ -169,6 +169,7 @@ fn job(dst: Texture, src: Option<Texture>) -> RenderJob {
+ 		effect_input_id: Some("Source".into()),
+ 		inputs: Vec::new(),
+ 		values: Vec::new(),
++		animations: Vec::new(),
+ 		renderer: None,
+ 		clear_destination: false,
+ 		interactive: false,
+diff --git a/crates/quercus-ofx-plugin/src/suites/param.rs b/crates/quercus-ofx-plugin/src/suites/param.rs
+index 15e5b45..a2ce902 100644
+--- a/crates/quercus-ofx-plugin/src/suites/param.rs
++++ b/crates/quercus-ofx-plugin/src/suites/param.rs
+@@ -29,16 +29,17 @@
+ //! - a successful paramSetValue fires instanceChanged (kOfxChangePluginEdited,
+ //!   `paramChangedByPlugin` at HS:1982-1994), writing back to the bound node
+ //!   through [`crate::param::notify_instance_changed`];
+-//! - phase 1 has no animation: AtTime == the current value; keys are always 0;
+-//!   derivative/integral -> kOfxStatErrMissingHostFeature; editBegin/End are
+-//!   the edit transaction brackets (undo grouping: write-backs inside the
+-//!   transaction are merged into one multi command, see
+-//!   [`crate::instance::Instance::edit_begin`]).
++//! - phase 2 animation: ordinary animatable parameters (`Double*`, `Integer*`,
++//!   `RGB`, `RGBA`) bridge to `NodeCore::KeyframeTrack` (when bound to a node)
++//!   or `ParamInstance`'s render-time/local track snapshot; derivative/integral
++//!   queries continue to return `kOfxStatErrMissingHostFeature` (deferred to
++//!   follow-up interpolation work); `paramEditBegin`/`paramEditEnd` group
++//!   write-backs into one global undo entry.
+ 
+ use crate::property;
+ use std::collections::HashMap;
+ use std::env;
+-use std::ffi::{c_char, c_double, c_int, c_void, CStr, CString};
++use std::ffi::{c_char, c_double, c_int, c_uint, c_void, CStr, CString};
+ use std::panic;
+ use std::ptr;
+ use std::slice;
+@@ -82,9 +83,9 @@ pub struct ParameterSuiteV1 {
+ 	/// paramSetValueAtTime
+ 	pub param_set_value_at_time: unsafe extern "C" fn(*mut c_void, c_double, ...) -> c_int,
+ 	/// paramGetNumKeys
+-	pub param_get_num_keys: unsafe extern "C" fn(*mut c_void, *mut c_int) -> c_int,
++	pub param_get_num_keys: unsafe extern "C" fn(*mut c_void, *mut c_uint) -> c_int,
+ 	/// paramGetKeyTime
+-	pub param_get_key_time: unsafe extern "C" fn(*mut c_void, c_int, *mut c_double) -> c_int,
++	pub param_get_key_time: unsafe extern "C" fn(*mut c_void, c_uint, *mut c_double) -> c_int,
+ 	/// paramGetKeyIndex
+ 	pub param_get_key_index:
+ 		unsafe extern "C" fn(*mut c_void, c_double, c_int, *mut c_int) -> c_int,
+@@ -93,10 +94,14 @@ pub struct ParameterSuiteV1 {
+ 	/// paramDeleteAllKeys
+ 	pub param_delete_all_keys: unsafe extern "C" fn(*mut c_void) -> c_int,
+ 	/// paramCopy
+-	pub param_copy:
+-		unsafe extern "C" fn(*mut c_void, *mut c_void, c_double, c_double, *const c_void) -> c_int,
++	pub param_copy: unsafe extern "C" fn(
++		*mut c_void,
++		*mut c_void,
++		c_double,
++		*const crate::instance::OfxRangeD,
++	) -> c_int,
+ 	/// paramEditBegin / paramEditEnd (edit transaction brackets)
+-	pub param_edit_begin: unsafe extern "C" fn(*mut c_void) -> c_int,
++	pub param_edit_begin: unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int,
+ 	/// paramEditEnd
+ 	pub param_edit_end: unsafe extern "C" fn(*mut c_void) -> c_int,
+ }
+@@ -408,23 +413,87 @@ pub(crate) fn unregister_params_of(instance_props: usize) {
+ 		.retain(|_, owner| *owner != instance_props);
+ }
+ 
++/// Looks up the owning [`Instance`] for a parameter `props` address.
++fn owner_instance(param_props: usize) -> Option<&'static Instance> {
++	let owner = PARAM_OWNER
++		.lock()
++		.unwrap_or_else(|e| e.into_inner())
++		.get(&param_props)
++		.copied()?;
++	Some(unsafe { &*(owner as *const Instance) })
++}
++
++/// Resolves the owning [`Instance`] and bound node reference for a parameter, if bound.
++fn bound_node(param_props: usize) -> Option<(&'static Instance, crate::node::NodeRef)> {
++	let inst = owner_instance(param_props)?;
++	let node_id = inst
++		.node_identity
++		.load(std::sync::atomic::Ordering::Relaxed);
++	if node_id == 0 {
++		return None;
++	}
++	let node_ref = crate::node::node_from_identity(node_id)?;
++	Some((inst, node_ref))
++}
++
++/// Resolves the active keyframe track for an instance parameter (scoped
++/// render-time snapshot override first, then bound node, then local track).
++fn resolve_track(p: &ParamInstance) -> Option<quercus_node::keyframe::KeyframeTrack> {
++	if !p.can_animate() {
++		return None;
++	}
++	if let Some(override_track) = p.render_animation_override() {
++		return override_track;
++	}
++	let addr = &p.props as *const _ as usize;
++	if let Some((_, node_ref)) = bound_node(addr) {
++		if let Ok(track) = crate::node::read_keyframe_track(&node_ref, &p.def.name) {
++			return track;
++		}
++	}
++	p.animation_track()
++}
++
++/// Evaluates a parameter at `time` (seconds).
++fn eval_param_at_time(r: &ParamRef, time: f64) -> Result<ParamValue, c_int> {
++	let rational = crate::node::ofx_time_to_rational(time).ok_or(status::ERR_VALUE)?;
++	match r {
++		ParamRef::Def(d) => Ok(d.default.clone()),
++		ParamRef::Instance(p) => {
++			if let Some(track) = resolve_track(p) {
++				if !track.keys().is_empty() {
++					if let Some(nv) = track.value_at(rational) {
++						if let Some(pv) = p.value_from_node_value(&nv) {
++							return Ok(pv);
++						}
++					}
++				}
++			}
++			Ok(p.get())
++		}
++	}
++}
++
+ /// instanceChanged trigger after a successful paramSetValue (HS:
+ /// ofxhParam.cpp:1991-1994 `paramChangedByPlugin`). A no-op when the instance
+ /// is not registered (the unbound-node case is already a no-op). The parametric
+ /// suite's Set/Add/Delete reuse this path (pub(crate): suites/parametric.rs).
+ pub(crate) fn notify_changed(param_props: usize, name: &str) {
+-	let owner = PARAM_OWNER
+-		.lock()
+-		.unwrap_or_else(|e| e.into_inner())
+-		.get(&param_props)
+-		.copied();
+-	if let Some(inst_addr) = owner {
+-		// instance props are at offset 0 (handle convention).
+-		let inst = unsafe { &*(inst_addr as *const Instance) };
++	if let Some(inst) = owner_instance(param_props) {
+ 		crate::param::notify_instance_changed(inst, name, ChangeReason::PluginEdited);
+ 	}
+ }
+ 
++/// Fallback invoked by the C shim when `ofx_param_kind_of` returns `0`
++/// (invalid handle -> `kOfxStatErrBadHandle`, non-value/unsupported parameter
++/// type -> `kOfxStatErrUnsupported`).
++#[no_mangle]
++pub unsafe extern "C" fn ofx_param_invalid_kind_impl(param: *mut c_void) -> c_int {
++	caught(|| match resolve_param(param)? {
++		ParamRef::Instance(_) | ParamRef::Def(_) => Err(status::ERR_UNSUPPORTED),
++	})
++}
++
+ /// Parameter type query (called by the C shim): unknown/invalid handle -> 0
+ /// (dispatch failure).
+ #[no_mangle]
+@@ -487,6 +556,40 @@ pub unsafe extern "C" fn ofx_param_get_impl(
+ 	})
+ }
+ 
++/// Numeric parameter read at `time` (the C shim's `paramGetValueAtTime` target).
++#[no_mangle]
++pub unsafe extern "C" fn ofx_param_get_at_time_impl(
++	param: *mut c_void,
++	time: c_double,
++	kind: c_int,
++	out: *mut c_void,
++) -> c_int {
++	caught(|| {
++		if out.is_null() || !time.is_finite() {
++			return Err(status::ERR_VALUE);
++		}
++		let k = ParamKind::from_i32(kind).ok_or(status::ERR_UNKNOWN)?;
++		let r = resolve_param(param)?;
++		let val = eval_param_at_time(&r, time)?;
++		write_value(&val, k, out)?;
++		Ok(())
++	})
++}
++
++/// String parameter read at `time` (strings are non-animatable and return
++/// their current/default resident string pointer).
++#[no_mangle]
++pub unsafe extern "C" fn ofx_param_get_string_at_time_impl(
++	param: *mut c_void,
++	time: c_double,
++	out: *mut *mut c_char,
++) -> c_int {
++	if !time.is_finite() {
++		return status::ERR_VALUE;
++	}
++	unsafe { ofx_param_get_string_impl(param, out) }
++}
++
+ /// String get (resident pointer: points into the instance storage / the
+ /// definition default; valid until the next set — same contract as the property
+ /// suite's string pointer).
+@@ -575,6 +678,94 @@ pub unsafe extern "C" fn ofx_param_set_impl(
+ 	})
+ }
+ 
++/// Numeric parameter write at `time` (the C shim's `paramSetValueAtTime` target).
++///
++/// Writes a keyframe at `time` on animatable parameters (`can_animate()`),
++/// producing an undoable node keyframe mutation when bound to a node.
++#[no_mangle]
++pub unsafe extern "C" fn ofx_param_set_at_time_impl(
++	param: *mut c_void,
++	time: c_double,
++	kind: c_int,
++	input: *const c_void,
++) -> c_int {
++	caught(|| {
++		if input.is_null() || !time.is_finite() {
++			return Err(status::ERR_VALUE);
++		}
++		let k = ParamKind::from_i32(kind).ok_or(status::ERR_UNKNOWN)?;
++		let value = read_value(k, input).ok_or(status::FAILED)?;
++		let p = match resolve_param(param)? {
++			ParamRef::Instance(p) => p,
++			ParamRef::Def(_) => return Err(status::ERR_BAD_HANDLE),
++		};
++		if !p.can_animate() {
++			return Err(status::ERR_UNSUPPORTED);
++		}
++		let nv = crate::param::to_node_value(&value).ok_or(status::ERR_UNSUPPORTED)?;
++		let props_addr = &p.props as *const _ as usize;
++		let mut updated_node = false;
++		if let Some((inst, node_ref)) = bound_node(props_addr) {
++			match crate::node::upsert_keyframe_undoable(&node_ref, &p.def.name, time, &nv) {
++				Ok(cmd) => {
++					inst.submit_undo_command(cmd, &format!("Set {} keyframe", p.def.name));
++					updated_node = true;
++				}
++				Err(crate::node::NodeBridgeError::UnknownInput(_)) => {}
++				Err(crate::node::NodeBridgeError::InvalidTime(_)) => return Err(status::ERR_VALUE),
++				Err(_) => return Err(status::FAILED),
++			}
++		}
++		if !updated_node {
++			let rational = crate::node::ofx_time_to_rational(time).ok_or(status::ERR_VALUE)?;
++			let node_val = nv.to_node_value().ok_or(status::FAILED)?;
++			let mut track = p.animation_track().unwrap_or_default();
++			if let Some(idx) = crate::node::find_key_index_at(track.keys(), time) {
++				let key_time = track.keys()[idx].time;
++				track.set_key_value(key_time, node_val);
++			} else {
++				let interp = track
++					.keys()
++					.iter()
++					.rfind(|k| k.time <= rational)
++					.map(|k| k.interpolation)
++					.unwrap_or(quercus_node::keyframe::Interpolation::Linear);
++				track.set_key(quercus_node::keyframe::Keyframe {
++					time: rational,
++					value: node_val,
++					interpolation: interp,
++					bezier_in: (0.0, 0.0),
++					bezier_out: (0.0, 0.0),
++				});
++			}
++			p.set_animation_track(Some(track));
++		} else {
++			p.set_is_animating(true);
++		}
++		p.set_ofx(value);
++		Ok(())
++	})
++}
++
++/// String parameter write at `time`: strings are not animatable and return
++/// `kOfxStatErrUnsupported` after validating handle, writability, and `time`.
++#[no_mangle]
++pub unsafe extern "C" fn ofx_param_set_string_at_time_impl(
++	param: *mut c_void,
++	time: c_double,
++	input: *const c_char,
++) -> c_int {
++	caught(|| {
++		if input.is_null() || !time.is_finite() {
++			return Err(status::ERR_VALUE);
++		}
++		match resolve_param(param)? {
++			ParamRef::Instance(_) => Err(status::ERR_UNSUPPORTED),
++			ParamRef::Def(_) => Err(status::ERR_BAD_HANDLE),
++		}
++	})
++}
++
+ /// String set.
+ #[no_mangle]
+ /// String parameter write (the C shim's string-set forward target).
+@@ -829,211 +1020,326 @@ unsafe extern "C" fn param_get_property_set(
+ 	})
+ }
+ 
++/// Validates a parameter handle for keyframe queries and rejects non-value /
++/// parametric parameter types with `kOfxStatErrUnsupported`.
++fn resolve_value_param(param: *mut c_void) -> Result<ParamRef<'static>, c_int> {
++	let r = resolve_param(param)?;
++	let kind = match &r {
++		ParamRef::Instance(p) => p.def.kind(),
++		ParamRef::Def(d) => d.kind(),
++	};
++	if kind.is_none() {
++		return Err(status::ERR_UNSUPPORTED);
++	}
++	Ok(r)
++}
++
++/// Resolves an edit-transaction handle (`OfxParamSetHandle` = `INSTANCE` or
++/// a parameter instance handle via `PARAM_OWNER`).
++fn resolve_edit_instance(handle: *mut c_void) -> Result<Option<&'static Instance>, c_int> {
++	if handle.is_null() {
++		return Err(status::ERR_BAD_HANDLE);
++	}
++	match tag::kind(handle) {
++		tag::INSTANCE => Ok(Some(unsafe { &*(tag::strip(handle) as *const Instance) })),
++		tag::PARAM_INSTANCE => {
++			let p = unsafe { &*(tag::strip(handle) as *const ParamInstance) };
++			Ok(owner_instance(&p.props as *const _ as usize))
++		}
++		_ => Err(status::ERR_BAD_HANDLE),
++	}
++}
++
+ /// `paramGetNumKeys`: reports the number of keyframes of a parameter.
+-///
+-/// Phase 1 has no animation, so it always writes `*count = 0`; the param handle
+-/// is still validated first (invalid -> `BadHandle`).
+-///
+-/// # Safety
+-///
+-/// `param` must be a valid param handle or a null pointer; `count` must be
+-/// writable for one `c_int`.
+-///
+-/// # Errors
+-///
+-/// `count` null -> `kOfxStatErrValue`.
+-unsafe extern "C" fn param_get_num_keys(param: *mut c_void, count: *mut c_int) -> c_int {
++unsafe extern "C" fn param_get_num_keys(param: *mut c_void, count: *mut c_uint) -> c_int {
+ 	caught(|| {
+-		let _ = resolve_param(param)?;
++		let r = resolve_value_param(param)?;
+ 		if count.is_null() {
+ 			return Err(status::ERR_VALUE);
+ 		}
+-		unsafe { *count = 0 };
++		let n = match r {
++			ParamRef::Instance(p) => resolve_track(p).map_or(0, |t| t.keys().len()),
++			ParamRef::Def(_) => 0,
++		};
++		let n_uint = c_uint::try_from(n).map_err(|_| status::ERR_VALUE)?;
++		unsafe { *count = n_uint };
+ 		Ok(())
+ 	})
+ }
+ 
+ /// `paramGetKeyTime`: reads the keyframe time by key index.
+-///
+-/// Phase 1 has no keyframes, so it validates the handle and then always returns
+-/// `kOfxStatErrBadIndex`; `_index` is unused and `_time` is never written.
+-///
+-/// # Safety
+-///
+-/// `param` must be a valid param handle or a null pointer, and the handle must
+-/// stay valid for the duration of the call.
+ unsafe extern "C" fn param_get_key_time(
+ 	param: *mut c_void,
+-	_index: c_int,
+-	_time: *mut c_double,
++	index: c_uint,
++	time: *mut c_double,
+ ) -> c_int {
+ 	caught(|| {
+-		let _ = resolve_param(param)?;
+-		Err(status::ERR_BAD_INDEX)
++		let r = resolve_value_param(param)?;
++		if time.is_null() {
++			return Err(status::ERR_VALUE);
++		}
++		let ParamRef::Instance(p) = r else {
++			return Err(status::ERR_BAD_INDEX);
++		};
++		let track = resolve_track(p).ok_or(status::ERR_BAD_INDEX)?;
++		let key = track
++			.keys()
++			.get(index as usize)
++			.ok_or(status::ERR_BAD_INDEX)?;
++		unsafe { *time = key.time.to_f64() };
++		Ok(())
+ 	})
+ }
+ 
+ /// `paramGetKeyIndex`: looks up a neighbouring keyframe index by time/direction.
+ ///
+-/// Phase 1 has no keyframes, so it validates the handle and then always returns
+-/// `kOfxStatErrBadIndex`; `_time` and `_direction` are unused and `_index` is
+-/// never written.
+-///
+-/// # Safety
+-///
+-/// `param` must be a valid param handle or a null pointer, and the handle must
+-/// stay valid for the duration of the call.
++/// Writes `*index = -1` and returns `kOfxStatFailed` when no matching key is
++/// found (per `ofxParam.h`).
+ unsafe extern "C" fn param_get_key_index(
+ 	param: *mut c_void,
+-	_time: c_double,
+-	_direction: c_int,
+-	_index: *mut c_int,
++	time: c_double,
++	direction: c_int,
++	index: *mut c_int,
+ ) -> c_int {
+ 	caught(|| {
+-		let _ = resolve_param(param)?;
+-		Err(status::ERR_BAD_INDEX)
++		let r = resolve_value_param(param)?;
++		if index.is_null() || !time.is_finite() {
++			return Err(status::ERR_VALUE);
++		}
++		unsafe { *index = -1 };
++		let ParamRef::Instance(p) = r else {
++			return Err(status::FAILED);
++		};
++		let Some(track) = resolve_track(p) else {
++			return Err(status::FAILED);
++		};
++		let keys = track.keys();
++		let found = if direction == 0 {
++			crate::node::find_key_index_at(keys, time)
++		} else if direction > 0 {
++			keys.iter()
++				.position(|k| (k.time.to_f64() - time) > crate::node::KEY_TIME_EPSILON)
++		} else {
++			keys.iter()
++				.rposition(|k| (time - k.time.to_f64()) > crate::node::KEY_TIME_EPSILON)
++		};
++		match found {
++			Some(i) => {
++				unsafe { *index = i as c_int };
++				Ok(())
++			}
++			None => Err(status::FAILED),
++		}
+ 	})
+ }
+ 
+ /// `paramDeleteKey`: deletes the keyframe at the given time.
+-///
+-/// Phase 1 has no keyframes, so after validating the handle it returns
+-/// `kOfxStatOK` directly (no-op); `_time` is unused (it shares the "no keyframes
+-/// means no-op" semantics with [`param_delete_all_keys`]).
+-///
+-/// # Safety
+-///
+-/// `param` must be a valid param handle or a null pointer, and the handle must
+-/// stay valid for the duration of the call.
+-///
+-/// # Errors
+-///
+-/// Empty/invalid handle -> `kOfxStatErrBadHandle`.
+-unsafe extern "C" fn param_delete_key(param: *mut c_void, _time: c_double) -> c_int {
++unsafe extern "C" fn param_delete_key(param: *mut c_void, time: c_double) -> c_int {
+ 	caught(|| {
+-		let _ = resolve_param(param)?;
++		let p = match resolve_value_param(param)? {
++			ParamRef::Instance(p) => p,
++			ParamRef::Def(_) => return Err(status::ERR_BAD_HANDLE),
++		};
++		if !time.is_finite() {
++			return Err(status::ERR_VALUE);
++		}
++		if !p.can_animate() {
++			return Err(status::ERR_BAD_INDEX);
++		}
++		let props_addr = &p.props as *const _ as usize;
++		if let Some((inst, node_ref)) = bound_node(props_addr) {
++			match crate::node::delete_keyframe_undoable(&node_ref, &p.def.name, time) {
++				Ok(Some(cmd)) => {
++					inst.submit_undo_command(cmd, &format!("Delete {} keyframe", p.def.name));
++					let still_animating = resolve_track(p).is_some_and(|t| !t.keys().is_empty());
++					p.set_is_animating(still_animating);
++					return Ok(());
++				}
++				Ok(None) => return Err(status::ERR_BAD_INDEX),
++				Err(crate::node::NodeBridgeError::UnknownInput(_)) => {}
++				Err(crate::node::NodeBridgeError::InvalidTime(_)) => return Err(status::ERR_VALUE),
++				Err(_) => return Err(status::FAILED),
++			}
++		}
++		let mut track = p.animation_track().ok_or(status::ERR_BAD_INDEX)?;
++		let idx =
++			crate::node::find_key_index_at(track.keys(), time).ok_or(status::ERR_BAD_INDEX)?;
++		let key_time = track.keys()[idx].time;
++		if !track.remove_key(key_time) {
++			return Err(status::ERR_BAD_INDEX);
++		}
++		p.set_animation_track(Some(track));
+ 		Ok(())
+ 	})
+ }
+ 
+ /// `paramDeleteAllKeys`: deletes all keyframes of a parameter.
+-///
+-/// Phase 1 has no keyframes, so after validating the handle it returns
+-/// `kOfxStatOK` directly (no-op); pairs with [`param_delete_key`].
+-///
+-/// # Safety
+-///
+-/// `param` must be a valid param handle or a null pointer, and the handle must
+-/// stay valid for the duration of the call.
+-///
+-/// # Errors
+-///
+-/// Empty/invalid handle -> `kOfxStatErrBadHandle`.
+ unsafe extern "C" fn param_delete_all_keys(param: *mut c_void) -> c_int {
+ 	caught(|| {
+-		let _ = resolve_param(param)?;
++		let p = match resolve_value_param(param)? {
++			ParamRef::Instance(p) => p,
++			ParamRef::Def(_) => return Err(status::ERR_BAD_HANDLE),
++		};
++		if !p.can_animate() {
++			return Ok(());
++		}
++		let props_addr = &p.props as *const _ as usize;
++		if let Some((inst, node_ref)) = bound_node(props_addr) {
++			match crate::node::delete_all_keyframes_undoable(&node_ref, &p.def.name) {
++				Ok(Some(cmd)) => {
++					inst.submit_undo_command(cmd, &format!("Clear {} keyframes", p.def.name));
++					p.set_is_animating(false);
++					return Ok(());
++				}
++				Ok(None) => {
++					p.set_is_animating(false);
++					return Ok(());
++				}
++				Err(crate::node::NodeBridgeError::UnknownInput(_)) => {}
++				Err(_) => return Err(status::FAILED),
++			}
++		}
++		p.set_animation_track(None);
+ 		Ok(())
+ 	})
+ }
+ 
+-/// `paramCopy`: copies the keyframes of the `src` parameter to `dst`.
+-///
+-/// Phase 1 has no keyframes to copy: after validating both handles it returns
+-/// `kOfxStatOK` directly (no-op); `_dst_time`, `_src_time` and `_key_range` are
+-/// unused.
+-///
+-/// # Safety
+-///
+-/// `dst` and `src` must be valid param handles or null pointers, and both must
+-/// stay valid for the duration of the call (passing the same handle twice is also
+-/// allowed).
+-///
+-/// # Errors
+-///
+-/// Either handle null or with a mismatched tag -> `kOfxStatErrBadHandle`.
++/// `paramCopy`: copies the value and keyframes of `src` to `dst` with optional
++/// `dst_offset` and `frame_range` filter (per `ofxParam.h`).
+ unsafe extern "C" fn param_copy(
+ 	dst: *mut c_void,
+ 	src: *mut c_void,
+-	_dst_time: c_double,
+-	_src_time: c_double,
+-	_key_range: *const c_void,
++	dst_offset: c_double,
++	frame_range: *const crate::instance::OfxRangeD,
+ ) -> c_int {
+ 	caught(|| {
+-		let _ = resolve_param(dst)?;
+-		let _ = resolve_param(src)?;
++		let dst_p = match resolve_value_param(dst)? {
++			ParamRef::Instance(p) => p,
++			ParamRef::Def(_) => return Err(status::ERR_BAD_HANDLE),
++		};
++		let src_p = match resolve_value_param(src)? {
++			ParamRef::Instance(p) => p,
++			ParamRef::Def(_) => return Err(status::ERR_BAD_HANDLE),
++		};
++		if !dst_offset.is_finite() {
++			return Err(status::ERR_VALUE);
++		}
++		if dst_p.def.ofx_type != src_p.def.ofx_type {
++			return Err(status::ERR_VALUE);
++		}
++		let range = if frame_range.is_null() {
++			None
++		} else {
++			let r = unsafe { *frame_range };
++			if !r.min.is_finite() || !r.max.is_finite() || r.min > r.max {
++				return Err(status::ERR_VALUE);
++			}
++			// ofxParam.h: [0, 0] selects all animation in paramFrom.
++			if r.min == 0.0 && r.max == 0.0 {
++				None
++			} else {
++				Some(r)
++			}
++		};
++
++		let src_addr = &src_p.props as *const _ as usize;
++		let src_val = bound_node(src_addr)
++			.and_then(|(_, node_ref)| {
++				let guard = node_ref.project.lock().unwrap_or_else(|e| e.into_inner());
++				let entry = guard.graph.get(node_ref.id)?;
++				entry.core.input_data_type(&src_p.def.name)?;
++				src_p.value_from_node_value(&entry.core.standard_value(&src_p.def.name, -1))
++			})
++			.unwrap_or_else(|| src_p.get());
++		let src_track = resolve_track(src_p).unwrap_or_default();
++		let mut new_track = quercus_node::keyframe::KeyframeTrack::default();
++		if dst_p.can_animate() && !src_track.keys().is_empty() {
++			for key in src_track.keys() {
++				let t = key.time.to_f64();
++				if let Some(r) = range {
++					if t < r.min - crate::node::KEY_TIME_EPSILON
++						|| t > r.max + crate::node::KEY_TIME_EPSILON
++					{
++						continue;
++					}
++				}
++				let shifted = if dst_offset == 0.0 {
++					key.time
++				} else {
++					crate::node::ofx_time_to_rational(t + dst_offset).ok_or(status::ERR_VALUE)?
++				};
++				let mut cloned = key.clone();
++				cloned.time = shifted;
++				new_track.set_key(cloned);
++			}
++		}
++
++		let dst_addr = &dst_p.props as *const _ as usize;
++		let mut updated_node = false;
++		if let Some((inst, node_ref)) = bound_node(dst_addr) {
++			if let Some(pod) = crate::param::to_node_value(&src_val) {
++				if let Some(nv) = pod.to_node_value() {
++					match crate::node::copy_param_undoable(
++						&node_ref,
++						&dst_p.def.name,
++						nv,
++						new_track.clone(),
++					) {
++						Ok(cmd) => {
++							inst.submit_undo_command(cmd, &format!("Copy {}", dst_p.def.name));
++							updated_node = true;
++						}
++						Err(crate::node::NodeBridgeError::UnknownInput(_)) => {}
++						Err(_) => return Err(status::FAILED),
++					}
++				}
++			} else if let ParamValue::String(s) | ParamValue::StrChoice(s) = &src_val {
++				if let Ok(text) = s.to_str() {
++					match crate::node::set_input_string_undoable(&node_ref, &dst_p.def.name, text) {
++						Ok(cmd) => {
++							inst.submit_undo_command(cmd, &format!("Copy {}", dst_p.def.name));
++							updated_node = true;
++						}
++						Err(crate::node::NodeBridgeError::UnknownInput(_)) => {}
++						Err(_) => return Err(status::FAILED),
++					}
++				}
++			}
++		}
++
++		dst_p.set_ofx(src_val);
++		if updated_node {
++			dst_p.set_is_animating(!new_track.keys().is_empty());
++		} else {
++			dst_p.set_animation_track((!new_track.keys().is_empty()).then_some(new_track));
++		}
+ 		Ok(())
+ 	})
+ }
+ 
+ /// `paramEditBegin`: enters an edit transaction (undo grouping).
+ ///
+-/// After resolving the `param` handle it locates the owning instance through
+-/// `PARAM_OWNER` and increments its transaction depth; when the instance is not
+-/// registered this is a no-op (hand-built instances have no host registration, so
+-/// the edit brackets degrade to no grouping). Pairs with [`param_edit_end`];
+-/// write-backs inside the transaction start accumulating in
+-/// [`crate::instance::Instance::edit_begin`].
+-///
+-/// # Safety
+-///
+-/// `param` must be a valid param handle (definition or instance) or a null
+-/// pointer, and the handle must stay valid for the duration of the call.
+-///
+-/// # Errors
+-///
+-/// Empty/invalid handle or a describe-time definition handle ->
+-/// `kOfxStatErrBadHandle`.
+-unsafe extern "C" fn param_edit_begin(param: *mut c_void) -> c_int {
++/// Accepts either an `OfxParamSetHandle` (`INSTANCE`) per `ofxParam.h` or a
++/// `PARAM_INSTANCE` handle (resolved through `PARAM_OWNER`).
++unsafe extern "C" fn param_edit_begin(param_set: *mut c_void, name: *const c_char) -> c_int {
+ 	caught(|| {
+-		let addr = match resolve_param(param)? {
+-			ParamRef::Instance(p) => &p.props as *const _ as usize,
+-			ParamRef::Def(_) => return Err(status::ERR_BAD_HANDLE),
++		let label = if name.is_null() {
++			None
++		} else {
++			Some(unsafe { c_name(name)? })
+ 		};
+-		if let Some(owner) = PARAM_OWNER
+-			.lock()
+-			.unwrap_or_else(|e| e.into_inner())
+-			.get(&addr)
+-			.copied()
+-		{
+-			let inst = unsafe { &*(owner as *const Instance) };
+-			inst.edit_begin();
++		if let Some(inst) = resolve_edit_instance(param_set)? {
++			inst.edit_begin_with_label(label);
+ 		}
+ 		Ok(())
+ 	})
+ }
+ 
+ /// `paramEditEnd`: exits an edit transaction; the outermost end commits the
+-/// commands accumulated inside it.
+-///
+-/// After resolving the `param` handle it locates the owning instance through
+-/// `PARAM_OWNER` and decrements its transaction depth; at the outermost end the
+-/// write-backs accumulated inside the transaction are merged into one multi
+-/// command, redo'd into effect and released (see
+-/// [`crate::instance::Instance::edit_end`]). A no-op when the instance is not
+-/// registered. Pairs with [`param_edit_begin`].
+-///
+-/// # Safety
+-///
+-/// `param` must be a valid param handle (definition or instance) or a null
+-/// pointer, and the handle must stay valid for the duration of the call.
+-///
+-/// # Errors
+-///
+-/// Empty/invalid handle or a describe-time definition handle ->
+-/// `kOfxStatErrBadHandle`.
+-unsafe extern "C" fn param_edit_end(param: *mut c_void) -> c_int {
++/// commands accumulated inside it as one undo entry.
++unsafe extern "C" fn param_edit_end(param_set: *mut c_void) -> c_int {
+ 	caught(|| {
+-		let addr = match resolve_param(param)? {
+-			ParamRef::Instance(p) => &p.props as *const _ as usize,
+-			ParamRef::Def(_) => return Err(status::ERR_BAD_HANDLE),
+-		};
+-		if let Some(owner) = PARAM_OWNER
+-			.lock()
+-			.unwrap_or_else(|e| e.into_inner())
+-			.get(&addr)
+-			.copied()
+-		{
+-			let inst = unsafe { &*(owner as *const Instance) };
++		if let Some(inst) = resolve_edit_instance(param_set)? {
+ 			inst.edit_end();
+ 		}
+ 		Ok(())
+diff --git a/crates/quercus-ofx-plugin/src/suites/param/tests.rs b/crates/quercus-ofx-plugin/src/suites/param/tests.rs
+index 4b7660e..dce15fa 100644
+--- a/crates/quercus-ofx-plugin/src/suites/param/tests.rs
++++ b/crates/quercus-ofx-plugin/src/suites/param/tests.rs
+@@ -248,12 +248,35 @@ fn instance_get_set_variadic_roundtrip() {
+ 		assert_eq!(CStr::from_ptr(p).to_bytes(), b"hello");
+ 	}
+ 
+-	// AtTime == current value (no animation).
++	// Fresh parameter has 0 keys / BadIndex / Failed(-1).
++	let mut nkeys = u32::MAX;
++	unsafe {
++		assert_eq!((s.param_get_num_keys)(pos, &mut nkeys), 0);
++		assert_eq!(nkeys, 0);
++		let mut kt = 0.0;
++		assert_eq!(
++			(s.param_get_key_time)(pos, 0, &mut kt),
++			status::ERR_BAD_INDEX
++		);
++		let mut ki = 0;
++		assert_eq!(
++			(s.param_get_key_index)(pos, 1.0, 0, &mut ki),
++			status::FAILED
++		);
++		assert_eq!(ki, -1);
++	}
++
++	// AtTime writes a keyframe at 12.0 on animatable opacity and updates current value.
+ 	let mut v2 = 0.0;
+ 	unsafe {
+ 		assert_eq!((s.param_get_value_at_time)(opacity, 12.0, &mut v2), 0);
+ 		assert_eq!(v2, 0.0);
+ 		assert_eq!((s.param_set_value_at_time)(opacity, 12.0, 0.75), 0);
++		assert_eq!((s.param_get_num_keys)(opacity, &mut nkeys), 0);
++		assert_eq!(nkeys, 1);
++		let mut kt = 0.0;
++		assert_eq!((s.param_get_key_time)(opacity, 0, &mut kt), 0);
++		assert!((kt - 12.0).abs() < 1e-6);
+ 	}
+ 	let mut v3 = 0.0;
+ 	unsafe {
+@@ -261,18 +284,6 @@ fn instance_get_set_variadic_roundtrip() {
+ 	}
+ 	assert_eq!(v3, 0.75);
+ 
+-	// keys: always 0 / BadIndex.
+-	let mut nkeys = -1;
+-	unsafe {
+-		assert_eq!((s.param_get_num_keys)(opacity, &mut nkeys), 0);
+-		assert_eq!(nkeys, 0);
+-		let mut kt = 0.0;
+-		assert_eq!(
+-			(s.param_get_key_time)(opacity, 0, &mut kt),
+-			status::ERR_BAD_INDEX
+-		);
+-	}
+-
+ 	// derivative/integral → MissingHostFeature.
+ 	let mut dv = 0.0;
+ 	unsafe {
+@@ -282,16 +293,14 @@ fn instance_get_set_variadic_roundtrip() {
+ 		);
+ 	}
+ 
+-	// editBegin/End, deleteKey(s), copy: no-op OK.
++	// editBegin/End, deleteKey(s), copy.
+ 	unsafe {
+-		assert_eq!((s.param_edit_begin)(opacity), 0);
+-		assert_eq!((s.param_edit_end)(opacity), 0);
+-		assert_eq!((s.param_delete_key)(opacity, 1.0), 0);
++		assert_eq!((s.param_edit_begin)(ih, std::ptr::null()), 0);
++		assert_eq!((s.param_edit_end)(ih), 0);
++		assert_eq!((s.param_delete_key)(opacity, 1.0), status::ERR_BAD_INDEX);
++		assert_eq!((s.param_delete_key)(opacity, 12.0), 0);
+ 		assert_eq!((s.param_delete_all_keys)(opacity), 0);
+-		assert_eq!(
+-			(s.param_copy)(opacity, opacity, 1.0, 1.0, std::ptr::null()),
+-			0
+-		);
++		assert_eq!((s.param_copy)(opacity, opacity, 1.0, std::ptr::null()), 0);
+ 	}
+ }
+ 
+@@ -356,3 +365,354 @@ fn set_value_writes_back_to_bound_node() {
+ 	unregister_params_of(&inst.props as *const PropertySet as usize);
+ 	crate::node::unregister_node(identity);
+ }
++
++#[test]
++fn bound_node_keyframe_ops_types_undo_and_errors() {
++	static UNDO_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
++	let _undo_guard = UNDO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
++	quercus_undo::global::clear().unwrap();
++
++	let desc = EffectDescriptor::new();
++	let s = suite_v1();
++	let dhandle = descriptor_handle(&desc);
++	unsafe {
++		for (t, n) in [
++			("OfxParamTypeDouble", "opacity"),
++			("OfxParamTypeDouble", "opacityCopy"),
++			("OfxParamTypeDouble", "staticDouble"),
++			("OfxParamTypeInteger", "gain"),
++			("OfxParamTypeDouble2D", "pos"),
++			("OfxParamTypeRGB", "color"),
++			("OfxParamTypeBoolean", "enabled"),
++			("OfxParamTypeString", "label"),
++			("OfxParamTypeParametric", "curve"),
++			("OfxParamTypePushButton", "btn"),
++		] {
++			let tc = cs(t);
++			let nc = cs(n);
++			let mut ph: *mut c_void = std::ptr::null_mut();
++			assert_eq!(
++				(s.param_define)(dhandle, tc.as_ptr(), nc.as_ptr(), &mut ph),
++				0
++			);
++		}
++	}
++	let params = ParamSetInstance {
++		params: desc
++			.params
++			.iter()
++			.map(|d| Box::new(ParamInstance::from_def((**d).clone())))
++			.collect(),
++	};
++	params
++		.find("staticDouble")
++		.unwrap()
++		.props
++		.set_one(crate::param::P_ANIMATES, crate::property::Value::Int(0));
++
++	let plugin = dummy_plugin(desc);
++	let inst = Arc::new(Instance {
++		props: PropertySet::new(),
++		plugin,
++		context: "OfxImageEffectContextFilter".into(),
++		params,
++		clips: vec![],
++		node_identity: std::sync::atomic::AtomicUsize::new(0),
++		destroyed: std::sync::atomic::AtomicBool::new(false),
++		sequence_range: std::sync::Mutex::new(None),
++		progress_cb: std::sync::Mutex::new(None),
++		cancel: std::sync::atomic::AtomicBool::new(false),
++		edit: std::sync::Mutex::new(crate::instance::EditTransaction::new()),
++		render_lock: std::sync::Mutex::new(()),
++		interact: std::sync::Mutex::new(None),
++	});
++	let ih = instance_handle(&inst);
++
++	let project = quercus_node::project::Project::new();
++	let node_id = {
++		use quercus_node::input::Input;
++		use quercus_node::value::{NodeValue as NV, ValueType as VT};
++		let mut guard = project.lock().unwrap_or_else(|e| e.into_inner());
++		let id = guard.graph.add_node(
++			quercus_node::node::NodeCore::empty(),
++			Box::new(quercus_node::nodes::EmptyBehavior),
++		);
++		let core = &mut guard.graph.get_mut(id).unwrap().core;
++		core.add_input(Input::new("opacity", VT::Float, NV::Float(0.0)));
++		core.add_input(Input::new("opacityCopy", VT::Float, NV::Float(0.0)));
++		core.add_input(Input::new("staticDouble", VT::Float, NV::Float(0.5)));
++		core.add_input(Input::new("gain", VT::Int, NV::Int(0)));
++		core.add_input(Input::new("pos", VT::Vec2, NV::Vec2([0.0, 0.0])));
++		core.add_input(Input::new(
++			"color",
++			VT::Color,
++			NV::Color([0.0, 0.0, 0.0, 1.0]),
++		));
++		core.add_input(Input::new("enabled", VT::Boolean, NV::Boolean(false)));
++		core.add_input(Input::new("label", VT::Text, NV::Text(String::new())));
++		id
++	};
++	let identity = crate::node::register_node(project.clone(), node_id);
++	inst.bind_node(identity as usize);
++	let inst_props = &inst.props as *const PropertySet as usize;
++	for p in &inst.params.params {
++		register_param_owner(&p.props as *const PropertySet as usize, inst_props);
++	}
++
++	let handle = |name: &str| -> *mut c_void {
++		let mut h: *mut c_void = std::ptr::null_mut();
++		let n = cs(name);
++		unsafe {
++			assert_eq!(
++				(s.param_get_handle)(ih, n.as_ptr(), &mut h, std::ptr::null_mut()),
++				0
++			);
++		}
++		h
++	};
++	let opacity = handle("opacity");
++	let opacity_copy = handle("opacityCopy");
++	let static_dbl = handle("staticDouble");
++	let gain = handle("gain");
++	let pos = handle("pos");
++	let color = handle("color");
++	let enabled = handle("enabled");
++	let label = handle("label");
++	let curve = handle("curve");
++	let btn = handle("btn");
++
++	let base_undo = quercus_undo::global::count().unwrap();
++
++	// Group multiple keyframe writes across scalar/vector/color into ONE undo entry.
++	unsafe {
++		let grp_name = cs("Animate OFX params");
++		assert_eq!((s.param_edit_begin)(ih, grp_name.as_ptr()), 0);
++		assert_eq!((s.param_set_value_at_time)(opacity, 0.0, 0.0_f64), 0);
++		assert_eq!((s.param_set_value_at_time)(opacity, 2.0, 1.0_f64), 0);
++		assert_eq!((s.param_set_value_at_time)(opacity, 4.0, 0.0_f64), 0);
++		assert_eq!((s.param_set_value_at_time)(gain, 0.0, 0_i32), 0);
++		assert_eq!((s.param_set_value_at_time)(gain, 2.0, 10_i32), 0);
++		assert_eq!((s.param_set_value_at_time)(pos, 0.0, 0.0_f64, 0.0_f64), 0);
++		assert_eq!((s.param_set_value_at_time)(pos, 2.0, 10.0_f64, -4.0_f64), 0);
++		assert_eq!(
++			(s.param_set_value_at_time)(color, 0.0, 0.0_f64, 0.2_f64, 0.4_f64),
++			0
++		);
++		assert_eq!(
++			(s.param_set_value_at_time)(color, 2.0, 1.0_f64, 0.8_f64, 0.6_f64),
++			0
++		);
++		assert_eq!((s.param_edit_end)(ih), 0);
++	}
++	assert_eq!(
++		quercus_undo::global::count().unwrap(),
++		base_undo + 1,
++		"editBegin/End must collapse multiple keyframe writes into one undo entry"
++	);
++	assert!(matches!(
++		inst.params
++			.find("opacity")
++			.unwrap()
++			.props
++			.get(crate::param::P_IS_ANIMATING, 0),
++		Some(crate::property::Value::Int(1))
++	));
++
++	// Key count, times, neighbor search, and interpolated evaluation.
++	unsafe {
++		let mut n = u32::MAX;
++		assert_eq!((s.param_get_num_keys)(opacity, &mut n), 0);
++		assert_eq!(n, 3);
++		let mut kt = -1.0;
++		assert_eq!((s.param_get_key_time)(opacity, 1, &mut kt), 0);
++		assert!((kt - 2.0).abs() < 1e-9);
++		assert_eq!(
++			(s.param_get_key_time)(opacity, 3, &mut kt),
++			status::ERR_BAD_INDEX
++		);
++		assert_eq!(
++			(s.param_get_key_time)(opacity, u32::MAX, &mut kt),
++			status::ERR_BAD_INDEX
++		);
++
++		let mut idx = -99;
++		assert_eq!((s.param_get_key_index)(opacity, 2.0, 0, &mut idx), 0);
++		assert_eq!(idx, 1);
++		assert_eq!((s.param_get_key_index)(opacity, 2.0, 1, &mut idx), 0);
++		assert_eq!(idx, 2);
++		assert_eq!((s.param_get_key_index)(opacity, 2.0, -1, &mut idx), 0);
++		assert_eq!(idx, 0);
++		assert_eq!(
++			(s.param_get_key_index)(opacity, 1.0, 0, &mut idx),
++			status::FAILED
++		);
++		assert_eq!(idx, -1);
++		assert_eq!(
++			(s.param_get_key_index)(opacity, 4.0, 1, &mut idx),
++			status::FAILED
++		);
++		assert_eq!(idx, -1);
++
++		let mut dv = 0.0_f64;
++		assert_eq!((s.param_get_value_at_time)(opacity, -1.0, &mut dv), 0);
++		assert!((dv - 0.0).abs() < 1e-9);
++		assert_eq!((s.param_get_value_at_time)(opacity, 1.0, &mut dv), 0);
++		assert!((dv - 0.5).abs() < 1e-9);
++		assert_eq!((s.param_get_value_at_time)(opacity, 5.0, &mut dv), 0);
++		assert!((dv - 0.0).abs() < 1e-9);
++
++		// Integer parameters are discrete (hold previous key between keyframes,
++		// matching `ValueType::Int::can_interpolate() == false`).
++		let mut iv = -1;
++		assert_eq!((s.param_get_value_at_time)(gain, 1.0, &mut iv), 0);
++		assert_eq!(iv, 0);
++		assert_eq!((s.param_get_value_at_time)(gain, 2.0, &mut iv), 0);
++		assert_eq!(iv, 10);
++
++		let (mut x, mut y) = (0.0_f64, 0.0_f64);
++		assert_eq!((s.param_get_value_at_time)(pos, 1.0, &mut x, &mut y), 0);
++		assert!((x - 5.0).abs() < 1e-9 && (y + 2.0).abs() < 1e-9);
++
++		let (mut r, mut g, mut b) = (0.0_f64, 0.0_f64, 0.0_f64);
++		assert_eq!(
++			(s.param_get_value_at_time)(color, 1.0, &mut r, &mut g, &mut b),
++			0
++		);
++		assert!((r - 0.5).abs() < 1e-9 && (g - 0.5).abs() < 1e-9 && (b - 0.5).abs() < 1e-9);
++	}
++
++	// Copy with range filter + time offset, and self-copy.
++	unsafe {
++		let range = crate::instance::OfxRangeD { min: 1.5, max: 4.5 };
++		assert_eq!((s.param_copy)(opacity_copy, opacity, 1.0, &range), 0);
++		let mut n = u32::MAX;
++		assert_eq!((s.param_get_num_keys)(opacity_copy, &mut n), 0);
++		assert_eq!(n, 2);
++		let mut kt = 0.0;
++		assert_eq!((s.param_get_key_time)(opacity_copy, 0, &mut kt), 0);
++		assert!((kt - 3.0).abs() < 1e-9);
++		assert_eq!((s.param_get_key_time)(opacity_copy, 1, &mut kt), 0);
++		assert!((kt - 5.0).abs() < 1e-9);
++
++		// Self-copy with offset 0.0 preserves keys.
++		assert_eq!(
++			(s.param_copy)(opacity_copy, opacity_copy, 0.0, std::ptr::null()),
++			0
++		);
++		assert_eq!((s.param_get_num_keys)(opacity_copy, &mut n), 0);
++		assert_eq!(n, 2);
++
++		// Type mismatch -> ERR_VALUE.
++		assert_eq!(
++			(s.param_copy)(gain, opacity, 0.0, std::ptr::null()),
++			status::ERR_VALUE
++		);
++	}
++
++	// Delete single key + delete all keys, then undo/redo back.
++	unsafe {
++		assert_eq!((s.param_delete_key)(opacity, 2.0), 0);
++		let mut n = u32::MAX;
++		assert_eq!((s.param_get_num_keys)(opacity, &mut n), 0);
++		assert_eq!(n, 2);
++		assert_eq!((s.param_delete_key)(opacity, 2.0), status::ERR_BAD_INDEX);
++
++		quercus_undo::global::undo().unwrap();
++		assert_eq!((s.param_get_num_keys)(opacity, &mut n), 0);
++		assert_eq!(n, 3);
++		quercus_undo::global::redo().unwrap();
++		assert_eq!((s.param_get_num_keys)(opacity, &mut n), 0);
++		assert_eq!(n, 2);
++
++		assert_eq!((s.param_delete_all_keys)(opacity), 0);
++		assert_eq!((s.param_get_num_keys)(opacity, &mut n), 0);
++		assert_eq!(n, 0);
++	}
++	assert!(matches!(
++		inst.params
++			.find("opacity")
++			.unwrap()
++			.props
++			.get(crate::param::P_IS_ANIMATING, 0),
++		Some(crate::property::Value::Int(0))
++	));
++
++	// Undo all steps back to base_undo: all node keyframe tracks cleared.
++	while quercus_undo::global::count().unwrap() > base_undo && quercus_undo::global::can_undo() {
++		if quercus_undo::global::index().unwrap() <= base_undo {
++			break;
++		}
++		quercus_undo::global::undo().unwrap();
++	}
++	unsafe {
++		let mut n = u32::MAX;
++		assert_eq!((s.param_get_num_keys)(opacity, &mut n), 0);
++		assert_eq!(n, 0);
++		assert_eq!((s.param_get_num_keys)(gain, &mut n), 0);
++		assert_eq!(n, 0);
++	}
++
++	// Non-animatable / static / unsupported types & invalid inputs never panic.
++	unsafe {
++		assert_eq!(
++			(s.param_set_value_at_time)(enabled, 1.0, 1_i32),
++			status::ERR_UNSUPPORTED
++		);
++		let hello = cs("hi");
++		assert_eq!(
++			(s.param_set_value_at_time)(label, 1.0, hello.as_ptr()),
++			status::ERR_UNSUPPORTED
++		);
++		assert_eq!(
++			(s.param_set_value_at_time)(static_dbl, 1.0, 2.0_f64),
++			status::ERR_UNSUPPORTED
++		);
++
++		let mut n = u32::MAX;
++		assert_eq!(
++			(s.param_get_num_keys)(curve, &mut n),
++			status::ERR_UNSUPPORTED
++		);
++		assert_eq!((s.param_get_num_keys)(btn, &mut n), status::ERR_UNSUPPORTED);
++		assert_eq!(
++			(s.param_get_value_at_time)(curve, 0.5, &mut n),
++			status::ERR_UNSUPPORTED
++		);
++		assert_eq!(
++			(s.param_set_value_at_time)(opacity, f64::NAN, 1.0_f64),
++			status::ERR_VALUE
++		);
++		assert_eq!(
++			(s.param_set_value_at_time)(opacity, f64::INFINITY, 1.0_f64),
++			status::ERR_VALUE
++		);
++		assert_eq!(
++			(s.param_set_value_at_time)(opacity, 1e12, 1.0_f64),
++			status::ERR_VALUE
++		);
++		assert_eq!(
++			(s.param_get_value_at_time)(opacity, 1e12, &mut 0.0_f64),
++			status::ERR_VALUE
++		);
++		assert_eq!(
++			(s.param_get_value_at_time)(opacity, f64::NAN, &mut 0.0_f64),
++			status::ERR_VALUE
++		);
++		assert_eq!(
++			(s.param_get_num_keys)(std::ptr::null_mut(), &mut n),
++			status::ERR_BAD_HANDLE
++		);
++		assert_eq!(
++			(s.param_get_derivative)(std::ptr::null_mut(), 0.0, &mut 0.0_f64),
++			status::ERR_BAD_HANDLE
++		);
++		assert_eq!(
++			(s.param_get_integral)(opacity, 0.0, 1.0, &mut 0.0_f64),
++			status::ERR_MISSING_HOST_FEATURE
++		);
++	}
++
++	unregister_params_of(inst_props);
++	crate::node::unregister_node(identity);
++	quercus_undo::global::clear().unwrap();
++}
+diff --git a/crates/quercus-ofx-plugin/tests/gl_render_test.rs b/crates/quercus-ofx-plugin/tests/gl_render_test.rs
+index 9aa6829..a2be509 100644
+--- a/crates/quercus-ofx-plugin/tests/gl_render_test.rs
++++ b/crates/quercus-ofx-plugin/tests/gl_render_test.rs
+@@ -169,6 +169,7 @@ fn gl_plugin_renders_through_real_gl_path() {
+ 			effect_input_id: Some("Source".into()),
+ 			inputs: Vec::new(),
+ 			values: Vec::new(),
++			animations: Vec::new(),
+ 			renderer: Some(renderer),
+ 			clear_destination: false,
+ 			interactive: false,
+@@ -273,6 +274,7 @@ fn gl_plugin_renders_zero_copy() {
+ 			effect_input_id: Some("Source".into()),
+ 			inputs: Vec::new(),
+ 			values: Vec::new(),
++			animations: Vec::new(),
+ 			renderer: Some(renderer),
+ 			clear_destination: false,
+ 			interactive: false,
+@@ -387,6 +389,7 @@ fn gl_plugin_falls_back_to_cpu_without_gl_renderer() {
+ 			effect_input_id: Some("Source".into()),
+ 			inputs: Vec::new(),
+ 			values: Vec::new(),
++			animations: Vec::new(),
+ 			renderer: None,
+ 			clear_destination: false,
+ 			interactive: false,
+diff --git a/crates/quercus-ofx-plugin/tests/node_e2e_test.rs b/crates/quercus-ofx-plugin/tests/node_e2e_test.rs
+index 3f35cbd..7a4c0b8 100644
+--- a/crates/quercus-ofx-plugin/tests/node_e2e_test.rs
++++ b/crates/quercus-ofx-plugin/tests/node_e2e_test.rs
+@@ -303,9 +303,7 @@ fn render_animated_gain(
+ 		effect_input_id: Some("Source".into()),
+ 		inputs: Vec::new(),
+ 		values,
+-		renderer: None,
+-		clear_destination: false,
+-		interactive: false,
++		..Default::default()
+ 	};
+ 	let (out, _) = render_driver::render_frame(inst, &job).expect("render_frame should succeed");
+ 	first_pixel(&out)
+@@ -349,6 +347,182 @@ fn animated_gain_offsets_constant_output() {
+ 	});
+ }
+ 
++/// Ordinary node keyframes on `animatedGain` (Linear and Bezier) drive both
++/// `Traverser::evaluate` and `render_driver::render_frame`, agree with
++/// `paramGetValueAtTime`, restore instance animation state on drop, and stay
++/// isolated from `OfxParametricParameterSuite`.
++#[test]
++fn animated_gain_node_keyframes_render_and_agree_with_param_suite() {
++	common::with_host(|| {
++		if !scan_and_register() {
++			return;
++		}
++		let (mut core, behavior) = Factory::global().create_any(PLUGIN_ID).expect("create_any");
++
++		// Linear keyframes: 0.0 -> 0.0, 1.0 -> 1.0.
++		{
++			let track = core.keyframe_track_mut("animatedGain", -1);
++			track.set_key(quercus_node::keyframe::Keyframe {
++				time: Rational::new(0, 1),
++				value: NodeValue::Float(0.0),
++				interpolation: quercus_node::keyframe::Interpolation::Linear,
++				bezier_in: (0.0, 0.0),
++				bezier_out: (0.0, 0.0),
++			});
++			track.set_key(quercus_node::keyframe::Keyframe {
++				time: Rational::new(1, 1),
++				value: NodeValue::Float(1.0),
++				interpolation: quercus_node::keyframe::Interpolation::Linear,
++				bezier_in: (0.0, 0.0),
++				bezier_out: (0.0, 0.0),
++			});
++		}
++		let linear_track = core.keyframe_track("animatedGain", -1).unwrap().clone();
++
++		let mut graph = Graph::new();
++		let src_id = graph.add_node(
++			NodeCore::new(),
++			Box::new(ConstSource {
++				rgba: [0.1, 0.2, 0.3, 1.0],
++				size: (2, 2),
++			}),
++		);
++		let plug_id = graph.add_node(core, behavior);
++		graph
++			.connect(src_id, plug_id, "Source", -1)
++			.expect("Source connection");
++
++		let mut traverser = Traverser::new();
++		let mut hooks = eval::RenderEvalHooks::new();
++		for (time, expected_gain) in [
++			(Rational::new(0, 1), 0.0_f32),
++			(Rational::new(1, 2), 0.5_f32),
++			(Rational::new(1, 1), 1.0_f32),
++			(Rational::new(2, 1), 1.0_f32),
++		] {
++			let table = traverser
++				.evaluate(&graph, &EvalRequest::new(plug_id, time), &mut hooks)
++				.expect("evaluate animated plugin");
++			let tex = rendered_texture(&table);
++			let px = first_pixel(&tex);
++			let expected = 0.5 + expected_gain;
++			assert!(
++				(px[0] - expected).abs() < 1e-5 && (px[3] - 1.0).abs() < 1e-5,
++				"time={time:?}: pixel={px:?}, expected rgb={expected}"
++			);
++		}
++
++		// Render-driver snapshot isolation + paramGetValueAtTime agreement
++		// (including Bezier curve midpoint).
++		let inst = Host::global()
++			.create_instance(PLUGIN_ID, None)
++			.expect("instance");
++		let id = node_factory::register_instance(inst.clone());
++		let mut bezier_track = quercus_node::keyframe::KeyframeTrack::default();
++		bezier_track.set_key(quercus_node::keyframe::Keyframe {
++			time: Rational::new(0, 1),
++			value: NodeValue::Float(0.0),
++			interpolation: quercus_node::keyframe::Interpolation::Bezier,
++			bezier_in: (0.0, 0.0),
++			bezier_out: (0.4, 0.8),
++		});
++		bezier_track.set_key(quercus_node::keyframe::Keyframe {
++			time: Rational::new(1, 1),
++			value: NodeValue::Float(1.0),
++			interpolation: quercus_node::keyframe::Interpolation::Bezier,
++			bezier_in: (-0.4, -0.2),
++			bezier_out: (0.0, 0.0),
++		});
++		let expected_bezier = bezier_track
++			.value_at(Rational::new(1, 2))
++			.unwrap()
++			.to_double() as f32;
++
++		let dst = eval::generate_frame(Rational::new(0, 1), (2, 2), PixelFormat::F32).unwrap();
++		let src = eval::generate_frame(Rational::new(0, 1), (2, 2), PixelFormat::F32).unwrap();
++		let job = render_driver::RenderJob {
++			time: 0.5,
++			dst: Texture::wrap_frame(dst),
++			src: Some(Texture::wrap_frame(src)),
++			effect_input_id: Some("Source".into()),
++			inputs: Vec::new(),
++			values: Vec::new(),
++			animations: vec![("animatedGain".to_string(), bezier_track)],
++			..Default::default()
++		};
++		let (out, _) = render_driver::render_frame(&inst.value, &job).expect("render_frame");
++		let px = first_pixel(&out);
++		assert!(
++			(px[0] - (0.5 + expected_bezier)).abs() < 1e-5,
++			"bezier midpoint render mismatch: px={px:?}, expected {}",
++			0.5 + expected_bezier
++		);
++
++		// Guard restored instance state after render_frame returned (no leak).
++		assert!(matches!(
++			inst.value
++				.params
++				.find("animatedGain")
++				.unwrap()
++				.props
++				.get("OfxParamPropIsAnimating", 0),
++			Some(quercus_ofx_plugin::property::Value::Int(0))
++		));
++
++		// paramGetValueAtTime matches linear_track directly when installed.
++		let param_suite = quercus_ofx_plugin::suites::param::suite_v1();
++		let ih = quercus_ofx_plugin::suites::tag::make(
++			&inst.value.props as *const quercus_ofx_plugin::property::PropertySet,
++			quercus_ofx_plugin::suites::tag::INSTANCE,
++		);
++		let mut ph: *mut std::ffi::c_void = std::ptr::null_mut();
++		let name = std::ffi::CString::new("animatedGain").unwrap();
++		unsafe {
++			assert_eq!(
++				(param_suite.param_get_handle)(ih, name.as_ptr(), &mut ph, std::ptr::null_mut()),
++				0
++			);
++			assert_eq!((param_suite.param_set_value_at_time)(ph, 0.0, 0.0_f64), 0);
++			assert_eq!((param_suite.param_set_value_at_time)(ph, 1.0, 1.0_f64), 0);
++			let mut v_mid = -1.0_f64;
++			assert_eq!(
++				(param_suite.param_get_value_at_time)(ph, 0.5, &mut v_mid),
++				0
++			);
++			let expected_linear = linear_track
++				.value_at(Rational::new(1, 2))
++				.unwrap()
++				.to_double();
++			assert!((v_mid - expected_linear).abs() < 1e-9);
++			// Ordinary keyframes are distinct from OfxParametricParameterSuite.
++			let par_suite = quercus_ofx_plugin::suites::parametric::suite_v1();
++			let mut n_ctrl = -1;
++			assert_eq!(
++				(par_suite.parametric_param_get_n_control_points)(ph, 0, 0.5, &mut n_ctrl),
++				quercus_ofx_plugin::suites::status::ERR_BAD_HANDLE
++			);
++		}
++
++		// Static `job.values` override must shadow any prior local track during render_frame,
++		// then restore the local track once render_frame completes.
++		assert_eq!(
++			render_animated_gain(&inst.value, 0.5, Some(0.1)),
++			[0.6, 0.6, 0.6, 1.0]
++		);
++		unsafe {
++			let mut v_mid = -1.0_f64;
++			assert_eq!(
++				(param_suite.param_get_value_at_time)(ph, 0.5, &mut v_mid),
++				0
++			);
++			assert!((v_mid - 0.5).abs() < 1e-9);
++		}
++
++		node_factory::unregister_instance(id);
++		Host::global().shutdown();
++	});
++}
++
+ /// isIdentity pass-through: the identity variant declares it always passes
+ /// Source through → the output should equal the input frame (render_driver's
+ /// passthrough short-circuit).
+@@ -426,9 +600,7 @@ fn param_overrides_reach_instance() {
+ 			effect_input_id: Some("Source".into()),
+ 			inputs: Vec::new(),
+ 			values: pod,
+-			renderer: None,
+-			clear_destination: false,
+-			interactive: false,
++			..Default::default()
+ 		};
+ 		render_driver::render_frame(&inst.value, &job).expect("render_frame should succeed");
+ 		let gain = inst.value.params.find("gain").unwrap().get();
+@@ -448,9 +620,7 @@ fn param_overrides_reach_instance() {
+ 			effect_input_id: Some("Source".into()),
+ 			inputs: Vec::new(),
+ 			values: pod_nan,
+-			renderer: None,
+-			clear_destination: false,
+-			interactive: false,
++			..Default::default()
+ 		};
+ 		render_driver::render_frame(&inst.value, &job).expect("NaN override should not fail");
+ 		assert_eq!(
+diff --git a/crates/quercus-ofx-plugin/tests/suites_test.rs b/crates/quercus-ofx-plugin/tests/suites_test.rs
+index 667d0a3..90046d2 100644
+--- a/crates/quercus-ofx-plugin/tests/suites_test.rs
++++ b/crates/quercus-ofx-plugin/tests/suites_test.rs
+@@ -45,6 +45,7 @@ use quercus_ofx_plugin::suites::timeline::suite_v1 as timeline_suite;
+ 
+ /// Local aliases for OFX status codes (SDK ofxCore.h).
+ const OK: c_int = 0;
++const FAILED: c_int = 1;
+ const UNKNOWN: c_int = 3;
+ const UNSUPPORTED: c_int = 5;
+ const BAD_HANDLE: c_int = 9;
+@@ -478,7 +479,7 @@ fn param_suite_roundtrip_and_change_action() {
+ 		assert_eq!((s.param_get_value)(label, &mut p), OK);
+ 		assert_eq!(CStr::from_ptr(p).to_bytes(), b"hello");
+ 
+-		// AtTime == current value (no animation).
++		// AtTime writes a keyframe on animatable gain and updates current value.
+ 		assert_eq!((s.param_get_value_at_time)(gain, 12.0, &mut iv), OK);
+ 		assert_eq!(iv, 7);
+ 		assert_eq!((s.param_set_value_at_time)(gain, 12.0, 9), OK);
+@@ -493,8 +494,8 @@ fn param_suite_roundtrip_and_change_action() {
+ }
+ 
+ /// paramGetValueAtTime/paramSetValueAtTime and the keyframe family
+-/// (GetNumKeys/GetKeyTime/GetKeyIndex/DeleteKey/DeleteAllKeys): phase 1 has no
+-/// animation → keys are always 0, key queries BadIndex, deletion a no-op OK.
++/// (GetNumKeys/GetKeyTime/GetKeyIndex/DeleteKey/DeleteAllKeys) on an untouched
++/// parameter: 0 keys, GetKeyTime BadIndex, GetKeyIndex Failed(-1), DeleteKey BadIndex.
+ #[test]
+ fn param_keyframe_family() {
+ 	let (_inst, ih) = make_instance();
+@@ -508,11 +509,11 @@ fn param_keyframe_family() {
+ 		);
+ 	}
+ 
+-	let mut nkeys = -1;
++	let mut nkeys = u32::MAX;
+ 	unsafe {
+ 		assert_eq!((s.param_get_num_keys)(opacity, &mut nkeys), OK);
+ 	}
+-	assert_eq!(nkeys, 0, "no animation support: always 0 keyframes");
++	assert_eq!(nkeys, 0, "fresh parameter has 0 keyframes");
+ 
+ 	let mut kt = 0.0;
+ 	unsafe {
+@@ -520,16 +521,16 @@ fn param_keyframe_family() {
+ 	}
+ 	let mut ki = 0;
+ 	unsafe {
+-		assert_eq!((s.param_get_key_index)(opacity, 1.0, 0, &mut ki), BAD_INDEX);
+-		// Delete and copy: no keyframes → no-op OK.
+-		assert_eq!((s.param_delete_key)(opacity, 1.0), OK);
++		assert_eq!((s.param_get_key_index)(opacity, 1.0, 0, &mut ki), FAILED);
++		assert_eq!(ki, -1);
++		// Delete on empty track returns BAD_INDEX; delete_all and copy are OK.
++		assert_eq!((s.param_delete_key)(opacity, 1.0), BAD_INDEX);
+ 		assert_eq!((s.param_delete_all_keys)(opacity), OK);
+-		assert_eq!(
+-			(s.param_copy)(opacity, opacity, 1.0, 1.0, std::ptr::null()),
+-			OK
+-		);
+-		// editBegin/End brackets.
+-		assert_eq!((s.param_edit_begin)(opacity), OK);
++		assert_eq!((s.param_copy)(opacity, opacity, 1.0, std::ptr::null()), OK);
++		// editBegin/End brackets (accept both OfxParamSetHandle and param handle).
++		assert_eq!((s.param_edit_begin)(ih, std::ptr::null()), OK);
++		assert_eq!((s.param_edit_end)(ih), OK);
++		assert_eq!((s.param_edit_begin)(opacity, std::ptr::null()), OK);
+ 		assert_eq!((s.param_edit_end)(opacity), OK);
+ 	}
+ }
+diff --git a/crates/quercus-render/src/eval.rs b/crates/quercus-render/src/eval.rs
+index 7b693cd..6460e9c 100644
+--- a/crates/quercus-render/src/eval.rs
++++ b/crates/quercus-render/src/eval.rs
+@@ -165,6 +165,8 @@ pub enum JobSpec {
+ 		/// Param overrides: input id -> node value (the tagged values
+ 		/// captured at evaluation time).
+ 		values: Vec<(String, NodeValue)>,
++		/// Non-empty keyframe tracks for animatable inputs (`element = -1`).
++		animations: Vec<(String, quercus_node::keyframe::KeyframeTrack)>,
+ 	},
+ }
+ 
+@@ -3117,6 +3119,7 @@ fn apply_montage_effect(
+ 		effect_input_id: effect.effect_input_id.clone(),
+ 		inputs: Vec::new(),
+ 		values: effect.params.clone(),
++		animations: Vec::new(),
+ 	};
+ 	let size = src.size();
+ 	match RenderEvalHooks::new().process_plugin_job(src, &spec) {
+diff --git a/crates/quercus-render/src/eval/job_hooks.rs b/crates/quercus-render/src/eval/job_hooks.rs
+index 324aa43..b49e94f 100644
+--- a/crates/quercus-render/src/eval/job_hooks.rs
++++ b/crates/quercus-render/src/eval/job_hooks.rs
+@@ -132,6 +132,7 @@ impl RenderEvalHooks {
+ 			effect_input_id,
+ 			inputs,
+ 			values,
++			animations: _,
+ 		} = spec
+ 		else {
+ 			return Err(Error::Invalid);
+@@ -350,6 +351,7 @@ impl RenderEvalHooks {
+ 			},
+ 			inputs,
+ 			values,
++			animations: payload.animations.clone(),
+ 		};
+ 		match self.process_plugin_job(src, &spec) {
+ 			Ok(texture) => Some(texture_value(texture)),
+diff --git a/crates/quercus-render/src/eval/tests.rs b/crates/quercus-render/src/eval/tests.rs
+index 7ba443b..1a1def5 100644
+--- a/crates/quercus-render/src/eval/tests.rs
++++ b/crates/quercus-render/src/eval/tests.rs
+@@ -228,6 +228,7 @@ fn plugin_spec() -> JobSpec {
+ 		effect_input_id: Some("Source".into()),
+ 		inputs: Vec::new(),
+ 		values: Vec::new(),
++		animations: Vec::new(),
+ 	}
+ }
+ 
+@@ -372,6 +373,7 @@ fn resolve_executes_payload_box_and_keeps_plain_textures() {
+ 		time: Rational::new(1, 2),
+ 		effect_input_id: "Source".into(),
+ 		values,
++		animations: Vec::new(),
+ 	};
+ 
+ 	let mut table = NodeValueTable::default();
+@@ -2081,6 +2083,7 @@ fn plugin_job_value_splits_clip_inputs_from_scalar_values() {
+ 		time: Rational::new(1, 2),
+ 		effect_input_id: String::new(),
+ 		values,
++		animations: Vec::new(),
+ 	};
+ 
+ 	let out = RenderEvalHooks::new()
+diff --git a/crates/quercus-render/src/ipc.rs b/crates/quercus-render/src/ipc.rs
+index 38de94b..8294bf3 100644
+--- a/crates/quercus-render/src/ipc.rs
++++ b/crates/quercus-render/src/ipc.rs
+@@ -375,6 +375,89 @@ pub struct WireEffectParam {
+ 	pub value: WireNodeValue,
+ }
+ 
++/// One keyframe on the wire (`OfxJobMsg` animation snapshot).
++#[derive(Serialize, Deserialize, Default, Debug, Clone, PartialEq)]
++#[serde(default)]
++pub struct WireKeyframe {
++	/// Rational time numerator.
++	pub time_num: i64,
++	/// Rational time denominator.
++	pub time_den: i64,
++	/// Keyframe value.
++	pub value: WireNodeValue,
++	/// Interpolation mode (`0 = Hold`, `1 = Linear`, `2 = Bezier`).
++	pub interpolation: u8,
++	/// Bezier in handle `(x, y)`.
++	pub bezier_in: [f64; 2],
++	/// Bezier out handle `(x, y)`.
++	pub bezier_out: [f64; 2],
++}
++
++/// One animated input's keyframe track on the wire (`OfxJobMsg` snapshot).
++#[derive(Serialize, Deserialize, Default, Debug, Clone, PartialEq)]
++#[serde(default)]
++pub struct WireEffectAnimation {
++	/// Node input / OFX parameter id.
++	pub input: String,
++	/// Sorted keyframes on the primary track (`element = -1`).
++	pub keys: Vec<WireKeyframe>,
++}
++
++impl WireEffectAnimation {
++	/// Converts a node [`quercus_node::keyframe::KeyframeTrack`] into its wire form.
++	pub fn from_track(input: &str, track: &quercus_node::keyframe::KeyframeTrack) -> Self {
++		use quercus_node::keyframe::Interpolation;
++		let keys = track
++			.keys()
++			.iter()
++			.filter_map(|k| {
++				let value = WireNodeValue::from_node_value(&k.value)?;
++				let interpolation = match k.interpolation {
++					Interpolation::Hold => 0,
++					Interpolation::Linear => 1,
++					Interpolation::Bezier => 2,
++				};
++				Some(WireKeyframe {
++					time_num: k.time.numerator(),
++					time_den: k.time.denominator(),
++					value,
++					interpolation,
++					bezier_in: [k.bezier_in.0, k.bezier_in.1],
++					bezier_out: [k.bezier_out.0, k.bezier_out.1],
++				})
++			})
++			.collect();
++		Self {
++			input: input.to_string(),
++			keys,
++		}
++	}
++
++	/// Restores `(input, KeyframeTrack)` from its wire form.
++	pub fn to_track(&self) -> (String, quercus_node::keyframe::KeyframeTrack) {
++		use quercus_node::keyframe::{Interpolation, Keyframe, KeyframeTrack};
++		let mut track = KeyframeTrack::default();
++		for k in &self.keys {
++			if k.time_den == 0 {
++				continue;
++			}
++			let interpolation = match k.interpolation {
++				0 => Interpolation::Hold,
++				2 => Interpolation::Bezier,
++				_ => Interpolation::Linear,
++			};
++			track.set_key(Keyframe {
++				time: quercus_core::Rational::new(k.time_num, k.time_den),
++				value: k.value.to_node_value(),
++				interpolation,
++				bezier_in: (k.bezier_in[0], k.bezier_in[1]),
++				bezier_out: (k.bezier_out[0], k.bezier_out[1]),
++			});
++		}
++		(self.input.clone(), track)
++	}
++}
++
+ /// One effect of a montage clip's effect stack on the wire (protocol v2
+ /// additive field of [`WireMontageClip`]; source-first order).
+ #[derive(Serialize, Deserialize, Default, Debug, Clone, PartialEq)]
+@@ -853,6 +936,9 @@ pub struct OfxJobMsg {
+ 	pub inputs: Vec<OfxInputRef>,
+ 	/// Param overrides (input id -> value).
+ 	pub values: Vec<WireEffectParam>,
++	/// Keyframe tracks for animated inputs (empty for static jobs).
++	#[serde(default, skip_serializing_if = "Vec::is_empty")]
++	pub animations: Vec<WireEffectAnimation>,
+ 	/// Input-pool slot of the main source frame.
+ 	pub src_slot: Option<u32>,
+ }
+@@ -868,6 +954,7 @@ impl OfxJobMsg {
+ 			"effect_input_id": self.effect_input_id,
+ 			"inputs": self.inputs,
+ 			"values": self.values,
++			"animations": self.animations,
+ 			"src_slot": self.src_slot,
+ 		})
+ 	}
+diff --git a/crates/quercus-render/src/ipc/tests.rs b/crates/quercus-render/src/ipc/tests.rs
+index 3069a98..063f394 100644
+--- a/crates/quercus-render/src/ipc/tests.rs
++++ b/crates/quercus-render/src/ipc/tests.rs
+@@ -91,6 +91,7 @@ fn ofx_job_wire_roundtrip() {
+ 			input: "gain".into(),
+ 			value: WireNodeValue::Float(0.25),
+ 		}],
++		animations: Vec::new(),
+ 		src_slot: Some(3),
+ 	};
+ 	let value = job.to_json();
+@@ -1140,3 +1141,48 @@ fn region_keys_are_isolation_safe() {
+ 	// SAFETY: peer mapping live.
+ 	assert_eq!(unsafe { *(peer.data() as *const u32) }, 7);
+ }
++
++#[test]
++fn ofx_job_msg_animation_snapshot_roundtrip() {
++	use quercus_core::Rational;
++	use quercus_node::keyframe::{Interpolation, Keyframe, KeyframeTrack};
++	use quercus_node::value::NodeValue;
++
++	let mut track = KeyframeTrack::default();
++	track.set_key(Keyframe {
++		time: Rational::new(0, 1),
++		value: NodeValue::Float(0.25),
++		interpolation: Interpolation::Bezier,
++		bezier_in: (-0.1, 0.0),
++		bezier_out: (0.3, 0.5),
++	});
++	track.set_key(Keyframe {
++		time: Rational::new(3, 2),
++		value: NodeValue::Float(1.0),
++		interpolation: Interpolation::Linear,
++		bezier_in: (0.0, 0.0),
++		bezier_out: (0.0, 0.0),
++	});
++
++	let msg = OfxJobMsg {
++		job: 9,
++		type_id: "org.quercus.test-plugin".into(),
++		time: 0.75,
++		effect_input_id: "Source".into(),
++		inputs: Vec::new(),
++		values: Vec::new(),
++		animations: vec![WireEffectAnimation::from_track("animatedGain", &track)],
++		src_slot: Some(0),
++	};
++	let val = msg.to_json();
++	let round: OfxJobMsg = serde_json::from_value(val).unwrap();
++	assert_eq!(round, msg);
++	let (name, restored) = round.animations[0].to_track();
++	assert_eq!(name, "animatedGain");
++	assert_eq!(restored.keys().len(), 2);
++	assert_eq!(restored.keys()[0].time, Rational::new(0, 1));
++	assert_eq!(restored.keys()[0].interpolation, Interpolation::Bezier);
++	assert_eq!(restored.keys()[0].bezier_out, (0.3, 0.5));
++	assert_eq!(restored.keys()[1].time, Rational::new(3, 2));
++	assert_eq!(restored.keys()[1].value, NodeValue::Float(1.0));
++}
+diff --git a/crates/quercus-render/src/ofxhost.rs b/crates/quercus-render/src/ofxhost.rs
+index a2ac51e..162751e 100644
+--- a/crates/quercus-render/src/ofxhost.rs
++++ b/crates/quercus-render/src/ofxhost.rs
+@@ -60,8 +60,8 @@ use crate::error::{Error, Result};
+ use crate::eval::JobSpec;
+ use crate::ipc::{
+ 	plugin_cancel_json, write_message, HandshakeMsg, OfxInputRef, OfxJobMsg, OfxResultMsg,
+-	PluginProgressMsg, WireEffectParam, WireNodeValue, TYPE_ERROR, TYPE_OFX_RESULT,
+-	TYPE_PLUGIN_PROGRESS, TYPE_SHUTDOWN,
++	PluginProgressMsg, WireEffectAnimation, WireEffectParam, WireNodeValue, TYPE_ERROR,
++	TYPE_OFX_RESULT, TYPE_PLUGIN_PROGRESS, TYPE_SHUTDOWN,
+ };
+ use crate::procpool::{plugin_progress_cb, ShmRegionView};
+ 
+@@ -169,6 +169,7 @@ struct HostJobFrames {
+ 	/// evaluator's `src` may not correspond to any named clip).
+ 	src: Option<Frame>,
+ 	values: Vec<WireEffectParam>,
++	animations: Vec<WireEffectAnimation>,
+ }
+ 
+ impl HostJobFrames {
+@@ -373,6 +374,7 @@ impl OfxHost {
+ 			effect_input_id: frames.effect_input_id.clone(),
+ 			inputs,
+ 			values: frames.values.clone(),
++			animations: frames.animations.clone(),
+ 			src_slot,
+ 		};
+ 		if let Err(err) = write_message(stdin, &msg.to_json()).and_then(|_| stdin.flush()) {
+@@ -405,6 +407,7 @@ impl OfxHost {
+ 			effect_input_id,
+ 			inputs,
+ 			values,
++			animations,
+ 			..
+ 		} = spec
+ 		else {
+@@ -430,6 +433,10 @@ impl OfxHost {
+ 				})
+ 			})
+ 			.collect();
++		let animations = animations
++			.iter()
++			.map(|(input, track)| WireEffectAnimation::from_track(input, track))
++			.collect();
+ 		Ok(HostJobFrames {
+ 			type_id: type_id.clone(),
+ 			time: *time,
+@@ -437,6 +444,7 @@ impl OfxHost {
+ 			inputs: frames,
+ 			src,
+ 			values,
++			animations,
+ 		})
+ 	}
+ 
+@@ -788,6 +796,7 @@ mod tests {
+ 			effect_input_id: None,
+ 			inputs: Vec::new(),
+ 			values: Vec::new(),
++			animations: Vec::new(),
+ 		}
+ 	}
+ 
+@@ -848,6 +857,7 @@ mod tests {
+ 				"gain".to_string(),
+ 				quercus_node::value::NodeValue::Float(0.5),
+ 			)],
++			animations: Vec::new(),
+ 		};
+ 		let frames = OfxHost::read_job_frames(&spec, &source).unwrap();
+ 		assert!(frames.src.is_some(), "a real source is sent separately");
+diff --git a/crates/quercus-undo/src/global.rs b/crates/quercus-undo/src/global.rs
+index 0db7b6d..a6e68ec 100644
+--- a/crates/quercus-undo/src/global.rs
++++ b/crates/quercus-undo/src/global.rs
+@@ -131,15 +131,23 @@ pub fn group_end() -> Result<()> {
+ 	let multi = open.multi;
+ 	let name = open.name;
+ 	drop(g);
+-	// push_pre_executed discards an empty multi command; either way the
+-	// stack takes (or destroys) the command value.
++	push_pre_executed(multi, &name)
++}
++
++/// Record an already-executed `command` on the process-wide undo stack
++/// without running its redo body again, then fire command observers.
++///
++/// An empty multi command is ignored by the underlying stack and fires no
++/// observers.
++pub fn push_pre_executed(command: UndoCommand, name: &str) -> Result<()> {
++	let empty_multi = command.is_multi() && command.multi_child_count() == 0;
+ 	with_stack(|s| {
+-		s.push_pre_executed(multi, &name);
++		s.push_pre_executed(command, name);
+ 		Ok(())
+ 	})?;
+-	// The group's children were redo'd eagerly at push time; the whole
+-	// group is one command (commit at group_end).
+-	notify_observers();
++	if !empty_multi {
++		notify_observers();
++	}
+ 	Ok(())
+ }
+ 
+@@ -404,4 +412,46 @@ mod tests {
+ 
+ 		assert!(clear().is_ok());
+ 	}
++
++	#[test]
++	fn push_pre_executed_records_without_reexecuting_redo() {
++		let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
++		assert!(clear().is_ok());
++
++		let state = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0));
++		let mut multi = UndoCommand::multi();
++		let mut child = {
++			let r = state.clone();
++			let u = state.clone();
++			UndoCommand::from_closures(
++				move || {
++					r.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
++				},
++				move || {
++					u.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
++				},
++			)
++		};
++		child.redo_now();
++		assert_eq!(state.load(std::sync::atomic::Ordering::SeqCst), 1);
++		multi.multi_add_child(child);
++
++		push_pre_executed(multi, "pre-executed").unwrap();
++		// Redo body must NOT run a second time on push_pre_executed.
++		assert_eq!(state.load(std::sync::atomic::Ordering::SeqCst), 1);
++		assert_eq!(count().unwrap(), 2);
++		assert_eq!(command_name(1).unwrap(), "pre-executed");
++
++		undo().unwrap();
++		assert_eq!(state.load(std::sync::atomic::Ordering::SeqCst), 0);
++		redo().unwrap();
++		assert_eq!(state.load(std::sync::atomic::Ordering::SeqCst), 1);
++
++		// Empty multi command is ignored and does not add a history row.
++		let empty = UndoCommand::multi();
++		push_pre_executed(empty, "ignored").unwrap();
++		assert_eq!(count().unwrap(), 2);
++
++		assert!(clear().is_ok());
++	}
+ }
+-- 
+2.56.0.windows.4
+

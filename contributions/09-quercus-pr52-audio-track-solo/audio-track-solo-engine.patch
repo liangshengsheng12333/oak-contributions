@@ -1,0 +1,1295 @@
+From c5faa97ddefe6367b97df2e1b9fceaaedde9c8c8 Mon Sep 17 00:00:00 2001
+From: liangsheng12333 <liangshengsheng06@gmail.com>
+Date: Tue, 1 Dec 2026 16:53:26 +0800
+Subject: [PATCH] feat(audio): support audio track solo and solo/mute mixing
+ semantics (#45)
+
+---
+ crates/quercus-engine-rs/src/edit.rs          |   7 +
+ crates/quercus-engine-rs/src/edit/abi.rs      |   1 +
+ .../quercus-engine-rs/src/edit/execute/map.rs |   4 +
+ crates/quercus-engine-rs/src/edit/tests.rs    |  48 +++++
+ .../quercus-engine-rs/src/editor/snapshot.rs  |   3 +
+ crates/quercus-engine-rs/src/node.rs          |   9 +
+ crates/quercus-engine-rs/src/preview_audio.rs | 176 ++++++++++++++++++
+ .../quercus-engine/include/quercus_engine.h   |   4 +-
+ .../src/editor_commands/tests/graph.rs        |   1 +
+ .../src/editor_commands/tests/tracks.rs       |  13 ++
+ .../src/editor_commands/tracks.rs             |  23 +++
+ .../quercus-engine/src/editor_dispatch/abi.rs |   4 +-
+ .../src/editor_dispatch/abi/command.rs        |   4 +
+ .../src/editor_dispatch/command.rs            |   4 +
+ .../src/editor_dispatch/execute.rs            |   3 +
+ crates/quercus-engine/src/node.rs             |  30 +++
+ crates/quercus-engine/src/preview_audio.rs    | 157 +++++++++++++++-
+ crates/quercus-node/src/track.rs              |  71 ++++++-
+ crates/quercus-node/tests/serializer_test.rs  |  65 +++++++
+ crates/quercus-task/src/render.rs             | 108 ++++++++++-
+ docs/c-api/reference.md                       |  21 ++-
+ tooling/gen_c_api_docs.py                     |   2 +-
+ 22 files changed, 734 insertions(+), 24 deletions(-)
+
+diff --git a/crates/quercus-engine-rs/src/edit.rs b/crates/quercus-engine-rs/src/edit.rs
+index 66d9c43..e7f9f1c 100644
+--- a/crates/quercus-engine-rs/src/edit.rs
++++ b/crates/quercus-engine-rs/src/edit.rs
+@@ -46,6 +46,13 @@ pub enum EditCommand {
+ 		/// The `muted` field.
+ 		muted: bool,
+ 	},
++	/// Solos or unsolos an audio track.
++	SetTrackSolo {
++		/// The `track` field.
++		track: NodeId,
++		/// The `solo` field.
++		solo: bool,
++	},
+ 	/// Locks a track against clip edits.
+ 	SetTrackLocked {
+ 		/// The `track` field.
+diff --git a/crates/quercus-engine-rs/src/edit/abi.rs b/crates/quercus-engine-rs/src/edit/abi.rs
+index d179f6b..8c5cfc8 100644
+--- a/crates/quercus-engine-rs/src/edit/abi.rs
++++ b/crates/quercus-engine-rs/src/edit/abi.rs
+@@ -89,6 +89,7 @@ pub(crate) enum QuercusEditOp {
+ 	SwitchMulticam,
+ 	CreateMulticamSequence,
+ 	CreateNode,
++	SetTrackSolo,
+ }
+ 
+ impl QuercusEditOp {
+diff --git a/crates/quercus-engine-rs/src/edit/execute/map.rs b/crates/quercus-engine-rs/src/edit/execute/map.rs
+index 5056705..90a1fdf 100644
+--- a/crates/quercus-engine-rs/src/edit/execute/map.rs
++++ b/crates/quercus-engine-rs/src/edit/execute/map.rs
+@@ -38,6 +38,10 @@ impl CommandArgs {
+ 				self.simple(QuercusEditOp::SetTrackMuted, track);
+ 				self.params.enabled = muted;
+ 			}
++			EditCommand::SetTrackSolo { track, solo } => {
++				self.simple(QuercusEditOp::SetTrackSolo, track);
++				self.params.enabled = solo;
++			}
+ 			EditCommand::SetTrackLocked { track, locked } => {
+ 				self.simple(QuercusEditOp::SetTrackLocked, track);
+ 				self.params.enabled = locked;
+diff --git a/crates/quercus-engine-rs/src/edit/tests.rs b/crates/quercus-engine-rs/src/edit/tests.rs
+index a87ef02..ed583c3 100644
+--- a/crates/quercus-engine-rs/src/edit/tests.rs
++++ b/crates/quercus-engine-rs/src/edit/tests.rs
+@@ -203,6 +203,47 @@ fn all_semantic_operations_use_native_abi() {
+ 		EditCommand::SetTrackMuted { track, muted: true },
+ 	);
+ 	assert!(project.track_muted(track));
++	assert!(
++		f.session
++			.execute(EditCommand::SetTrackSolo { track, solo: true })
++			.is_err(),
++		"solo is restricted to audio tracks"
++	);
++	assert!(!project.track_solo(track));
++	let audio_track = f
++		.session
++		.snapshot()
++		.sequences
++		.into_iter()
++		.find(|s| s.id == sequence)
++		.and_then(|s| {
++			s.tracks
++				.into_iter()
++				.find(|t| t.kind == Some(TrackKind::Audio))
++		})
++		.expect("audio track in sequence")
++		.id;
++	ok(
++		&f.session,
++		EditCommand::SetTrackSolo {
++			track: audio_track,
++			solo: true,
++		},
++	);
++	assert!(project.track_solo(audio_track));
++	let solo_snapshot = f.session.snapshot();
++	let current_seq = solo_snapshot.current_sequence.expect("current sequence");
++	let solo_track_snap = solo_snapshot
++		.sequences
++		.iter()
++		.find(|s| s.id == current_seq)
++		.and_then(|s| s.tracks.iter().find(|t| t.id == audio_track))
++		.expect("audio track in snapshot");
++	assert!(solo_track_snap.solo);
++	assert!(crate::node::undo());
++	assert!(!project.track_solo(audio_track));
++	assert!(crate::node::redo());
++	assert!(project.track_solo(audio_track));
+ 	ok(
+ 		&f.session,
+ 		EditCommand::SetTrackLocked {
+@@ -218,6 +259,13 @@ fn all_semantic_operations_use_native_abi() {
+ 			muted: false,
+ 		},
+ 	);
++	ok(
++		&f.session,
++		EditCommand::SetTrackSolo {
++			track: audio_track,
++			solo: false,
++		},
++	);
+ 	ok(
+ 		&f.session,
+ 		EditCommand::SetTrackLocked {
+diff --git a/crates/quercus-engine-rs/src/editor/snapshot.rs b/crates/quercus-engine-rs/src/editor/snapshot.rs
+index f0714c7..ebddb74 100644
+--- a/crates/quercus-engine-rs/src/editor/snapshot.rs
++++ b/crates/quercus-engine-rs/src/editor/snapshot.rs
+@@ -116,6 +116,7 @@ pub(crate) fn sequence_snapshot(project: &Project, id: NodeId) -> SequenceSnapsh
+ 				kind: track_kind(project.track_kind(track)),
+ 				height: project.track_height(track),
+ 				muted: project.track_muted(track),
++				solo: project.track_solo(track),
+ 				locked: project.track_locked(track),
+ 				clips,
+ 			});
+@@ -168,6 +169,8 @@ pub struct TrackSnapshot {
+ 	pub height: f64,
+ 	/// The `muted` field.
+ 	pub muted: bool,
++	/// The `solo` field.
++	pub solo: bool,
+ 	/// The `locked` field.
+ 	pub locked: bool,
+ 	/// The `clips` field.
+diff --git a/crates/quercus-engine-rs/src/node.rs b/crates/quercus-engine-rs/src/node.rs
+index 30e1da0..3fc257b 100644
+--- a/crates/quercus-engine-rs/src/node.rs
++++ b/crates/quercus-engine-rs/src/node.rs
+@@ -152,6 +152,7 @@ unsafe extern "C" {
+ 	fn quercus_track_kind(project: *const c_void, id: u64) -> i32;
+ 	fn quercus_track_height(project: *const c_void, id: u64) -> f64;
+ 	fn quercus_track_muted(project: *const c_void, id: u64) -> bool;
++	fn quercus_track_solo(project: *const c_void, id: u64) -> bool;
+ 	fn quercus_track_locked(project: *const c_void, id: u64) -> bool;
+ 	fn quercus_track_block_count(project: *const c_void, id: u64) -> i32;
+ 	fn quercus_track_block_at(project: *const c_void, id: u64, index: i32) -> u64;
+@@ -985,6 +986,14 @@ impl Project {
+ 		unsafe { quercus_track_muted(self.ptr, track.0) }
+ 	}
+ 
++	/// Whether the track's solo flag is set on an audio track.
++	///
++	/// Returns `false` for a non-track token. Pairs with
++	/// [`Project::track_muted`] and [`Project::track_locked`].
++	pub fn track_solo(&self, track: NodeId) -> bool {
++		unsafe { quercus_track_solo(self.ptr, track.0) }
++	}
++
+ 	/// Whether the track's locked flag is set. Editing commands that move or
+ 	/// remove blocks skip locked tracks.
+ 	///
+diff --git a/crates/quercus-engine-rs/src/preview_audio.rs b/crates/quercus-engine-rs/src/preview_audio.rs
+index 3564f7a..df8abda 100644
+--- a/crates/quercus-engine-rs/src/preview_audio.rs
++++ b/crates/quercus-engine-rs/src/preview_audio.rs
+@@ -218,4 +218,180 @@ mod tests {
+ 		assert!(block.levels().silence);
+ 		let _ = fs::remove_file(media);
+ 	}
++
++	#[test]
++	fn track_solo_and_mute_precedence_preview_and_export_parity() {
++		let _guard = node::UNDO_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
++		if !crate::render::manager_init(crate::render::RenderBackend::Threads) {
++			assert!(crate::render::manager_is_initialized());
++		}
++
++		let session = EditorSession::new().expect("session");
++		let sequence = session.create_sequence("Solo Parity").expect("sequence");
++		let audio_count = session
++			.snapshot()
++			.sequences
++			.into_iter()
++			.find(|s| s.id == sequence)
++			.expect("sequence snapshot")
++			.tracks
++			.into_iter()
++			.filter(|t| t.kind == Some(crate::editor::TrackKind::Audio))
++			.count();
++		if audio_count < 2 {
++			session
++				.execute(edit::EditCommand::AddTrack {
++					kind: crate::editor::TrackKind::Audio,
++				})
++				.expect("second audio track");
++		}
++
++		let media = test_support::make_test_clip_with_audio("solo_parity");
++		let footage = session.project().import_footage(&media).expect("footage");
++		// Place non-overlapping clips on track 0 [0, 12) (0.00..0.48s) and
++		// track 1 [13, 25) (0.52..1.00s) so each half identifies its track.
++		session
++			.execute(edit::EditCommand::PlaceFootageClip {
++				footage,
++				kind: crate::editor::TrackKind::Audio,
++				track_index: 0,
++				in_ts: 0,
++				out_ts: 12,
++				media_in_ts: 0,
++			})
++			.expect("place track 0");
++		session
++			.execute(edit::EditCommand::PlaceFootageClip {
++				footage,
++				kind: crate::editor::TrackKind::Audio,
++				track_index: 1,
++				in_ts: 13,
++				out_ts: 25,
++				media_in_ts: 0,
++			})
++			.expect("place track 1");
++
++		let audio_tracks: Vec<_> = session
++			.snapshot()
++			.sequences
++			.into_iter()
++			.find(|s| s.id == sequence)
++			.expect("sequence snapshot")
++			.tracks
++			.into_iter()
++			.filter(|t| t.kind == Some(crate::editor::TrackKind::Audio))
++			.map(|t| t.id)
++			.collect();
++		assert!(audio_tracks.len() >= 2);
++		let track0 = audio_tracks[0];
++
++		let render_window = |start_num: i64, end_num: i64| -> super::AudioBlock {
++			let range = crate::types::TimeRange::new(
++				crate::types::Rational::new(start_num, 100),
++				crate::types::Rational::new(end_num, 100),
++			);
++			let task = crate::task::render_audio(&session.project(), sequence, range, 48_000, 0x3)
++				.expect("render_audio task");
++			assert!(task.wait(), "render_audio failed: {}", task.error());
++			task.take_audio().expect("audio buffer")
++		};
++		let export_window_is_audible = |tag: &str| -> (bool, bool) {
++			let wav_path = std::env::temp_dir()
++				.join(format!(
++					"quercus_solo_parity_{}_{tag}.wav",
++					std::process::id()
++				))
++				.to_string_lossy()
++				.into_owned();
++			let params = crate::task::EncodingParams {
++				format: crate::codec::Format::WAV as i32,
++				video_enabled: false,
++				audio_enabled: true,
++				audio_codec: crate::codec::Codec::PCM as i32,
++				audio_sample_rate: 48_000,
++				audio_channel_layout: 0x3,
++				export_length_num: 1,
++				export_length_den: 1,
++				..crate::task::EncodingParams::default()
++			};
++			let task = crate::task::export(&session.project(), sequence, &wav_path, &params)
++				.expect("export task");
++			assert!(task.wait(), "export failed: {}", task.error());
++			let exported = session
++				.project()
++				.import_footage(&wav_path)
++				.expect("import exported wav");
++			let check_half = |start_num: i64, end_num: i64| -> bool {
++				let r = crate::types::TimeRange::new(
++					crate::types::Rational::new(start_num, 100),
++					crate::types::Rational::new(end_num, 100),
++				);
++				let t = crate::task::render_audio(&session.project(), exported, r, 48_000, 0x3)
++					.expect("read exported wav");
++				assert!(t.wait());
++				!t.take_audio().expect("exported buffer").levels().silence
++			};
++			let halves = (check_half(0, 40), check_half(55, 95));
++			let _ = fs::remove_file(&wav_path);
++			halves
++		};
++
++		// 1. Baseline (no solo): both preview and export hear track 0 and track 1.
++		assert!(!render_window(0, 40).levels().silence);
++		assert!(!render_window(55, 95).levels().silence);
++		assert_eq!(export_window_is_audible("base"), (true, true));
++
++		// 2. Solo track 0: preview and export both keep track 0 and silence track 1.
++		session
++			.execute(edit::EditCommand::SetTrackSolo {
++				track: track0,
++				solo: true,
++			})
++			.expect("solo track0");
++		let prog_session = EditorSession::from_project(session.project()).expect("program session");
++		let mut program = preview::PreviewSession::program(prog_session, sequence, (16, 16))
++			.expect("program preview");
++		let first_req = program.request_audio(0.25).expect("preview first half");
++		assert!(first_req.wait());
++		assert!(!first_req.take().expect("first").block.levels().silence);
++		program
++			.seek(crate::types::Rational::new(55, 100))
++			.expect("seek second half");
++		let second_req = program.request_audio(0.25).expect("preview second half");
++		assert!(second_req.wait());
++		assert!(second_req.take().expect("second").block.levels().silence);
++		assert!(!render_window(0, 40).levels().silence);
++		assert!(render_window(55, 95).levels().silence);
++		assert_eq!(export_window_is_audible("solo0"), (true, false));
++
++		// 3. Mute + Solo track 0: mute overrides solo and track 1 stays silent.
++		session
++			.execute(edit::EditCommand::SetTrackMuted {
++				track: track0,
++				muted: true,
++			})
++			.expect("mute soloed track0");
++		assert!(render_window(0, 40).levels().silence);
++		assert!(render_window(55, 95).levels().silence);
++		assert_eq!(export_window_is_audible("solo_mute0"), (false, false));
++
++		// 4. Unsolo + unmute restores both tracks.
++		session
++			.execute(edit::EditCommand::SetTrackSolo {
++				track: track0,
++				solo: false,
++			})
++			.expect("unsolo track0");
++		session
++			.execute(edit::EditCommand::SetTrackMuted {
++				track: track0,
++				muted: false,
++			})
++			.expect("unmute track0");
++		assert!(!render_window(0, 40).levels().silence);
++		assert!(!render_window(55, 95).levels().silence);
++		assert_eq!(export_window_is_audible("restored"), (true, true));
++
++		let _ = fs::remove_file(media);
++	}
+ }
+diff --git a/crates/quercus-engine/include/quercus_engine.h b/crates/quercus-engine/include/quercus_engine.h
+index 5d0baff..517d10e 100644
+--- a/crates/quercus-engine/include/quercus_engine.h
++++ b/crates/quercus-engine/include/quercus_engine.h
+@@ -11,7 +11,7 @@
+ extern "C" {
+ #endif
+ 
+-/* 61 POD structs, 15 enums, 748 functions. */
++/* 61 POD structs, 15 enums, 749 functions. */
+ 
+ /* 3x3 color matrix returned by the colormath helpers. */
+ typedef struct QuercusMat3 { float v[3][3]; } QuercusMat3;
+@@ -167,6 +167,7 @@ typedef uint32_t QuercusEditOp;
+ #define QUERCUS_EDITOP_SWITCHMULTICAM 72U
+ #define QUERCUS_EDITOP_CREATEMULTICAMSEQUENCE 73U
+ #define QUERCUS_EDITOP_CREATENODE 74U
++#define QUERCUS_EDITOP_SETTRACKSOLO 75U
+ typedef enum NodeCategory {
+     QUERCUS_NODECATEGORY_OUTPUT = 0,
+     QUERCUS_NODECATEGORY_EFFECT = 1,
+@@ -1557,6 +1558,7 @@ bool quercus_track_locked(const void* project, uint64_t id);
+ bool quercus_track_muted(const void* project, uint64_t id);
+ bool quercus_track_replace_block(const void* project, uint64_t track, uint64_t old, uint64_t new_);
+ bool quercus_track_ripple_remove_block(const void* project, uint64_t track, uint64_t block);
++bool quercus_track_solo(const void* project, uint64_t id);
+ int32_t quercus_tracklist_kind(const void* project, uint64_t id);
+ uint64_t quercus_tracklist_track_at(const void* project, uint64_t id, int32_t index);
+ int32_t quercus_tracklist_track_count(const void* project, uint64_t id);
+diff --git a/crates/quercus-engine/src/editor_commands/tests/graph.rs b/crates/quercus-engine/src/editor_commands/tests/graph.rs
+index 939b53e..0f54ebc 100644
+--- a/crates/quercus-engine/src/editor_commands/tests/graph.rs
++++ b/crates/quercus-engine/src/editor_commands/tests/graph.rs
+@@ -99,6 +99,7 @@ pub(crate) fn track_list_creation_and_track_setter_paths() {
+ 	set_track_height(&project, bogus, 4.5);
+ 	assert_eq!(track_height(&project, bogus), None);
+ 	assert_eq!(track_muted(&project, bogus), None);
++	assert_eq!(track_solo(&project, bogus), None);
+ 	assert_eq!(track_locked(&project, bogus), None);
+ 
+ 	let before = track_ids(&lock(&project).graph, seq, TrackType::Video).len();
+diff --git a/crates/quercus-engine/src/editor_commands/tests/tracks.rs b/crates/quercus-engine/src/editor_commands/tests/tracks.rs
+index 4dd38e5..fa06683 100644
+--- a/crates/quercus-engine/src/editor_commands/tests/tracks.rs
++++ b/crates/quercus-engine/src/editor_commands/tests/tracks.rs
+@@ -26,10 +26,13 @@ pub(crate) fn track_flag_setters_toggle_and_undo() {
+ 	let (project, _seq, track) = project_with_track(TrackType::Video);
+ 
+ 	assert_eq!(track_muted(&project, track), Some(false));
++	assert_eq!(track_solo(&project, track), Some(false));
+ 	assert_eq!(track_locked(&project, track), Some(false));
+ 
+ 	set_track_muted(&project, track, true).expect("mute the track");
+ 	assert_eq!(track_muted(&project, track), Some(true));
++	assert!(set_track_solo(&project, track, true).is_err());
++	assert_eq!(track_solo(&project, track), Some(false));
+ 	set_track_locked(&project, track, true).expect("lock the track");
+ 	assert_eq!(track_locked(&project, track), Some(true));
+ 
+@@ -39,6 +42,14 @@ pub(crate) fn track_flag_setters_toggle_and_undo() {
+ 	assert_eq!(track_muted(&project, track), Some(false));
+ 	quercus_undo::global::redo().unwrap();
+ 	assert_eq!(track_muted(&project, track), Some(true));
++
++	let (audio_project, _audio_seq, audio_track) = project_with_track(TrackType::Audio);
++	set_track_solo(&audio_project, audio_track, true).expect("solo the audio track");
++	assert_eq!(track_solo(&audio_project, audio_track), Some(true));
++	quercus_undo::global::undo().unwrap();
++	assert_eq!(track_solo(&audio_project, audio_track), Some(false));
++	quercus_undo::global::redo().unwrap();
++	assert_eq!(track_solo(&audio_project, audio_track), Some(true));
+ 	quercus_undo::global::clear().unwrap();
+ }
+ 
+@@ -51,6 +62,7 @@ pub(crate) fn track_flag_setter_noop_when_unchanged() {
+ 	let before = quercus_undo::global::count().unwrap();
+ 
+ 	set_track_muted(&project, track, false).expect("mute already false");
++	set_track_solo(&project, track, false).expect("solo already false");
+ 	set_track_locked(&project, track, false).expect("lock already false");
+ 	assert_eq!(quercus_undo::global::count().unwrap(), before);
+ 	quercus_undo::global::clear().unwrap();
+@@ -132,6 +144,7 @@ pub(crate) fn track_flag_setters_reject_non_tracks() {
+ 	quercus_undo::global::clear().unwrap();
+ 	let (project, seq, _track) = project_with_track(TrackType::Video);
+ 	assert!(set_track_muted(&project, seq, true).is_err());
++	assert!(set_track_solo(&project, seq, true).is_err());
+ 	assert!(set_track_locked(&project, seq, true).is_err());
+ 	quercus_undo::global::clear().unwrap();
+ }
+diff --git a/crates/quercus-engine/src/editor_commands/tracks.rs b/crates/quercus-engine/src/editor_commands/tracks.rs
+index 5072819..07f9613 100644
+--- a/crates/quercus-engine/src/editor_commands/tracks.rs
++++ b/crates/quercus-engine/src/editor_commands/tracks.rs
+@@ -162,6 +162,12 @@ pub fn track_muted(p: &ProjectRef, track: NodeId) -> Option<bool> {
+ 	track_behavior(&g.graph, track).map(|t| t.muted)
+ }
+ 
++/// A track's solo flag (`None` when the id is stale or not a track).
++pub fn track_solo(p: &ProjectRef, track: NodeId) -> Option<bool> {
++	let g = lock(p);
++	track_behavior(&g.graph, track).map(|t| t.solo)
++}
++
+ /// A track's locked flag, or `None` when the id is stale or not a track.
+ ///
+ /// Timeline edit commands consult this flag before mutating a track, so
+@@ -188,6 +194,14 @@ pub(crate) fn set_track_flag(
+ 			.ok_or_else(|| "set track flag: the node is not a track".to_string())?;
+ 		match field {
+ 			TrackFlag::Muted => t.muted,
++			TrackFlag::Solo => {
++				if t.kind != TrackType::Audio {
++					return Err(
++						"set track solo: solo is only supported on audio tracks".to_string()
++					);
++				}
++				t.solo
++			}
+ 			TrackFlag::Locked => t.locked,
+ 		}
+ 	};
+@@ -207,6 +221,7 @@ pub(crate) fn set_track_flag(
+ 				{
+ 					match field {
+ 						TrackFlag::Muted => t.muted = value,
++						TrackFlag::Solo => t.solo = value,
+ 						TrackFlag::Locked => t.locked = value,
+ 					}
+ 				}
+@@ -221,6 +236,7 @@ pub(crate) fn set_track_flag(
+ 				{
+ 					match field {
+ 						TrackFlag::Muted => t.muted = old,
++						TrackFlag::Solo => t.solo = old,
+ 						TrackFlag::Locked => t.locked = old,
+ 					}
+ 				}
+@@ -235,6 +251,8 @@ pub(crate) fn set_track_flag(
+ pub(crate) enum TrackFlag {
+ 	/// Muted (audio) / hidden (video, subtitle).
+ 	Muted,
++	/// Soloed (audio mixing isolation).
++	Solo,
+ 	/// Locked against clip edits.
+ 	Locked,
+ }
+@@ -245,6 +263,11 @@ pub fn set_track_muted(p: &ProjectRef, track: NodeId, muted: bool) -> Result<(),
+ 	set_track_flag(p, track, TrackFlag::Muted, muted, "Set Track Muted")
+ }
+ 
++/// Set a track's solo flag (undoable "Set Track Solo").
++pub fn set_track_solo(p: &ProjectRef, track: NodeId, solo: bool) -> Result<(), String> {
++	set_track_flag(p, track, TrackFlag::Solo, solo, "Set Track Solo")
++}
++
+ /// Set a track's locked flag (undoable "Set Track Locked"). Locked tracks
+ /// reject clip edits (the app layer refuses trim/move/split/delete).
+ pub fn set_track_locked(p: &ProjectRef, track: NodeId, locked: bool) -> Result<(), String> {
+diff --git a/crates/quercus-engine/src/editor_dispatch/abi.rs b/crates/quercus-engine/src/editor_dispatch/abi.rs
+index 4f1870a..54ce762 100644
+--- a/crates/quercus-engine/src/editor_dispatch/abi.rs
++++ b/crates/quercus-engine/src/editor_dispatch/abi.rs
+@@ -96,6 +96,7 @@ pub enum QuercusEditOp {
+ 	SwitchMulticam,
+ 	CreateMulticamSequence,
+ 	CreateNode,
++	SetTrackSolo,
+ }
+ 
+ impl QuercusEditOp {
+@@ -103,7 +104,7 @@ impl QuercusEditOp {
+ 	/// [`QuercusEditOp`].
+ 	///
+ 	/// The numeric values follow the enum's declaration order: 0 = `AddTrack` through
+-	/// 74 = `CreateNode`, contiguous and append-only (the SDK mirror depends on the
++	/// 75 = `SetTrackSolo`, contiguous and append-only (the SDK mirror depends on the
+ 	/// numbering, so new operations must be appended, never inserted). Returns `None`
+ 	/// for any value outside that range; the FFI entry point turns that into an error
+ 	/// result instead of dispatching.
+@@ -184,6 +185,7 @@ impl QuercusEditOp {
+ 			72 => Self::SwitchMulticam,
+ 			73 => Self::CreateMulticamSequence,
+ 			74 => Self::CreateNode,
++			75 => Self::SetTrackSolo,
+ 			_ => return None,
+ 		})
+ 	}
+diff --git a/crates/quercus-engine/src/editor_dispatch/abi/command.rs b/crates/quercus-engine/src/editor_dispatch/abi/command.rs
+index e0da4a3..0beaaae 100644
+--- a/crates/quercus-engine/src/editor_dispatch/abi/command.rs
++++ b/crates/quercus-engine/src/editor_dispatch/abi/command.rs
+@@ -45,6 +45,10 @@ pub(super) fn command(op: QuercusEditOp, p: &QuercusEditParams) -> Result<EditCo
+ 			track: p.a,
+ 			muted: p.enabled,
+ 		},
++		QuercusEditOp::SetTrackSolo => EditCommand::SetTrackSolo {
++			track: p.a,
++			solo: p.enabled,
++		},
+ 		QuercusEditOp::SetTrackLocked => EditCommand::SetTrackLocked {
+ 			track: p.a,
+ 			locked: p.enabled,
+diff --git a/crates/quercus-engine/src/editor_dispatch/command.rs b/crates/quercus-engine/src/editor_dispatch/command.rs
+index aa346e0..8f3b072 100644
+--- a/crates/quercus-engine/src/editor_dispatch/command.rs
++++ b/crates/quercus-engine/src/editor_dispatch/command.rs
+@@ -29,6 +29,10 @@ pub enum EditCommand {
+ 		track: u64,
+ 		muted: bool,
+ 	},
++	SetTrackSolo {
++		track: u64,
++		solo: bool,
++	},
+ 	SetTrackLocked {
+ 		track: u64,
+ 		locked: bool,
+diff --git a/crates/quercus-engine/src/editor_dispatch/execute.rs b/crates/quercus-engine/src/editor_dispatch/execute.rs
+index cf20352..c5c7afb 100644
+--- a/crates/quercus-engine/src/editor_dispatch/execute.rs
++++ b/crates/quercus-engine/src/editor_dispatch/execute.rs
+@@ -101,6 +101,9 @@ pub(crate) fn execute(
+ 		EditCommand::SetTrackMuted { track, muted } => {
+ 			empty(ops::set_track_muted(project, id(track)?, muted))
+ 		}
++		EditCommand::SetTrackSolo { track, solo } => {
++			empty(ops::set_track_solo(project, id(track)?, solo))
++		}
+ 		EditCommand::SetTrackLocked { track, locked } => {
+ 			empty(ops::set_track_locked(project, id(track)?, locked))
+ 		}
+diff --git a/crates/quercus-engine/src/node.rs b/crates/quercus-engine/src/node.rs
+index 0ba50e1..8705979 100644
+--- a/crates/quercus-engine/src/node.rs
++++ b/crates/quercus-engine/src/node.rs
+@@ -3804,6 +3804,34 @@ pub unsafe extern "C" fn quercus_track_muted(project: *const ProjectHandle, id:
+ 		.unwrap_or(false)
+ }
+ 
++/// Whether the track is soloed.
++///
++/// Soloed audio tracks isolate playback and export to the unmuted soloed
++/// tracks when any audio track in the sequence is soloed. Muted still takes
++/// precedence over solo.
++///
++/// # Returns
++///
++/// `false` for a null handle, an unknown/stale token, or a non-track node —
++/// which is also the value for a non-soloed track. Pair with
++/// `quercus_track_muted` and `quercus_track_locked`.
++///
++/// # Safety
++///
++/// `project` must be null or a live handle owned by the caller for the duration
++/// of the call.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn quercus_track_solo(project: *const ProjectHandle, id: u64) -> bool {
++	node_id(id)
++		.and_then(|id| {
++			with_project(project, |p| {
++				behavior_as::<TrackBehavior>(p, id).map(|t| t.solo)
++			})
++			.flatten()
++		})
++		.unwrap_or(false)
++}
++
+ /// Whether the track is locked.
+ ///
+ /// The flag is the editing guard read by the timeline operations
+@@ -4190,11 +4218,13 @@ mod persist_tests {
+ 					.expect("track behavior");
+ 				track_behavior.height = 77.0;
+ 				track_behavior.muted = true;
++				track_behavior.solo = true;
+ 				track_behavior.locked = true;
+ 			});
+ 			assert_eq!(quercus_sequence_interlaced(project, sequence), 1);
+ 			assert_eq!(quercus_track_height(project, track), 77.0);
+ 			assert!(quercus_track_muted(project, track));
++			assert!(quercus_track_solo(project, track));
+ 			assert!(quercus_track_locked(project, track));
+ 
+ 			assert!(quercus_project_set_setting(
+diff --git a/crates/quercus-engine/src/preview_audio.rs b/crates/quercus-engine/src/preview_audio.rs
+index 53cf461..c77ddbf 100644
+--- a/crates/quercus-engine/src/preview_audio.rs
++++ b/crates/quercus-engine/src/preview_audio.rs
+@@ -223,11 +223,13 @@ fn footage_of(project: &Project, clip: NodeId) -> Option<&FootageBehavior> {
+ /// track lists.
+ ///
+ /// `project` supplies the graph; `sequence` must be a sequence node (any other
+-/// node yields an empty vector). Only audio track lists are walked; muted
+-/// tracks, clips entirely outside `range` (no time overlap) and clips whose
+-/// footage cannot be resolved are skipped. Each surviving clip carries its
+-/// timeline in/out, media in point, gain/pan/fades and audio effects, with the
+-/// preview media chosen by [`preview_media`].
++/// node yields an empty vector). Only audio track lists are walked; when any
++/// audio track has `solo == true`, only unmuted soloed tracks contribute,
++/// otherwise all unmuted audio tracks contribute (`muted` always takes
++/// precedence over `solo`). Clips entirely outside `range` (no time overlap)
++/// and clips whose footage cannot be resolved are skipped. Each surviving clip
++/// carries its timeline in/out, media in point, gain/pan/fades and audio
++/// effects, with the preview media chosen by [`preview_media`].
+ ///
+ /// # Returns
+ ///
+@@ -242,6 +244,7 @@ fn audio_montage(project: &Project, sequence: NodeId, range: TimeRange) -> Vec<M
+ 	else {
+ 		return Vec::new();
+ 	};
++	let any_solo = quercus_node::track::any_audio_track_solo(&project.graph, &sequence.track_lists);
+ 	let mut clips = Vec::new();
+ 	for list_id in &sequence.track_lists {
+ 		let Some(list) = project
+@@ -264,7 +267,7 @@ fn audio_montage(project: &Project, sequence: NodeId, range: TimeRange) -> Vec<M
+ 			else {
+ 				continue;
+ 			};
+-			if track.muted {
++			if !quercus_node::track::is_audio_track_audible(track.muted, track.solo, any_solo) {
+ 				continue;
+ 			}
+ 			for block_id in &track.blocks {
+@@ -432,3 +435,145 @@ pub(crate) fn render_sequence_audio(
+ 	};
+ 	render_audio(project, sequence, range, sample_rate, channel_layout)
+ }
++
++#[cfg(test)]
++mod tests {
++	use super::*;
++	use quercus_core::Rational;
++	use quercus_node::footage::StreamInfo;
++
++	fn setup_two_track_project() -> (sync::Arc<sync::Mutex<Project>>, NodeId, NodeId, NodeId) {
++		let project_ref = Project::new();
++		let (sequence, track1, track2) = {
++			let mut project = project_ref.lock().unwrap();
++			let (sc, sb) = SequenceBehavior::create();
++			let sequence = project.graph.add_node(sc, sb);
++			let (lc, lb) = TrackListBehavior::create();
++			let list = project.graph.add_node(lc, lb);
++			let (t1c, t1b) = TrackBehavior::create();
++			let track1 = project.graph.add_node(t1c, t1b);
++			let (t2c, t2b) = TrackBehavior::create();
++			let track2 = project.graph.add_node(t2c, t2b);
++
++			let add_clip = |project: &mut Project, track: NodeId, name: &str| {
++				let (fc, fb) = FootageBehavior::create();
++				let footage = project.graph.add_node(fc, fb);
++				if let Some(f) = project
++					.graph
++					.get_mut(footage)
++					.and_then(|e| e.behavior.as_any_mut())
++					.and_then(|a| a.downcast_mut::<FootageBehavior>())
++				{
++					f.filename = name.to_string();
++					f.streams.push(StreamInfo {
++						index: 1,
++						is_video: false,
++						video: None,
++						audio: None,
++						duration: Rational::new(5, 1),
++					});
++				}
++				let (cc, cb) = quercus_node::block::clip_create();
++				let clip = project.graph.add_node(cc, cb);
++				if let Some(c) = project
++					.graph
++					.get_mut(clip)
++					.and_then(|e| e.behavior.as_any_mut())
++					.and_then(|a| a.downcast_mut::<ClipBlockBehavior>())
++				{
++					c.core.range = TimeRange::new(Rational::new(0, 1), Rational::new(2, 1));
++				}
++				let _ = project.graph.connect(
++					footage,
++					clip,
++					quercus_node::block::clip_input::TEXTURE_INPUT,
++					-1,
++				);
++				if let Some(t) = project
++					.graph
++					.get_mut(track)
++					.and_then(|e| e.behavior.as_any_mut())
++					.and_then(|a| a.downcast_mut::<TrackBehavior>())
++				{
++					t.blocks.push(clip);
++				}
++			};
++
++			for (track, name) in [(track1, "track1.wav"), (track2, "track2.wav")] {
++				if let Some(t) = project
++					.graph
++					.get_mut(track)
++					.and_then(|e| e.behavior.as_any_mut())
++					.and_then(|a| a.downcast_mut::<TrackBehavior>())
++				{
++					t.kind = TrackType::Audio;
++				}
++				add_clip(&mut project, track, name);
++			}
++			if let Some(l) = project
++				.graph
++				.get_mut(list)
++				.and_then(|e| e.behavior.as_any_mut())
++				.and_then(|a| a.downcast_mut::<TrackListBehavior>())
++			{
++				l.kind = TrackType::Audio;
++				l.tracks = vec![track1, track2];
++			}
++			if let Some(s) = project
++				.graph
++				.get_mut(sequence)
++				.and_then(|e| e.behavior.as_any_mut())
++				.and_then(|a| a.downcast_mut::<SequenceBehavior>())
++			{
++				s.track_lists = vec![list];
++			}
++			(sequence, track1, track2)
++		};
++		(project_ref, sequence, track1, track2)
++	}
++
++	#[test]
++	fn audio_montage_respects_solo_and_mute_precedence() {
++		let (project_ref, sequence, track1, track2) = setup_two_track_project();
++		let range = TimeRange::new(Rational::new(0, 1), Rational::new(2, 1));
++		let names = || -> Vec<String> {
++			let p = project_ref.lock().unwrap();
++			audio_montage(&p, sequence, range)
++				.into_iter()
++				.map(|c| c.filename)
++				.collect()
++		};
++		let set_flags = |id: NodeId, muted: bool, solo: bool| {
++			let mut p = project_ref.lock().unwrap();
++			let t = p
++				.graph
++				.get_mut(id)
++				.unwrap()
++				.behavior
++				.as_any_mut()
++				.unwrap()
++				.downcast_mut::<TrackBehavior>()
++				.unwrap();
++			t.muted = muted;
++			t.solo = solo;
++		};
++
++		// No solo: both unmuted tracks play; muting track1 drops only track1.
++		assert_eq!(names(), vec!["track1.wav", "track2.wav"]);
++		set_flags(track1, true, false);
++		assert_eq!(names(), vec!["track2.wav"]);
++
++		// Solo track1 while track2 is unmuted: only track1 plays if unmuted.
++		set_flags(track1, false, true);
++		assert_eq!(names(), vec!["track1.wav"]);
++
++		// Multiple solos: both unmuted soloed tracks play.
++		set_flags(track2, false, true);
++		assert_eq!(names(), vec!["track1.wav", "track2.wav"]);
++
++		// Muted overrides solo, while solo mode still silences unsoloed track2.
++		set_flags(track2, false, false);
++		set_flags(track1, true, true);
++		assert!(names().is_empty());
++	}
++}
+diff --git a/crates/quercus-node/src/track.rs b/crates/quercus-node/src/track.rs
+index 129dcf1..23ec641 100644
+--- a/crates/quercus-node/src/track.rs
++++ b/crates/quercus-node/src/track.rs
+@@ -69,6 +69,8 @@ pub struct TrackBehavior {
+ 	pub blocks: Vec<NodeId>,
+ 	/// Muted flag.
+ 	pub muted: bool,
++	/// Solo flag (audio tracks).
++	pub solo: bool,
+ 	/// Locked flag.
+ 	pub locked: bool,
+ 	/// Height in internal units (C++ `track_height_`).
+@@ -126,14 +128,15 @@ impl TrackBehavior {
+ 	/// New track of the given type.
+ 	///
+ 	/// `kind` sets the media type. The track starts empty: no blocks, not
+-	/// muted, not locked, [`DEFAULT_HEIGHT_INTERNAL`] high, index 0 and not
+-	/// attached to a track list (the owning list sets `index` and
++	/// muted, not soloed, not locked, [`DEFAULT_HEIGHT_INTERNAL`] high, index 0
++	/// and not attached to a track list (the owning list sets `index` and
+ 	/// `track_list` when it inserts the track).
+ 	pub fn new(kind: TrackType) -> Self {
+ 		TrackBehavior {
+ 			kind,
+ 			blocks: Vec::new(),
+ 			muted: false,
++			solo: false,
+ 			locked: false,
+ 			height: DEFAULT_HEIGHT_INTERNAL,
+ 			index: 0,
+@@ -424,6 +427,7 @@ impl NodeBehavior for TrackBehavior {
+ 			kind: self.kind,
+ 			blocks: self.blocks.clone(),
+ 			muted: self.muted,
++			solo: self.solo,
+ 			locked: self.locked,
+ 			height: self.height,
+ 			index: self.index,
+@@ -439,6 +443,7 @@ impl NodeBehavior for TrackBehavior {
+ 		writer.text_element("type", &self.kind.to_c().to_string());
+ 		writer.text_element("index", &self.index.to_string());
+ 		writer.text_element("muted", if self.muted { "1" } else { "0" });
++		writer.text_element("solo", if self.solo { "1" } else { "0" });
+ 		writer.text_element("locked", if self.locked { "1" } else { "0" });
+ 		writer.text_element("height", &format!("{}", self.height));
+ 		if let Some(tl) = self.track_list {
+@@ -479,6 +484,7 @@ impl NodeBehavior for TrackBehavior {
+ 						.unwrap_or(self.index)
+ 				}
+ 				"muted" => self.muted = reader.read_element_text().trim() == "1",
++				"solo" => self.solo = reader.read_element_text().trim() == "1",
+ 				"locked" => self.locked = reader.read_element_text().trim() == "1",
+ 				"height" => {
+ 					self.height = reader
+@@ -620,3 +626,64 @@ pub trait TrackRange {
+ 	/// Total length of `track`.
+ 	fn length(&self, track: NodeId) -> quercus_core::Rational;
+ }
++
++/// Whether any audio track in `track_lists` has `solo == true`.
++pub fn any_audio_track_solo(graph: &crate::graph::Graph, track_lists: &[NodeId]) -> bool {
++	track_lists.iter().filter(|id| id.valid()).any(|list_id| {
++		let Some(list) = graph
++			.get(*list_id)
++			.and_then(|entry| entry.behavior.as_any())
++			.and_then(|behavior| behavior.downcast_ref::<TrackListBehavior>())
++		else {
++			return false;
++		};
++		list.kind == TrackType::Audio
++			&& list.tracks.iter().any(|track_id| {
++				graph
++					.get(*track_id)
++					.and_then(|entry| entry.behavior.as_any())
++					.and_then(|behavior| behavior.downcast_ref::<TrackBehavior>())
++					.is_some_and(|track| track.solo)
++			})
++	})
++}
++
++/// Whether an audio track contributes to the mix given whether any audio
++/// track in the sequence is soloed.
++///
++/// Solo/mute precedence:
++/// - A muted track is always silent, even when also soloed (`muted` overrides `solo`).
++/// - When one or more audio tracks in the sequence have `solo == true` (`any_solo`),
++///   only unmuted soloed tracks contribute.
++/// - When no audio track is soloed (`!any_solo`), all unmuted tracks contribute.
++pub fn is_audio_track_audible(muted: bool, solo: bool, any_solo: bool) -> bool {
++	!muted && (!any_solo || solo)
++}
++
++#[cfg(test)]
++mod tests {
++	use super::is_audio_track_audible;
++
++	#[test]
++	fn audio_track_audibility_truth_table() {
++		let cases = [
++			// (muted, solo, any_solo, expected)
++			(false, false, false, true),
++			(true, false, false, false),
++			(false, false, true, false),
++			(true, false, true, false),
++			(false, true, true, true),
++			(true, true, true, false),
++			// Degenerate inputs where solo=true is passed with any_solo=false.
++			(false, true, false, true),
++			(true, true, false, false),
++		];
++		for (muted, solo, any_solo, expected) in cases {
++			assert_eq!(
++				is_audio_track_audible(muted, solo, any_solo),
++				expected,
++				"muted={muted}, solo={solo}, any_solo={any_solo}"
++			);
++		}
++	}
++}
+diff --git a/crates/quercus-node/tests/serializer_test.rs b/crates/quercus-node/tests/serializer_test.rs
+index 975e020..59e9013 100644
+--- a/crates/quercus-node/tests/serializer_test.rs
++++ b/crates/quercus-node/tests/serializer_test.rs
+@@ -409,6 +409,7 @@ fn build_full_project() -> std::sync::Arc<std::sync::Mutex<quercus_node::project
+ 		let mut behavior = TrackBehavior::new(TrackType::Audio);
+ 		behavior.track_list = Some(alist_id);
+ 		behavior.index = 0;
++		behavior.solo = true;
+ 		behavior.locked = true;
+ 		p.graph.add_node(NodeCore::new(), Box::new(behavior))
+ 	};
+@@ -701,6 +702,7 @@ fn assert_full_roundtrip_fields(
+ 		.unwrap();
+ 	assert_eq!(l_t.kind, TrackType::Video, "video track kind");
+ 	assert_eq!(l_t.muted, o_t.muted, "video track muted");
++	assert_eq!(l_t.solo, o_t.solo, "video track solo");
+ 	assert_eq!(l_t.locked, o_t.locked, "video track locked");
+ 	assert_eq!(l_t.height, o_t.height, "video track height");
+ 	assert_eq!(l_t.index, o_t.index, "video track index");
+@@ -837,6 +839,7 @@ fn assert_full_roundtrip_fields(
+ 		.and_then(|a| a.downcast_ref::<TrackBehavior>())
+ 		.unwrap();
+ 	assert_eq!(l_at.kind, TrackType::Audio, "audio track kind");
++	assert_eq!(l_at.solo, o_at.solo, "audio track solo");
+ 	assert_eq!(l_at.locked, o_at.locked, "audio track locked");
+ 	assert_eq!(l_at.track_list, Some(l_alist), "audio track list backref");
+ 	assert_eq!(
+@@ -1579,3 +1582,65 @@ fn link_round_trip_survives_identity_shift() {
+ 		"the link survives symmetrically"
+ 	);
+ }
++
++#[test]
++fn track_without_solo_element_defaults_solo_to_false() {
++	use quercus_node::node::NodeCore;
++	use quercus_node::project::Project;
++	use quercus_node::track::{TrackBehavior, TrackListBehavior, TrackType};
++
++	let project = Project::new();
++	{
++		let mut p = project.lock().unwrap();
++		p.initialize().unwrap();
++		let (seq_core, seq_behavior) = quercus_node::sequence::SequenceBehavior::create();
++		let seq_id = p.graph.add_node(seq_core, seq_behavior);
++		let mut list_behavior = TrackListBehavior::new(TrackType::Audio);
++		list_behavior.sequence = Some(seq_id);
++		let list_id = p.graph.add_node(NodeCore::new(), Box::new(list_behavior));
++		let mut track_behavior = TrackBehavior::new(TrackType::Audio);
++		track_behavior.track_list = Some(list_id);
++		let track_id = p.graph.add_node(NodeCore::new(), Box::new(track_behavior));
++		p.graph
++			.get_mut(seq_id)
++			.unwrap()
++			.behavior
++			.as_any_mut()
++			.unwrap()
++			.downcast_mut::<quercus_node::sequence::SequenceBehavior>()
++			.unwrap()
++			.track_lists = vec![list_id];
++		p.graph
++			.get_mut(list_id)
++			.unwrap()
++			.behavior
++			.as_any_mut()
++			.unwrap()
++			.downcast_mut::<TrackListBehavior>()
++			.unwrap()
++			.tracks = vec![track_id];
++	}
++
++	let xml = {
++		let p = project.lock().unwrap();
++		quercus_node::serializer::save(&p).unwrap()
++	};
++	let legacy_xml = xml.replace("<solo>0</solo>", "");
++	assert!(!legacy_xml.contains("<solo>"));
++
++	let loaded = quercus_node::serializer::load(&legacy_xml).unwrap();
++	let l = loaded.lock().unwrap();
++	let loaded_track = l
++		.graph
++		.node_ids()
++		.into_iter()
++		.find_map(|id| {
++			l.graph
++				.get(id)?
++				.behavior
++				.as_any()?
++				.downcast_ref::<TrackBehavior>()
++		})
++		.expect("loaded track");
++	assert!(!loaded_track.solo);
++}
+diff --git a/crates/quercus-task/src/render.rs b/crates/quercus-task/src/render.rs
+index 8d28f56..b65c934 100644
+--- a/crates/quercus-task/src/render.rs
++++ b/crates/quercus-task/src/render.rs
+@@ -557,8 +557,11 @@ impl RenderTask {
+ 	/// entries for the audio mixer.
+ 	///
+ 	/// Walks `sequence`'s track lists, keeps only `TrackType::Audio` lists,
+-	/// skips muted tracks, and emits one [`MontageClip`] per block whose
+-	/// half-open `[in, out)` range contains `time`. Each clip is resolved
++	/// applies solo/mute filtering (when any audio track is soloed, only
++	/// unmuted soloed tracks contribute; otherwise all unmuted tracks
++	/// contribute, so `muted` overrides `solo`), and emits one [`MontageClip`]
++	/// per block whose half-open `[in, out)` range contains `time`. Each clip
++	/// is resolved
+ 	/// through [`find_input_footage`] and [`RenderTask::audio_media`]: the
+ 	/// proxy file with stream 1 when proxy media is enabled and ready and
+ 	/// carries audio, otherwise the original filename with stream 0. Audio
+@@ -590,8 +593,9 @@ impl RenderTask {
+ 	/// montage must contain every clip overlapping that range. Filtering on
+ 	/// the range start alone dropped every clip that begins after it: in an
+ 	/// export starting at 0 only the clips playing at 0 s were mixed, and
+-	/// audio placed later came out silent. The preview path
+-	/// (`preview_audio::audio_montage`) already filters on overlap.
++	/// audio placed later came out silent. Solo/mute filtering matches
++	/// `preview_audio::audio_montage`: when any audio track is soloed, only
++	/// unmuted soloed tracks contribute (`muted` overrides `solo`).
+ 	fn audio_montage_in(
+ 		project: &ProjectRef,
+ 		sequence: id::NodeId,
+@@ -609,6 +613,7 @@ impl RenderTask {
+ 		else {
+ 			return Vec::new();
+ 		};
++		let any_solo = quercus_node::track::any_audio_track_solo(&guard.graph, &seq.track_lists);
+ 		let mut montage = Vec::new();
+ 		for list_id in seq.track_lists.iter().filter(|i| i.valid()) {
+ 			let Some(le) = guard.graph.get(*list_id) else {
+@@ -635,7 +640,7 @@ impl RenderTask {
+ 				else {
+ 					continue;
+ 				};
+-				if track.muted {
++				if !quercus_node::track::is_audio_track_audible(track.muted, track.solo, any_solo) {
+ 					continue;
+ 				}
+ 				for block_id in &track.blocks {
+@@ -1619,6 +1624,99 @@ mod audio_export_tests {
+ 		assert!(RenderTask::audio_montage(&project, sequence, Rational::new(1, 1)).is_empty());
+ 	}
+ 
++	#[test]
++	fn audio_montage_respects_solo_and_mute_precedence() {
++		let project = project();
++		let (sequence, track1) = sequence_with_track(&project, TrackType::Audio);
++		let track2 = {
++			let (core, behavior) = quercus_node::track::TrackBehavior::create();
++			let id = project.lock().unwrap().graph.add_node(core, behavior);
++			let mut guard = project.lock().unwrap();
++			guard
++				.graph
++				.get_mut(id)
++				.unwrap()
++				.behavior
++				.as_any_mut()
++				.unwrap()
++				.downcast_mut::<TrackBehavior>()
++				.unwrap()
++				.kind = TrackType::Audio;
++			let list_id = guard
++				.graph
++				.get(sequence)
++				.unwrap()
++				.behavior
++				.as_any()
++				.unwrap()
++				.downcast_ref::<SequenceBehavior>()
++				.unwrap()
++				.track_lists[0];
++			guard
++				.graph
++				.get_mut(list_id)
++				.unwrap()
++				.behavior
++				.as_any_mut()
++				.unwrap()
++				.downcast_mut::<TrackListBehavior>()
++				.unwrap()
++				.tracks
++				.push(id);
++			id
++		};
++		let f1 = footage_with_streams(&project, "a1.mp4");
++		let f2 = footage_with_streams(&project, "a2.mp4");
++		let span = TimeRange::new(Rational::new(0, 1), Rational::new(2, 1));
++		clip_on(&project, f1, track1, span);
++		clip_on(&project, f2, track2, span);
++
++		let set_flags = |id: NodeId, muted: bool, solo: bool| {
++			let mut guard = project.lock().unwrap();
++			let t = guard
++				.graph
++				.get_mut(id)
++				.unwrap()
++				.behavior
++				.as_any_mut()
++				.unwrap()
++				.downcast_mut::<TrackBehavior>()
++				.unwrap();
++			t.muted = muted;
++			t.solo = solo;
++		};
++		let names = || -> Vec<String> {
++			RenderTask::audio_montage_in(
++				&project,
++				sequence,
++				Rational::new(0, 1),
++				Rational::new(2, 1),
++			)
++			.into_iter()
++			.map(|clip| clip.filename)
++			.collect()
++		};
++
++		// No solo: unmuted tracks contribute, muted track skipped.
++		assert_eq!(names(), vec!["a1.mp4", "a2.mp4"]);
++		set_flags(track1, true, false);
++		assert_eq!(names(), vec!["a2.mp4"]);
++
++		// Single solo: only soloed track contributes.
++		set_flags(track1, false, true);
++		assert_eq!(names(), vec!["a1.mp4"]);
++
++		// Multiple solos: all unmuted soloed tracks contribute.
++		set_flags(track2, false, true);
++		assert_eq!(names(), vec!["a1.mp4", "a2.mp4"]);
++
++		// Solo + muted on track1 while track2 is unsoloed: mute overrides solo
++		// and solo mode keeps track2 silenced, producing an empty montage.
++		set_flags(track2, false, false);
++		set_flags(track1, true, true);
++		assert!(names().is_empty());
++	}
++
+ 	#[test]
+ 	fn video_montage_skips_muted_tracks_and_video_length_ignores_audio() {
+ 		let project = project();
+diff --git a/docs/c-api/reference.md b/docs/c-api/reference.md
+index 2824dcb..50e5fea 100644
+--- a/docs/c-api/reference.md
++++ b/docs/c-api/reference.md
+@@ -5,9 +5,9 @@
+ | Property | Value |
+ | --- | --- |
+ | Source header | `crates/quercus-engine/include/quercus_engine.h` |
+-| Header SHA-256 | `2633242a2678bcab55740610d2337678fee87340c7bc2fec123ef4806946b1bc` |
+-| Header lines | 1593 |
+-| Functions | 748 |
++| Header SHA-256 | `77a36b228938316d8a113afc94948cedd0eb25bbc593535c220f170240d7033a` |
++| Header lines | 1595 |
++| Functions | 749 |
+ | Modules | 26 |
+ | Named POD structs | 61 |
+ | Additional inline structs | 1 (`QuercusMat3`) |
+@@ -44,7 +44,7 @@ python3 tooling/gen_c_header.py --check     # verify the source header
+ | [`project`](#module-project) | 28 |
+ | [`footage`](#module-footage) | 13 |
+ | [`sequence`](#module-sequence) | 10 |
+-| [`track`](#module-track) | 17 |
++| [`track`](#module-track) | 18 |
+ | [`tracklist`](#module-tracklist) | 3 |
+ | [`block`](#module-block) | 20 |
+ | [`effect`](#module-effect) | 18 |
+@@ -65,7 +65,7 @@ python3 tooling/gen_c_header.py --check     # verify the source header
+ | [`generator`](#module-generator) | 1 |
+ | [`folder`](#module-folder) | 3 |
+ | [`video`](#module-video) | 5 |
+-| **Total** | **748** |
++| **Total** | **749** |
+ 
+ ## Enums (15)
+ 
+@@ -316,6 +316,7 @@ typedef uint32_t QuercusEditOp;
+ #define QUERCUS_EDITOP_SWITCHMULTICAM 72U
+ #define QUERCUS_EDITOP_CREATEMULTICAMSEQUENCE 73U
+ #define QUERCUS_EDITOP_CREATENODE 74U
++#define QUERCUS_EDITOP_SETTRACKSOLO 75U
+ ```
+ 
+ ### `RetrieveAudioStatus`
+@@ -2581,7 +2582,7 @@ uint64_t quercus_sequence_track_list_at(const void* project, uint64_t id, int32_
+ int32_t quercus_sequence_track_list_count(const void* project, uint64_t id);
+ ```
+ <a id="module-track"></a>
+-## Module: `track` (17 functions)
++## Module: `track` (18 functions)
+ 
+ ### `quercus_track_add` — Adds a track to the sequence's list of the given media kind (`TrackType` code; 0 = video, 1 = audio, 2 = subtitle). Undoable.
+ ```c
+@@ -2651,6 +2652,10 @@ bool quercus_track_replace_block(const void* project, uint64_t track, uint64_t o
+ ```c
+ bool quercus_track_ripple_remove_block(const void* project, uint64_t track, uint64_t block);
+ ```
++### `quercus_track_solo` — Whether the track's solo flag is set on an audio track.
++```c
++bool quercus_track_solo(const void* project, uint64_t id);
++```
+ <a id="module-tracklist"></a>
+ ## Module: `tracklist` (3 functions)
+ 
+@@ -4577,6 +4582,6 @@ Summaries are harvested from contiguous `///` blocks in the Rust SDK by matching
+ 
+ | Item | Documented | Total |
+ | --- | ---: | ---: |
+-| Functions (Rust SDK summary) | 681 | 748 |
+-| Functions (neutral fallback) | 67 | 748 |
++| Functions (Rust SDK summary) | 682 | 749 |
++| Functions (neutral fallback) | 67 | 749 |
+ | Types and callbacks (Rust SDK summary) | 67 | 90 |
+diff --git a/tooling/gen_c_api_docs.py b/tooling/gen_c_api_docs.py
+index 95b3656..bd80a4b 100644
+--- a/tooling/gen_c_api_docs.py
++++ b/tooling/gen_c_api_docs.py
+@@ -39,7 +39,7 @@ OUTPUT = ROOT / "docs" / "c-api" / "reference.md"
+ # Counts asserted by the header's own provenance line and by the task that
+ # introduced this reference. Any drift means either the header or this parser
+ # is wrong; fail loudly instead of publishing an incomplete reference.
+-EXPECTED_FUNCTIONS = 748
++EXPECTED_FUNCTIONS = 749
+ EXPECTED_NAMED_STRUCTS = 61
+ EXPECTED_ENUMS = 15
+ EXPECTED_CALLBACKS = 13
+-- 
+2.56.0.windows.4
+

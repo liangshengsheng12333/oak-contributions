@@ -1,0 +1,1106 @@
+From d0636a0a9d2402d3d22610315df16389b56c99ff Mon Sep 17 00:00:00 2001
+From: liangsheng12333 <liangshengsheng06@gmail.com>
+Date: Thu, 3 Dec 2026 23:09:04 +0800
+Subject: [PATCH] test(audio): add E2E audio regression suite and fix
+ export/resampling bugs (#46)
+
+---
+ crates/quercus-codec/src/ffmpeg.rs          | 152 +++--
+ crates/quercus-codec/src/ffmpeg/tests.rs    | 101 ++++
+ crates/quercus-engine-rs/tests/audio_e2e.rs | 633 ++++++++++++++++++++
+ crates/quercus-render/src/eval/tests.rs     |   8 +-
+ crates/quercus-task/src/export.rs           |   6 +
+ crates/quercus-task/src/render.rs           |  17 +-
+ 6 files changed, 851 insertions(+), 66 deletions(-)
+ create mode 100644 crates/quercus-engine-rs/tests/audio_e2e.rs
+
+diff --git a/crates/quercus-codec/src/ffmpeg.rs b/crates/quercus-codec/src/ffmpeg.rs
+index ee3e098..0165bb6 100644
+--- a/crates/quercus-codec/src/ffmpeg.rs
++++ b/crates/quercus-codec/src/ffmpeg.rs
+@@ -224,6 +224,18 @@ fn channel_layout_from_mask(mask: u64) -> ChannelLayout {
+ 	})
+ }
+ 
++/// Resolve an FFmpeg stream's channel-layout bitmask, falling back to a default
++/// mask from the channel count when containers like RIFF/WAV report an
++/// unspecified layout (`bits() == 0`).
++fn channel_layout_mask(raw: sys::AVChannelLayout) -> u64 {
++	let layout = ChannelLayout::from(raw);
++	if layout.bits() == 0 && layout.channels() > 0 {
++		ChannelLayout::default(layout.channels()).bits()
++	} else {
++		layout.bits()
++	}
++}
++
+ /// Convert a raw `AVSampleFormat` discriminant (as stored in
+ /// `AVCodecParameters.format`) into an ffmpeg [`Sample`].
+ ///
+@@ -1012,7 +1024,7 @@ impl DecoderState {
+ 			let raw = unsafe { params.as_ptr() };
+ 			input_sample_format = sample_from_raw(unsafe { (*raw).format });
+ 			input_sample_rate = unsafe { (*raw).sample_rate }.max(0) as u32;
+-			input_channel_layout_mask = unsafe { ChannelLayout::from((*raw).ch_layout) }.bits();
++			input_channel_layout_mask = channel_layout_mask(unsafe { (*raw).ch_layout });
+ 		}
+ 
+ 		let opened = match hw_opened {
+@@ -1857,7 +1869,10 @@ impl DecoderState {
+ 		let contiguous = self
+ 			.audio
+ 			.as_ref()
+-			.map(|a| a.contiguous_end_sample == Some(start_sample))
++			.map(|a| {
++				a.contiguous_end_sample == Some(start_sample)
++					&& a.carry_format == (sample_rate as u32, channel_layout)
++			})
+ 			.unwrap_or(false);
+ 		if !contiguous {
+ 			// Seek to just before the range start.
+@@ -1870,15 +1885,15 @@ impl DecoderState {
+ 		// it belongs exactly at this chunk's start (the anchored grid
+ 		// makes positions exact). A stale or format-mismatched carry is
+ 		// discarded (a pre-seek carry was already cleared by seek()).
++		let dest_frames = (dest.len() / dst_channels) as i64;
+ 		let mut carried_frames: i64 = 0;
+-		{
++		let valid_continuation = {
+ 			let a = self.audio.as_mut().expect("audio session");
+ 			let valid = contiguous
+ 				&& a.carry_format == (sample_rate as u32, channel_layout)
+ 				&& a.carry_start == start_sample;
+ 			if valid && !a.carry.is_empty() {
+-				let dest_frames = dest.len() / dst_channels;
+-				let n_frames = (a.carry.len() / dst_channels).min(dest_frames);
++				let n_frames = (a.carry.len() / dst_channels).min(dest_frames as usize);
+ 				dest[..n_frames * dst_channels]
+ 					.copy_from_slice(&a.carry[..n_frames * dst_channels]);
+ 				carried_frames = n_frames as i64;
+@@ -1889,7 +1904,12 @@ impl DecoderState {
+ 			} else {
+ 				a.carry.clear();
+ 			}
+-		}
++			if dest_frames > 0 && carried_frames >= dest_frames {
++				a.contiguous_end_sample = Some(start_sample + dest_frames);
++				return Ok(RetrieveAudioStatus::Success);
++			}
++			valid
++		};
+ 
+ 		// The fill+decode+flush body runs in a closure so the success path
+ 		// can record the chunk's end sample (continuity) and an error path
+@@ -1916,18 +1936,18 @@ impl DecoderState {
+ 			};
+ 			let stream_time_base = self.stream_time_base;
+ 
+-			let mut next_sample: Option<i64> = if carried_frames > 0 {
++			let mut next_sample: Option<i64> = if valid_continuation {
+ 				Some(start_sample + carried_frames)
+ 			} else {
+ 				None
+ 			};
+-			let dest_frames = (dest.len() / dst_channels) as i64;
+ 			// Overflow past this chunk's end (see AudioDecodeState::carry):
+ 			// the decoder consumes whole codec frames, so the tail of the
+ 			// last frame crossing the chunk end would otherwise be lost
+ 			// and the next chunk would start with a hole.
+ 			let mut new_carry: Vec<f32> = Vec::new();
+ 			let mut new_carry_start: i64 = start_sample + dest_frames;
++			let mut hit_eof = true;
+ 
+ 			while let Some(frame) = self.next_frame()? {
+ 				let DecodedFrame::Audio(audio) = frame else {
+@@ -1938,14 +1958,26 @@ impl DecoderState {
+ 					continue;
+ 				}
+ 				let chunk_samples = (converted.len() / dst_channels) as i64;
+-				let frame_start = match audio.pts() {
+-					Some(pts) => {
+-						let secs = quercus_rational(stream_time_base)
+-							.timestamp_to_time(pts)
+-							.to_f64();
+-						(secs * sample_rate as f64).round() as i64
++				let pts_sample = audio.pts().map(|pts| {
++					let secs = quercus_rational(stream_time_base)
++						.timestamp_to_time(pts)
++						.to_f64();
++					(secs * sample_rate as f64).round() as i64
++				});
++				let frame_start = match (next_sample, pts_sample) {
++					(Some(cursor), Some(pts)) => {
++						// Keep resampled frames contiguous across packet boundaries
++						// unless the stream PTS genuinely jumped past filter delay.
++						let max_drift = (sample_rate as i64 / 20).max(256);
++						if (pts - cursor).abs() <= max_drift {
++							cursor
++						} else {
++							pts
++						}
+ 					}
+-					None => next_sample.unwrap_or(start_sample),
++					(Some(cursor), None) => cursor,
++					(None, Some(pts)) => pts,
++					(None, None) => start_sample,
+ 				};
+ 				let offset = frame_start - start_sample;
+ 				if offset < dest_frames && offset + chunk_samples > 0 {
+@@ -1979,6 +2011,7 @@ impl DecoderState {
+ 				}
+ 				next_sample = Some(frame_start + chunk_samples);
+ 				if offset + chunk_samples >= dest_frames {
++					hit_eof = false;
+ 					break;
+ 				}
+ 			}
+@@ -1988,46 +2021,49 @@ impl DecoderState {
+ 				Some((sample_rate as u32, channel_layout, resampler));
+ 
+ 			// Flush any samples still buffered in the resampler (rate conversion
+-			// tail), appending after the last decoded sample.
+-			let resampler = self
+-				.audio
+-				.as_mut()
+-				.expect("audio session")
+-				.resampler
+-				.as_mut()
+-				.map(|r| &mut r.2)
+-				.unwrap();
+-			if let Some(flush) = flush_resampler_interleaved_f32(resampler)? {
+-				if !flush.is_empty() {
+-					let chunk_samples = (flush.len() / dst_channels) as i64;
+-					let frame_start = next_sample.unwrap_or(start_sample);
+-					let offset = frame_start - start_sample;
+-					if offset < dest_frames && offset + chunk_samples > 0 {
+-						let copy_start = offset.max(0) as usize;
+-						let copy_end = (offset + chunk_samples).min(dest_frames).max(0) as usize;
+-						if copy_end > copy_start {
+-							let src_off = (copy_start as i64 - offset) as usize * dst_channels;
+-							let n = (copy_end - copy_start) * dst_channels;
+-							let dst_off = copy_start * dst_channels;
+-							if dst_off + n <= dest.len() {
+-								dest[dst_off..dst_off + n]
+-									.copy_from_slice(&flush[src_off..src_off + n]);
++			// tail) only at real EOF, appending after the last decoded sample.
++			if hit_eof {
++				let resampler = self
++					.audio
++					.as_mut()
++					.expect("audio session")
++					.resampler
++					.as_mut()
++					.map(|r| &mut r.2)
++					.unwrap();
++				if let Some(flush) = flush_resampler_interleaved_f32(resampler)? {
++					if !flush.is_empty() {
++						let chunk_samples = (flush.len() / dst_channels) as i64;
++						let frame_start = next_sample.unwrap_or(start_sample);
++						let offset = frame_start - start_sample;
++						if offset < dest_frames && offset + chunk_samples > 0 {
++							let copy_start = offset.max(0) as usize;
++							let copy_end =
++								(offset + chunk_samples).min(dest_frames).max(0) as usize;
++							if copy_end > copy_start {
++								let src_off = (copy_start as i64 - offset) as usize * dst_channels;
++								let n = (copy_end - copy_start) * dst_channels;
++								let dst_off = copy_start * dst_channels;
++								if dst_off + n <= dest.len() {
++									dest[dst_off..dst_off + n]
++										.copy_from_slice(&flush[src_off..src_off + n]);
++								}
+ 							}
+ 						}
+-					}
+-					if offset + chunk_samples > dest_frames {
+-						let inside = (dest_frames - offset).clamp(0, chunk_samples) as usize;
+-						let pos = frame_start + inside as i64;
+-						if !new_carry.is_empty()
+-							&& pos != new_carry_start + (new_carry.len() / dst_channels) as i64
+-						{
+-							new_carry.clear();
+-							new_carry_start = pos;
+-						}
+-						if new_carry.is_empty() {
+-							new_carry_start = pos;
++						if offset + chunk_samples > dest_frames {
++							let inside = (dest_frames - offset).clamp(0, chunk_samples) as usize;
++							let pos = frame_start + inside as i64;
++							if !new_carry.is_empty()
++								&& pos != new_carry_start + (new_carry.len() / dst_channels) as i64
++							{
++								new_carry.clear();
++								new_carry_start = pos;
++							}
++							if new_carry.is_empty() {
++								new_carry_start = pos;
++							}
++							new_carry.extend_from_slice(&flush[inside * dst_channels..]);
+ 						}
+-						new_carry.extend_from_slice(&flush[inside * dst_channels..]);
+ 					}
+ 				}
+ 			}
+@@ -2864,17 +2900,7 @@ fn probe_file(filename: &str, cancelled: Option<&CancelAtom>) -> Option<FootageD
+ 					};
+ 				}
+ 				let sample_rate = unsafe { (*raw).sample_rate };
+-				let raw_layout = unsafe { ChannelLayout::from((*raw).ch_layout) };
+-				// Count-only layouts (WAV and other PCM containers report
+-				// AV_CHANNEL_ORDER_UNSPEC with a channel count but no mask)
+-				// yield a zero mask; derive a default mask from the count so
+-				// the stream stays usable (CPP-PARITY channel_layout_from_mask
+-				// fallback in the audio processors).
+-				let layout_mask = if raw_layout.bits() == 0 && raw_layout.channels() > 0 {
+-					ChannelLayout::default(raw_layout.channels()).bits()
+-				} else {
+-					raw_layout.bits()
+-				};
++				let layout_mask = channel_layout_mask(unsafe { (*raw).ch_layout });
+ 				let tb = stream.time_base();
+ 				desc.push_stream(StreamEntry::Audio(AudioParams {
+ 					sample_rate,
+diff --git a/crates/quercus-codec/src/ffmpeg/tests.rs b/crates/quercus-codec/src/ffmpeg/tests.rs
+index 3305631..7e04f61 100644
+--- a/crates/quercus-codec/src/ffmpeg/tests.rs
++++ b/crates/quercus-codec/src/ffmpeg/tests.rs
+@@ -1978,3 +1978,104 @@ fn h264_crf_and_cqp_quality_controls_file_size() {
+ 	);
+ 	assert!(prores_len > 0);
+ }
++
++#[test]
++fn retrieve_audio_resampled_chunks_stay_contiguous_and_keep_carry_remainder() {
++	let path = std::env::temp_dir().join(format!(
++		"quercuscodec_resampled_chunks_{}.mp4",
++		std::process::id()
++	));
++	let _ = std::fs::remove_file(&path);
++	crate::testmedia::write_test_clip(&path, 64, 64, 10, 10).expect("write clip");
++
++	let stream = CodecStream::with_block(path.to_string_lossy().into_owned(), 1, None);
++	let d = FFmpegDecoder::new();
++	d.open(&stream).expect("open audio");
++
++	// Pass 1: 10 contiguous 0.1s chunks resampled 48k -> 44.1k stay on 1 seek without glitches.
++	let mut full = Vec::with_capacity(44_100 * 2);
++	for i in 0..10i64 {
++		let range = TimeRange::new(Rational::new(i, 10), Rational::new(i + 1, 10));
++		let frames = ((range.out().to_f64() * 44_100.0).round()
++			- (range.in_().to_f64() * 44_100.0).round()) as usize;
++		let mut chunk = vec![0f32; frames * 2];
++		assert_eq!(
++			d.retrieve_audio(&mut chunk, &range, 44_100, 0x3).unwrap(),
++			RetrieveAudioStatus::Success
++		);
++		full.extend_from_slice(&chunk);
++	}
++	assert_eq!(d.audio_seek_count(), 1, "10 contiguous chunks must not re-seek");
++	assert_eq!(full.len(), 44_100 * 2);
++	let start = (0.05 * 44_100.0) as usize;
++	let end = (0.95 * 44_100.0) as usize;
++	let mut max_delta = 0.0f32;
++	for f in (start + 1)..end {
++		max_delta = max_delta.max((full[f * 2] - full[(f - 1) * 2]).abs());
++	}
++	assert!(
++		max_delta < 0.15,
++		"chunked 48k->44.1k resampling discontinuity: {max_delta}"
++	);
++
++	// Pass 2: short contiguous chunk smaller than `carry` returns early without clobbering remainder,
++	// and changing channel layout triggers a fresh seek instead of leaving a silence hole.
++	let mut c1 = vec![0f32; 221 * 2];
++	d.retrieve_audio(
++		&mut c1,
++		&TimeRange::new(Rational::new(0, 1), Rational::new(221, 44_100)),
++		44_100,
++		0x3,
++	)
++	.unwrap();
++	let seeks_before_carry = d.audio_seek_count();
++	let mut c2 = vec![0f32; 221 * 2];
++	d.retrieve_audio(
++		&mut c2,
++		&TimeRange::new(Rational::new(221, 44_100), Rational::new(442, 44_100)),
++		44_100,
++		0x3,
++	)
++	.unwrap();
++	let mut c3 = vec![0f32; 1764 * 2];
++	d.retrieve_audio(
++		&mut c3,
++		&TimeRange::new(Rational::new(442, 44_100), Rational::new(2206, 44_100)),
++		44_100,
++		0x3,
++	)
++	.unwrap();
++	assert_eq!(
++		d.audio_seek_count(),
++		seeks_before_carry,
++		"short carry-satisfied chunk and follower must stay contiguous"
++	);
++	let stitched: Vec<f32> = c1.iter().chain(&c2).chain(&c3).copied().collect();
++	for f in 1..2206 {
++		let d_step = (stitched[f * 2] - stitched[(f - 1) * 2]).abs();
++		assert!(
++			d_step < 0.15,
++			"short-carry boundary jump at frame {f}: {d_step}"
++		);
++	}
++
++	let mut mono_next = vec![0f32; 4410];
++	d.retrieve_audio(
++		&mut mono_next,
++		&TimeRange::new(Rational::new(2206, 44_100), Rational::new(6616, 44_100)),
++		44_100,
++		0x4,
++	)
++	.unwrap();
++	assert!(
++		d.audio_seek_count() > seeks_before_carry,
++		"changing output format at contiguous timestamp must re-seek"
++	);
++	assert!(
++		mono_next[..64].iter().any(|s| s.abs() > 1e-3),
++		"format change after carry must not leave leading silence"
++	);
++
++	d.close().expect("close");
++	let _ = std::fs::remove_file(&path);
++}
+diff --git a/crates/quercus-engine-rs/tests/audio_e2e.rs b/crates/quercus-engine-rs/tests/audio_e2e.rs
+new file mode 100644
+index 0000000..a2a79e7
+--- /dev/null
++++ b/crates/quercus-engine-rs/tests/audio_e2e.rs
+@@ -0,0 +1,633 @@
++#![cfg(any(feature = "engine-rlib", feature = "engine-cdylib"))]
++
++use quercus_engine_rs::audio::SampleFormat;
++use quercus_engine_rs::codec::{Codec, EncoderSession, EncodingParams as CodecParams, Format};
++use quercus_engine_rs::edit::EditCommand;
++use quercus_engine_rs::editor::{EditorSession, TrackKind};
++use quercus_engine_rs::node::{NodeId, Project};
++use quercus_engine_rs::preview::PreviewSession;
++use quercus_engine_rs::preview_audio::AudioBlock;
++use quercus_engine_rs::render::{RenderBackend, manager_init, manager_is_initialized};
++use quercus_engine_rs::task::{EncodingParams, TaskState, export, render_audio};
++use quercus_engine_rs::types::{Rational, TimeRange};
++use std::env;
++use std::f32::consts::TAU;
++use std::fs;
++use std::path::{Path, PathBuf};
++use std::process;
++use std::sync::Mutex;
++
++const AUDIO_VOLUME_ID: &str = "org.olivevideoeditor.Olive.volume";
++const AUDIO_PAN_ID: &str = "org.olivevideoeditor.Olive.pan";
++const AUDIO_LIMITER_ID: &str = "org.olivevideoeditor.Olive.limiter";
++
++static SERIAL: Mutex<()> = Mutex::new(());
++
++struct TempFile(PathBuf);
++
++impl Drop for TempFile {
++	fn drop(&mut self) {
++		let _ = fs::remove_file(&self.0);
++	}
++}
++
++fn temp_path(tag: &str, ext: &str) -> TempFile {
++	TempFile(env::temp_dir().join(format!(
++		"quercussdk_audio_e2e_{tag}_{}.{ext}",
++		process::id()
++	)))
++}
++
++fn init_render() {
++	if !manager_init(RenderBackend::Threads) {
++		assert!(manager_is_initialized());
++	}
++}
++
++fn one_sec() -> TimeRange {
++	TimeRange::new(Rational::new(0, 1), Rational::new(1, 1))
++}
++
++fn write_wav_fixture(
++	tag: &str,
++	sample_rate: i32,
++	channel_layout: u64,
++	freq_hz: f32,
++	amp: f32,
++) -> TempFile {
++	let file = temp_path(tag, "wav");
++	let channels = channel_layout.count_ones().max(1) as usize;
++	let mut params = CodecParams::new();
++	params
++		.set_filename(file.0.to_str().expect("utf-8 temp path"))
++		.expect("set wav filename");
++	params.format = Format::WAV as i32;
++	params.audio_enabled = 1;
++	params.audio_codec = Codec::PCM as i32;
++	params.audio_sample_rate = sample_rate;
++	params.audio_channel_layout = channel_layout;
++	params.audio_sample_format = SampleFormat::F32 as i32;
++
++	let session = EncoderSession::create(&params).expect("create wav encoder");
++	session.open().expect("open wav encoder");
++	let mut samples = Vec::with_capacity(sample_rate as usize * channels);
++	for frame in 0..sample_rate as usize {
++		let v = (frame as f32 * freq_hz * TAU / sample_rate as f32).sin() * amp;
++		for _ in 0..channels {
++			samples.push(v);
++		}
++	}
++	session
++		.write_audio(&samples, sample_rate)
++		.expect("write wav samples");
++	session.flush().expect("flush wav encoder");
++	session.close().expect("close wav encoder");
++	file
++}
++
++fn setup_audio_sequence(name: &str, media_path: &Path) -> (EditorSession, NodeId, NodeId) {
++	let session = EditorSession::new().expect("editor session");
++	let sequence = session.create_sequence(name).expect("create sequence");
++	let fps = session
++		.snapshot()
++		.sequences
++		.into_iter()
++		.find(|s| s.id == sequence)
++		.map(|s| s.frame_rate)
++		.unwrap_or(Rational::new(25, 1));
++	let one_sec_ticks = (fps.num as f64 / fps.den.max(1) as f64).round().max(1.0) as i64;
++	let footage = session
++		.project()
++		.import_footage(media_path.to_str().expect("utf-8 media path"))
++		.expect("import audio footage");
++	let clip = session
++		.execute(EditCommand::PlaceFootageClip {
++			footage,
++			kind: TrackKind::Audio,
++			track_index: 0,
++			in_ts: 0,
++			out_ts: one_sec_ticks,
++			media_in_ts: 0,
++		})
++		.expect("place audio clip")
++		.primary
++		.expect("placed clip id");
++	(session, sequence, clip)
++}
++
++fn export_audio_only(
++	project: &Project,
++	sequence: NodeId,
++	out_path: &Path,
++	format: Format,
++	codec: Codec,
++	sample_rate: i32,
++	channel_layout: u64,
++	audio_bit_rate: i64,
++) {
++	let params = EncodingParams {
++		format: format as i32,
++		video_enabled: false,
++		audio_enabled: true,
++		audio_codec: codec as i32,
++		audio_sample_rate: sample_rate,
++		audio_channel_layout: channel_layout,
++		audio_bit_rate,
++		export_length_num: 1,
++		export_length_den: 1,
++		..EncodingParams::default()
++	};
++	let task = export(
++		project,
++		sequence,
++		out_path.to_str().expect("utf-8 export path"),
++		&params,
++	)
++	.expect("start audio export task");
++	assert!(task.wait(), "audio export failed: {}", task.error());
++	assert_eq!(task.state(), TaskState::Succeeded);
++	let size = fs::metadata(out_path).expect("export file metadata").len();
++	assert!(size > 0, "exported audio file must not be empty");
++}
++
++fn render_sequence_block(
++	project: &Project,
++	sequence: NodeId,
++	rate: i32,
++	layout: u64,
++) -> AudioBlock {
++	let task = render_audio(project, sequence, one_sec(), rate, layout).expect("render_audio");
++	assert!(task.wait(), "render_audio failed: {}", task.error());
++	task.take_audio().expect("take rendered audio")
++}
++
++fn decode_audio_file(path: &Path, rate: i32, layout: u64) -> AudioBlock {
++	let project = Project::new();
++	let footage = project
++		.import_footage(path.to_str().expect("utf-8 decode path"))
++		.expect("import exported audio file");
++	let task =
++		render_audio(&project, footage, one_sec(), rate, layout).expect("decode render_audio");
++	assert!(task.wait(), "decode failed: {}", task.error());
++	task.take_audio().expect("take decoded audio")
++}
++
++fn export_and_decode_wav(
++	project: &Project,
++	sequence: NodeId,
++	tag: &str,
++	rate: i32,
++	layout: u64,
++) -> AudioBlock {
++	let wav = temp_path(tag, "wav");
++	export_audio_only(
++		project,
++		sequence,
++		&wav.0,
++		Format::WAV,
++		Codec::PCM,
++		rate,
++		layout,
++		0,
++	);
++	decode_audio_file(&wav.0, rate, layout)
++}
++
++fn frame_range(rate: i32, start_s: f64, end_s: f64) -> (usize, usize) {
++	(
++		(start_s * rate as f64).round() as usize,
++		(end_s * rate as f64).round() as usize,
++	)
++}
++
++fn channel_rms(
++	samples: &[f32],
++	channels: usize,
++	ch: usize,
++	start_frame: usize,
++	end_frame: usize,
++) -> f32 {
++	let total_frames = samples.len() / channels.max(1);
++	let start = start_frame.min(total_frames);
++	let end = end_frame.min(total_frames);
++	let count = end.saturating_sub(start).max(1) as f64;
++	let sum_sq: f64 = (start..end)
++		.map(|f| {
++			let s = samples[f * channels + ch] as f64;
++			s * s
++		})
++		.sum();
++	(sum_sq / count).sqrt() as f32
++}
++
++fn channel_peak(
++	samples: &[f32],
++	channels: usize,
++	ch: usize,
++	start_frame: usize,
++	end_frame: usize,
++) -> f32 {
++	let total_frames = samples.len() / channels.max(1);
++	let start = start_frame.min(total_frames);
++	let end = end_frame.min(total_frames);
++	(start..end).fold(0.0f32, |acc, f| acc.max(samples[f * channels + ch].abs()))
++}
++
++fn max_step_delta(
++	samples: &[f32],
++	channels: usize,
++	ch: usize,
++	start_frame: usize,
++	end_frame: usize,
++) -> f32 {
++	let total_frames = samples.len() / channels.max(1);
++	let start = start_frame.min(total_frames);
++	let end = end_frame.min(total_frames);
++	if end <= start + 1 {
++		return 0.0;
++	}
++	let mut max_delta = 0.0f32;
++	let mut prev = samples[start * channels + ch];
++	for f in (start + 1)..end {
++		let cur = samples[f * channels + ch];
++		max_delta = max_delta.max((cur - prev).abs());
++		prev = cur;
++	}
++	max_delta
++}
++
++fn db_diff(a: f32, b: f32) -> f32 {
++	20.0 * (a / b).log10()
++}
++
++#[test]
++fn volume_half_reduces_exported_peak_and_rms_by_6db() {
++	let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
++	init_render();
++
++	let src = write_wav_fixture("vol_src", 48_000, 0x3, 440.0, 0.5);
++	let (session, sequence, clip) = setup_audio_sequence("Volume6dB", &src.0);
++
++	let base = export_and_decode_wav(&session.project(), sequence, "vol_base", 48_000, 0x3);
++	let base_samples = base.samples();
++
++	assert!(session.add_clip_audio_effect(clip, AUDIO_VOLUME_ID, 0));
++	assert!(session.set_clip_audio_effect_param(clip, 0, "volume_in", 0.5));
++
++	let scaled = export_and_decode_wav(&session.project(), sequence, "vol_half", 48_000, 0x3);
++	let scaled_samples = scaled.samples();
++
++	let expected_db = 20.0 * 0.5f32.log10(); // -6.0206 dB
++	for ch in 0..2 {
++		let base_peak = channel_peak(&base_samples, 2, ch, 0, 48_000);
++		let scaled_peak = channel_peak(&scaled_samples, 2, ch, 0, 48_000);
++		let base_rms = channel_rms(&base_samples, 2, ch, 0, 48_000);
++		let scaled_rms = channel_rms(&scaled_samples, 2, ch, 0, 48_000);
++		let peak_db = db_diff(scaled_peak, base_peak);
++		let rms_db = db_diff(scaled_rms, base_rms);
++		assert!(
++			(peak_db - expected_db).abs() < 0.15,
++			"ch{ch} peak drop {peak_db:.3} dB != {expected_db:.3} dB"
++		);
++		assert!(
++			(rms_db - expected_db).abs() < 0.15,
++			"ch{ch} rms drop {rms_db:.3} dB != {expected_db:.3} dB"
++		);
++	}
++}
++
++#[test]
++fn pan_hard_left_and_right_isolate_channels_in_export() {
++	let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
++	init_render();
++
++	let src = write_wav_fixture("pan_src", 48_000, 0x3, 440.0, 0.5);
++	let (session, sequence, clip) = setup_audio_sequence("PanIsolation", &src.0);
++
++	assert!(session.set_clip_pan(clip, -1.0));
++	let left =
++		export_and_decode_wav(&session.project(), sequence, "pan_left", 48_000, 0x3).samples();
++	let expected_rms = 0.5 / 2.0f32.sqrt();
++	assert!((channel_rms(&left, 2, 0, 0, 48_000) - expected_rms).abs() < 0.02);
++	assert!(channel_peak(&left, 2, 1, 0, 48_000) < 1e-3);
++
++	assert!(session.set_clip_pan(clip, 1.0));
++	let right =
++		export_and_decode_wav(&session.project(), sequence, "pan_right", 48_000, 0x3).samples();
++	assert!(channel_peak(&right, 2, 0, 0, 48_000) < 1e-3);
++	assert!((channel_rms(&right, 2, 1, 0, 48_000) - expected_rms).abs() < 0.02);
++}
++
++#[test]
++fn fade_in_and_fade_out_produce_expected_boundary_ramps() {
++	let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
++	init_render();
++
++	let src = write_wav_fixture("fade_src", 48_000, 0x3, 440.0, 0.5);
++	let (session, sequence, clip) = setup_audio_sequence("FadeRamp", &src.0);
++	assert!(session.set_clip_fade(clip, Rational::new(1, 4), Rational::new(1, 4)));
++
++	let samples =
++		export_and_decode_wav(&session.project(), sequence, "fade_out", 48_000, 0x3).samples();
++
++	let (s0, e0) = frame_range(48_000, 0.0, 0.005);
++	let (s1, e1) = frame_range(48_000, 0.05, 0.10);
++	let (s2, e2) = frame_range(48_000, 0.15, 0.20);
++	let (sm, em) = frame_range(48_000, 0.35, 0.65);
++	let (s3, e3) = frame_range(48_000, 0.80, 0.85);
++	let (s4, e4) = frame_range(48_000, 0.90, 0.95);
++	let (sf, ef) = frame_range(48_000, 0.995, 1.0);
++
++	assert!(channel_peak(&samples, 2, 0, s0, e0) < 0.03);
++	let r1 = channel_rms(&samples, 2, 0, s1, e1);
++	let r2 = channel_rms(&samples, 2, 0, s2, e2);
++	let rm = channel_rms(&samples, 2, 0, sm, em);
++	let r3 = channel_rms(&samples, 2, 0, s3, e3);
++	let r4 = channel_rms(&samples, 2, 0, s4, e4);
++	assert!(
++		r1 < r2 && r2 < rm,
++		"fade-in must ramp up: {r1} < {r2} < {rm}"
++	);
++	assert!(
++		db_diff(rm, 0.5 / 2.0f32.sqrt()).abs() < 0.2,
++		"steady middle RMS must match unattenuated source: {rm}"
++	);
++	assert!(
++		rm > r3 && r3 > r4,
++		"fade-out must ramp down: {rm} > {r3} > {r4}"
++	);
++	assert!(channel_peak(&samples, 2, 0, sf, ef) < 0.03);
++}
++
++#[test]
++fn effect_chain_ordering_is_respected_end_to_end() {
++	let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
++	init_render();
++
++	let src = write_wav_fixture("order_src", 48_000, 0x3, 440.0, 0.5);
++
++	// Part A: Volume -> Pan vs Pan -> Volume chain persistence and output.
++	for (tag, first, first_param, first_val, second, second_param, second_val) in [
++		(
++			"vol_pan",
++			AUDIO_VOLUME_ID,
++			"volume_in",
++			0.5,
++			AUDIO_PAN_ID,
++			"panning_in",
++			0.5,
++		),
++		(
++			"pan_vol",
++			AUDIO_PAN_ID,
++			"panning_in",
++			0.5,
++			AUDIO_VOLUME_ID,
++			"volume_in",
++			0.5,
++		),
++	] {
++		let (session, sequence, clip) = setup_audio_sequence(tag, &src.0);
++		assert!(session.add_clip_audio_effect(clip, first, 0));
++		assert!(session.set_clip_audio_effect_param(clip, 0, first_param, first_val));
++		assert!(session.add_clip_audio_effect(clip, second, 1));
++		assert!(session.set_clip_audio_effect_param(clip, 1, second_param, second_val));
++		let state = session.clip_audio(clip).expect("clip audio");
++		assert_eq!(state.effects[0].type_id, first);
++		assert_eq!(state.effects[1].type_id, second);
++
++		let samples =
++			export_and_decode_wav(&session.project(), sequence, tag, 48_000, 0x3).samples();
++		let peak_l = channel_peak(&samples, 2, 0, 0, 48_000);
++		let peak_r = channel_peak(&samples, 2, 1, 0, 48_000);
++		assert!((peak_l - 0.125).abs() < 0.01, "{tag} L peak {peak_l}");
++		assert!((peak_r - 0.25).abs() < 0.01, "{tag} R peak {peak_r}");
++	}
++
++	// Part B: non-commutative ordering (Volume -> Limiter vs Limiter -> Volume).
++	let (s_lim_last, seq_a, clip_a) = setup_audio_sequence("vol_then_lim", &src.0);
++	assert!(s_lim_last.add_clip_audio_effect(clip_a, AUDIO_VOLUME_ID, 0));
++	assert!(s_lim_last.set_clip_audio_effect_param(clip_a, 0, "volume_in", 2.0));
++	assert!(s_lim_last.add_clip_audio_effect(clip_a, AUDIO_LIMITER_ID, 1));
++	assert!(s_lim_last.set_clip_audio_effect_param(clip_a, 1, "ceiling_db", -12.0));
++	let samples_a =
++		export_and_decode_wav(&s_lim_last.project(), seq_a, "vol_then_lim", 48_000, 0x3).samples();
++	let peak_a = channel_peak(&samples_a, 2, 0, 0, 48_000);
++	let ceiling = 10f32.powf(-12.0 / 20.0);
++	assert!(
++		peak_a <= ceiling + 0.01,
++		"Volume -> Limiter must stay under ceiling {ceiling:.3}, got {peak_a:.3}"
++	);
++
++	let (s_vol_last, seq_b, clip_b) = setup_audio_sequence("lim_then_vol", &src.0);
++	assert!(s_vol_last.add_clip_audio_effect(clip_b, AUDIO_LIMITER_ID, 0));
++	assert!(s_vol_last.set_clip_audio_effect_param(clip_b, 0, "ceiling_db", -12.0));
++	assert!(s_vol_last.add_clip_audio_effect(clip_b, AUDIO_VOLUME_ID, 1));
++	assert!(s_vol_last.set_clip_audio_effect_param(clip_b, 1, "volume_in", 2.0));
++	let samples_b =
++		export_and_decode_wav(&s_vol_last.project(), seq_b, "lim_then_vol", 48_000, 0x3).samples();
++	let peak_b = channel_peak(&samples_b, 2, 0, 0, 48_000);
++	assert!(
++		peak_b > 0.45,
++		"Limiter -> Volume must apply post-limiter gain above ceiling, got {peak_b:.3}"
++	);
++}
++
++#[test]
++fn sample_rate_and_channel_layout_conversions_preserve_frames_and_energy() {
++	let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
++	init_render();
++
++	let sine_rms = 0.5 / 2.0f32.sqrt();
++	let cases = [
++		(
++			"48s_to_44s",
++			48_000,
++			0x3u64,
++			44_100,
++			0x3u64,
++			sine_rms,
++			false,
++		),
++		(
++			"44s_to_48s",
++			44_100,
++			0x3u64,
++			48_000,
++			0x3u64,
++			sine_rms,
++			false,
++		),
++		// FFmpeg swr downmixes correlated stereo at 1/sqrt(2) per channel (M RMS = 0.5).
++		("48s_to_48m", 48_000, 0x3u64, 48_000, 0x4u64, 0.5f32, false),
++		// FFmpeg swr upmixes mono to stereo at -3 dB per channel (L^2 + R^2 = M^2).
++		(
++			"48m_to_48s",
++			48_000,
++			0x4u64,
++			48_000,
++			0x3u64,
++			sine_rms / 2.0f32.sqrt(),
++			true,
++		),
++	];
++
++	for (tag, src_rate, src_layout, dst_rate, dst_layout, expected_rms, check_lr_equal) in cases {
++		let src = write_wav_fixture(tag, src_rate, src_layout, 440.0, 0.5);
++		let (session, sequence, _) = setup_audio_sequence(tag, &src.0);
++		let dst_channels = dst_layout.count_ones() as usize;
++
++		let rendered = render_sequence_block(&session.project(), sequence, dst_rate, dst_layout);
++		assert_eq!(rendered.info().sample_rate, dst_rate);
++		assert_eq!(rendered.info().channel_count, dst_channels as i32);
++		assert_eq!(rendered.frame_count(), dst_rate as usize);
++
++		let decoded = export_and_decode_wav(
++			&session.project(),
++			sequence,
++			&format!("{tag}_out"),
++			dst_rate,
++			dst_layout,
++		);
++		assert_eq!(decoded.info().sample_rate, dst_rate);
++		assert_eq!(decoded.info().channel_count, dst_channels as i32);
++		assert_eq!(decoded.frame_count(), dst_rate as usize);
++
++		for block_samples in [rendered.samples(), decoded.samples()] {
++			assert!(
++				block_samples
++					.iter()
++					.all(|s| s.is_finite() && s.abs() <= 1.0),
++				"{tag}: invalid or clipped sample"
++			);
++			let (ss, se) = frame_range(dst_rate, 0.1, 0.9);
++			let (gs, ge) = frame_range(dst_rate, 0.05, 0.95);
++			for ch in 0..dst_channels {
++				let rms = channel_rms(&block_samples, dst_channels, ch, ss, se);
++				assert!(
++					db_diff(rms, expected_rms).abs() < 0.5,
++					"{tag} ch{ch}: rms {rms:.4} differs from expected {expected_rms:.4}"
++				);
++				let delta = max_step_delta(&block_samples, dst_channels, ch, gs, ge);
++				assert!(delta < 0.15, "{tag} ch{ch}: discontinuity step {delta}");
++			}
++			if check_lr_equal {
++				let max_diff = (0..dst_rate as usize)
++					.map(|f| (block_samples[f * 2] - block_samples[f * 2 + 1]).abs())
++					.fold(0.0f32, f32::max);
++				assert!(max_diff < 1e-3, "{tag}: mono upmix L/R diff {max_diff}");
++			}
++		}
++	}
++}
++
++#[test]
++fn preview_render_audio_and_wav_m4a_exports_match_and_unknown_effect_bypasses() {
++	let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
++	init_render();
++
++	let src = write_wav_fixture("parity_src", 48_000, 0x3, 440.0, 0.5);
++	let (session, sequence, clip) = setup_audio_sequence("Parity", &src.0);
++	assert!(session.set_clip_gain(clip, 0.8));
++	assert!(session.set_clip_pan(clip, -0.5));
++	assert!(session.add_audio_bus_effect(AUDIO_VOLUME_ID, 0));
++	assert!(session.set_audio_bus_effect_param(0, "volume_in", 0.75));
++
++	let preview_session = EditorSession::from_project(session.project()).expect("preview session");
++	let program =
++		PreviewSession::program(preview_session, sequence, (16, 16)).expect("program preview");
++	let preview_req = program.request_audio(1.0).expect("request preview audio");
++	assert!(preview_req.wait(), "preview audio wait");
++	let preview_samples = preview_req.take().expect("take preview").block.samples();
++
++	let rendered = render_sequence_block(&session.project(), sequence, 48_000, 0x3);
++	let render_samples = rendered.samples();
++	assert_eq!(preview_samples.len(), render_samples.len());
++	let max_preview_diff = preview_samples
++		.iter()
++		.zip(&render_samples)
++		.map(|(a, b)| (a - b).abs())
++		.fold(0.0f32, f32::max);
++	assert!(
++		max_preview_diff < 1e-6,
++		"preview_audio and task::render_audio diverged by {max_preview_diff}"
++	);
++
++	let wav_samples =
++		export_and_decode_wav(&session.project(), sequence, "parity_wav", 48_000, 0x3).samples();
++	let max_wav_diff = render_samples
++		.iter()
++		.zip(&wav_samples)
++		.map(|(a, b)| (a - b).abs())
++		.fold(0.0f32, f32::max);
++	assert!(
++		max_wav_diff < 1e-3,
++		"WAV export diverged from render_audio by {max_wav_diff}"
++	);
++	for ch in 0..2 {
++		let r_rms = channel_rms(&render_samples, 2, ch, 0, 48_000);
++		let w_rms = channel_rms(&wav_samples, 2, ch, 0, 48_000);
++		assert!(db_diff(w_rms, r_rms).abs() < 0.05);
++	}
++
++	let m4a = temp_path("parity_m4a", "m4a");
++	export_audio_only(
++		&session.project(),
++		sequence,
++		&m4a.0,
++		Format::MPEG4Audio,
++		Codec::AAC,
++		48_000,
++		0x3,
++		192_000,
++	);
++	let m4a_samples = decode_audio_file(&m4a.0, 48_000, 0x3).samples();
++	let (ms, me) = frame_range(48_000, 0.15, 0.85);
++	for ch in 0..2 {
++		let r_rms = channel_rms(&render_samples, 2, ch, ms, me);
++		let m_rms = channel_rms(&m4a_samples, 2, ch, ms, me);
++		let r_peak = channel_peak(&render_samples, 2, ch, ms, me);
++		let m_peak = channel_peak(&m4a_samples, 2, ch, ms, me);
++		assert!(
++			db_diff(m_rms, r_rms).abs() < 0.5,
++			"M4A ch{ch} steady RMS {m_rms:.4} vs {r_rms:.4}"
++		);
++		assert!(
++			(m_peak - r_peak).abs() < 0.08,
++			"M4A ch{ch} steady peak {m_peak:.4} vs {r_peak:.4}"
++		);
++	}
++
++	// Unknown effect must bypass safely without changing the output across preview/render/export.
++	assert!(session.add_clip_audio_effect(clip, "com.example.unknown-audio-e2e", 0));
++
++	let preview_req_u = program.request_audio(1.0).expect("preview with unknown");
++	assert!(preview_req_u.wait());
++	let preview_u = preview_req_u
++		.take()
++		.expect("take preview unknown")
++		.block
++		.samples();
++	let render_u = render_sequence_block(&session.project(), sequence, 48_000, 0x3).samples();
++	let wav_u = export_and_decode_wav(&session.project(), sequence, "parity_unknown", 48_000, 0x3)
++		.samples();
++
++	let diff_preview_u = preview_u
++		.iter()
++		.zip(&render_samples)
++		.map(|(a, b)| (a - b).abs())
++		.fold(0.0f32, f32::max);
++	let diff_render_u = render_u
++		.iter()
++		.zip(&render_samples)
++		.map(|(a, b)| (a - b).abs())
++		.fold(0.0f32, f32::max);
++	let diff_wav_u = wav_u
++		.iter()
++		.zip(&render_samples)
++		.map(|(a, b)| (a - b).abs())
++		.fold(0.0f32, f32::max);
++	assert!(diff_preview_u < 1e-6);
++	assert!(diff_render_u < 1e-6);
++	assert!(diff_wav_u < 1e-3);
++}
+diff --git a/crates/quercus-render/src/eval/tests.rs b/crates/quercus-render/src/eval/tests.rs
+index e60c782..491b2d5 100644
+--- a/crates/quercus-render/src/eval/tests.rs
++++ b/crates/quercus-render/src/eval/tests.rs
+@@ -2529,8 +2529,10 @@ fn clip_audio_effects_bypass_disabled_and_unknown() {
+ 		assert!((*sample - 1.0).abs() < 1e-6);
+ 	}
+ 
++	let unknown_id = "com.example.unknown-audio";
++	unsupported_warned().remove(unknown_id);
+ 	let unknown = crate::ticket::MontageAudioEffect {
+-		type_id: "com.example.unknown-audio".into(),
++		type_id: unknown_id.into(),
+ 		enabled: true,
+ 		params: Vec::new(),
+ 	};
+@@ -2549,6 +2551,10 @@ fn clip_audio_effects_bypass_disabled_and_unknown() {
+ 			"unknown effect passes through, later effects still run"
+ 		);
+ 	}
++	assert!(
++		unsupported_warned().contains(unknown_id),
++		"unknown audio effect must emit a one-shot warning"
++	);
+ 	// Warms / reuses the one-shot warning path (must not panic).
+ 	run_clip_audio(&mut buf, 2, &clip, 0.0, 48000);
+ }
+diff --git a/crates/quercus-task/src/export.rs b/crates/quercus-task/src/export.rs
+index 6124544..e6b47d8 100644
+--- a/crates/quercus-task/src/export.rs
++++ b/crates/quercus-task/src/export.rs
+@@ -491,6 +491,12 @@ impl TaskBehavior for ExportTask {
+ 			force.force_channel_count = 4; // RGBA
+ 		}
+ 		self.render.force_params = force;
++		if self.encoding_params.audio_enabled {
++			self.render.set_audio_params(
++				self.encoding_params.audio_sample_rate,
++				self.encoding_params.audio_channel_layout,
++			);
++		}
+ 		self.render.set_render_inputs(
+ 			0, // RenderMode::k_online
+ 			self.encoding_params.audio_enabled,
+diff --git a/crates/quercus-task/src/render.rs b/crates/quercus-task/src/render.rs
+index 8d28f56..5991898 100644
+--- a/crates/quercus-task/src/render.rs
++++ b/crates/quercus-task/src/render.rs
+@@ -189,6 +189,8 @@ pub struct RenderTask {
+ 	/// Maximum render tickets kept in flight at once (the C++
+ 	/// `maximum_rendered_frames`; defaults to `available_parallelism`).
+ 	max_inflight: usize,
++	/// Optional `(sample_rate, channel_layout)` overriding sequence defaults.
++	audio_override: (Option<i32>, Option<u64>),
+ }
+ 
+ impl RenderTask {
+@@ -218,6 +220,7 @@ impl RenderTask {
+ 				.map(|n| n.get())
+ 				.unwrap_or(1)
+ 				.max(1),
++			audio_override: (None, None),
+ 		}
+ 	}
+ 
+@@ -250,6 +253,15 @@ impl RenderTask {
+ 		self.video_enabled = enabled;
+ 	}
+ 
++	/// Override the audio ticket's `(sample_rate, channel_layout)` when an
++	/// export targets a format different from the sequence default.
++	pub fn set_audio_params(&mut self, sample_rate: i32, channel_layout: u64) {
++		self.audio_override = (
++			(sample_rate > 0).then_some(sample_rate),
++			(channel_layout != 0).then_some(channel_layout),
++		);
++	}
++
+ 	/// Fill frames at/after `end` with black instead of requesting a video
+ 	/// ticket (video shorter than the export range).
+ 	pub fn set_video_end(&mut self, end: Option<Rational>) {
+@@ -784,8 +796,9 @@ impl RenderTask {
+ 	/// single range; the C++ submits one ticket per audio range).
+ 	fn build_audio_ticket(&self, range: TimeRange) -> Result<AudioTicketParams> {
+ 		let (project, viewer_id) = &self.viewer;
+-		let (sample_rate, channel_layout) =
+-			crate::nodeops::sequence_audio_params(project, *viewer_id);
++		let (seq_rate, seq_layout) = crate::nodeops::sequence_audio_params(project, *viewer_id);
++		let sample_rate = self.audio_override.0.unwrap_or(seq_rate);
++		let channel_layout = self.audio_override.1.unwrap_or(seq_layout);
+ 		let montage = Self::audio_montage_in(project, *viewer_id, range.in_(), range.out());
+ 		let bus_effects = {
+ 			let guard = project.lock().unwrap_or_else(|e| e.into_inner());
+-- 
+2.56.0.windows.4
+
