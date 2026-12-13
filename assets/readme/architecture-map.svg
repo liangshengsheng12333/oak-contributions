@@ -1,0 +1,132 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="480" viewBox="0 0 1200 480" role="img" aria-labelledby="arch-title arch-desc">
+  <title id="arch-title">Cross-Repo Engineering Contribution Map</title>
+  <desc id="arch-desc">Architecture map showing how 12 PRs connect Oak Video Editor GPUI desktop panels and widgets with the Quercus Engine Rust SDK, C ABI, FFmpeg, and OpenFX layers across four engineering tracks: Video Scopes, Export Quality, OFX Keyframes, and Pro Audio.</desc>
+
+  <!-- Canvas -->
+  <rect x="0" y="0" width="1200" height="480" rx="24" fill="#0E1210"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="478.5" rx="23.25" fill="none" stroke="#26332B" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <g transform="translate(52 46)">
+    <text x="0" y="14" fill="#EEF3EF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="28" font-weight="700">Cross-Repo Contribution Map</text>
+    <text x="410" y="13" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18">oak / oak-editor  ⇄  quercus-engine</text>
+
+    <!-- Legend -->
+    <circle cx="854" cy="7" r="6" fill="#6FA868"/>
+    <text x="868" y="13" fill="#C4D1C8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18">10 Merged</text>
+    <circle cx="994" cy="7" r="6" fill="#E5A93B"/>
+    <text x="1008" y="13" fill="#C4D1C8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18">2 Open</text>
+  </g>
+
+  <!-- Layer bands -->
+  <g transform="translate(52 88)">
+    <!-- Track headers aligned with cards below -->
+    <text x="14" y="16" fill="#3EC9A7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" font-weight="700">01 · VIDEO SCOPES</text>
+    <text x="286" y="16" fill="#6FA868" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" font-weight="700">02 · EXPORT QUALITY</text>
+    <text x="558" y="16" fill="#E5A93B" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" font-weight="700">03 · OFX KEYFRAMES</text>
+    <text x="830" y="16" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" font-weight="700">04 · PRO AUDIO</text>
+
+    <!-- Upper Swimlane: App Layer -->
+    <rect x="0" y="30" width="1096" height="156" rx="14" fill="#131A16" stroke="#26332B" stroke-width="1.2"/>
+    <text x="18" y="56" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="17">APPLICATION LAYER · oak / oak-editor (GPUI Desktop UI)</text>
+
+    <!-- Col 1 App Card -->
+    <g transform="translate(14 68)">
+      <rect x="0" y="0" width="252" height="106" rx="10" fill="#0B0F0D" stroke="#24352C" stroke-width="1.2"/>
+      <circle cx="18" cy="24" r="5" fill="#6FA868"/>
+      <text x="32" y="30" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18">#89 NaN / Inf Guard</text>
+      <circle cx="18" cy="54" r="5" fill="#6FA868"/>
+      <text x="32" y="60" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18">#93 2D X-Col Wave</text>
+      <circle cx="18" cy="84" r="5" fill="#6FA868"/>
+      <text x="32" y="90" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18">#95 Zero-Copy Arc</text>
+    </g>
+
+    <!-- Col 2 App Card -->
+    <g transform="translate(286 68)">
+      <rect x="0" y="0" width="252" height="106" rx="10" fill="#0B0F0D" stroke="#24352C" stroke-width="1.2"/>
+      <circle cx="18" cy="28" r="5" fill="#6FA868"/>
+      <text x="32" y="34" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18">#96 Export CRF/CQP</text>
+      <text x="18" y="64" fill="#9CB0A3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="18">Codec-aware bounds</text>
+      <text x="18" y="90" fill="#9CB0A3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="18">8-locale i18n · GPUI</text>
+    </g>
+
+    <!-- Col 3 App Card -->
+    <g transform="translate(558 68)">
+      <rect x="0" y="0" width="252" height="106" rx="10" fill="#0B0F0D" stroke="#24352C" stroke-width="1.2"/>
+      <circle cx="18" cy="28" r="5" fill="#6FA868"/>
+      <text x="32" y="34" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18">#98 Curve Drawer</text>
+      <text x="18" y="64" fill="#9CB0A3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="18">Hold / Linear / Bezier</text>
+      <text x="18" y="90" fill="#9CB0A3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="18">+4,129 LOC · 51 tests</text>
+    </g>
+
+    <!-- Col 4 App Card -->
+    <g transform="translate(830 68)">
+      <rect x="0" y="0" width="252" height="106" rx="10" fill="#0B0F0D" stroke="#24352C" stroke-width="1.2"/>
+      <circle cx="18" cy="24" r="5" fill="#6FA868"/>
+      <text x="32" y="30" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18">#102 dBFS Meter</text>
+      <circle cx="18" cy="54" r="5" fill="#E5A93B"/>
+      <text x="32" y="60" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18">ed#3 Solo Toggle</text>
+      <circle cx="18" cy="84" r="5" fill="#E5A93B"/>
+      <text x="32" y="90" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18">ed#4 Master Bus</text>
+    </g>
+
+    <!-- Bridge bus & vertical cross-repo connectors terminated cleanly at bus edges -->
+    <g transform="translate(0 198)">
+      <!-- Full-width SDK / C ABI bridge bus -->
+      <rect x="0" y="0" width="1096" height="32" rx="8" fill="#17231C" stroke="#365040" stroke-width="1.2"/>
+      <text x="18" y="22" fill="#8CE0B9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="17">BRIDGE BUS · quercus-engine-rs SDK · C ABI · Submodule Sync</text>
+
+      <!-- Upper & lower vertical stubs for cross-repo pairs (Cols 2, 3, 4) -->
+      <line x1="412" y1="-12" x2="412" y2="0" stroke="#6FA868" stroke-width="2.2"/>
+      <line x1="412" y1="32" x2="412" y2="44" stroke="#6FA868" stroke-width="2.2"/>
+      <circle cx="412" cy="-12" r="4" fill="#6FA868"/>
+      <circle cx="412" cy="44" r="4" fill="#6FA868"/>
+
+      <line x1="684" y1="-12" x2="684" y2="0" stroke="#E5A93B" stroke-width="2.2"/>
+      <line x1="684" y1="32" x2="684" y2="44" stroke="#E5A93B" stroke-width="2.2"/>
+      <circle cx="684" cy="-12" r="4" fill="#E5A93B"/>
+      <circle cx="684" cy="44" r="4" fill="#E5A93B"/>
+
+      <line x1="956" y1="-12" x2="956" y2="0" stroke="#3EC9A7" stroke-width="2.2"/>
+      <line x1="956" y1="32" x2="956" y2="44" stroke="#3EC9A7" stroke-width="2.2"/>
+      <circle cx="956" cy="-12" r="4" fill="#3EC9A7"/>
+      <circle cx="956" cy="44" r="4" fill="#3EC9A7"/>
+    </g>
+
+    <!-- Lower Swimlane: Core Engine Layer -->
+    <rect x="0" y="242" width="1096" height="126" rx="14" fill="#131A16" stroke="#26332B" stroke-width="1.2"/>
+    <text x="18" y="268" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="17">CORE ENGINE LAYER · quercus-engine (Rust / FFmpeg / OpenFX / C ABI)</text>
+
+    <!-- Col 1 Engine Placeholder (App-only track) -->
+    <g transform="translate(14 280)">
+      <rect x="0" y="0" width="252" height="76" rx="10" fill="#0E1310" stroke="#222E27" stroke-width="1.2" stroke-dasharray="5 5"/>
+      <text x="18" y="34" fill="#7C8E82" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="18">App-only track</text>
+      <text x="18" y="60" fill="#637469" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="17">oak-app::scopes</text>
+    </g>
+
+    <!-- Col 2 Engine Card -->
+    <g transform="translate(286 280)">
+      <rect x="0" y="0" width="252" height="76" rx="10" fill="#0B0F0D" stroke="#24352C" stroke-width="1.2"/>
+      <circle cx="18" cy="26" r="5" fill="#6FA868"/>
+      <text x="32" y="32" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18">#26 Rate Control</text>
+      <text x="18" y="60" fill="#9CB0A3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="18">8 FFmpeg encoders</text>
+    </g>
+
+    <!-- Col 3 Engine Card -->
+    <g transform="translate(558 280)">
+      <rect x="0" y="0" width="252" height="76" rx="10" fill="#0B0F0D" stroke="#24352C" stroke-width="1.2"/>
+      <circle cx="18" cy="26" r="5" fill="#6FA868"/>
+      <text x="32" y="32" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18">#28 OFX Bridge</text>
+      <text x="18" y="60" fill="#9CB0A3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="18">ABI fix · IPC eval</text>
+    </g>
+
+    <!-- Col 4 Engine Card -->
+    <g transform="translate(830 280)">
+      <rect x="0" y="0" width="252" height="76" rx="10" fill="#0B0F0D" stroke="#24352C" stroke-width="1.2"/>
+      <circle cx="18" cy="25" r="5" fill="#6FA868"/>
+      <text x="32" y="31" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18">#52 Track Solo ABI</text>
+      <circle cx="18" cy="55" r="5" fill="#6FA868"/>
+      <text x="32" y="61" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18">#53 E2E + 3 Fixes</text>
+    </g>
+  </g>
+</svg>

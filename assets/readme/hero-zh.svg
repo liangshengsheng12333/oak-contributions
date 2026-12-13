@@ -1,0 +1,170 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="380" viewBox="0 0 1200 380" role="img" aria-labelledby="hero-zh-title hero-zh-desc">
+  <title id="hero-zh-title">Oak Video Editor 与 Quercus Engine 开源贡献与工程补丁归档</title>
+  <desc id="hero-zh-desc">展示参与 Oak Video Editor 应用层与 Quercus Engine 底层引擎的 12 项跨仓工程 PR、独立 Git 补丁、音频路线图提案与核心 Code Review，右侧呈现项目原生示波器波形、dBFS 电平表、OFX 关键帧曲线与音轨 Solo 时间轴。</desc>
+
+  <defs>
+    <linearGradient id="scope-fill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#3EC9A7" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#3EC9A7" stop-opacity="0.03"/>
+    </linearGradient>
+    <clipPath id="canvas-clip">
+      <rect x="0" y="0" width="1200" height="380" rx="24"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#canvas-clip)">
+    <!-- Canvas background -->
+    <rect x="0" y="0" width="1200" height="380" rx="24" fill="#0E1210"/>
+
+    <!-- Top NLE timecode ruler bar -->
+    <rect x="0" y="0" width="1200" height="24" fill="#131916"/>
+    <line x1="0" y1="24" x2="1200" y2="24" stroke="#223029" stroke-width="1"/>
+    <g stroke="#2C3C33" stroke-width="1">
+      <line x1="120" y1="14" x2="120" y2="24"/>
+      <line x1="240" y1="10" x2="240" y2="24"/>
+      <line x1="360" y1="14" x2="360" y2="24"/>
+      <line x1="480" y1="10" x2="480" y2="24"/>
+      <line x1="600" y1="14" x2="600" y2="24"/>
+      <line x1="720" y1="10" x2="720" y2="24"/>
+      <line x1="840" y1="14" x2="840" y2="24"/>
+      <line x1="960" y1="10" x2="960" y2="24"/>
+      <line x1="1080" y1="14" x2="1080" y2="24"/>
+    </g>
+    <!-- Playhead divider cue -->
+    <polygon points="676,0 692,0 684,12" fill="#E5A93B"/>
+    <line x1="684" y1="12" x2="684" y2="380" stroke="#E5A93B" stroke-opacity="0.22" stroke-width="1.5" stroke-dasharray="4 4"/>
+  </g>
+
+  <!-- Subtle outer frame for light/dark GitHub contrast -->
+  <rect x="0.75" y="0.75" width="1198.5" height="378.5" rx="23.25" fill="none" stroke="#26332B" stroke-width="1.5"/>
+
+  <!-- Left column: Identity, value, verified stats -->
+  <g id="title-block" transform="translate(52 54)">
+    <!-- Oak emblem -->
+    <circle cx="16" cy="14" r="15" fill="#425536"/>
+    <path d="M16 5 C19 8 22 12 20 18 C18.5 21 17 22 16 23 C15 22 13.5 21 12 18 C10 12 13 8 16 5 Z" fill="#EEF3EF"/>
+    <line x1="16" y1="10" x2="16" y2="24" stroke="#425536" stroke-width="1.5" stroke-linecap="round"/>
+
+    <text x="44" y="21" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" letter-spacing="0.6">OAK VIDEO EDITOR · QUERCUS ENGINE · SIG 163</text>
+
+    <text x="0" y="86" fill="#EEF3EF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="50" font-weight="700" letter-spacing="-0.8">Oak &amp; Quercus</text>
+    <text x="0" y="132" fill="#6FA868" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="31" font-weight="600">开源贡献与工程补丁归档</text>
+
+    <text x="0" y="176" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="20">横跨 GPUI 桌面应用与 Rust 非编引擎的 12 项跨仓工程交付</text>
+    <text x="0" y="206" fill="#9CB0A3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="19">覆盖示波器算法、CRF/CQP 导出、OFX 关键帧与专业音频管线</text>
+
+    <!-- Verified metric cards -->
+    <g transform="translate(0 232)">
+      <rect x="0" y="0" width="144" height="64" rx="10" fill="#151C18" stroke="#26332B" stroke-width="1.2"/>
+      <text x="14" y="29" fill="#6FA868" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="21" font-weight="700">10 + 2</text>
+      <text x="14" y="52" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="16.5">已合入 / 在审</text>
+
+      <rect x="154" y="0" width="212" height="64" rx="10" fill="#151C18" stroke="#26332B" stroke-width="1.2"/>
+      <text x="168" y="29" fill="#3EC9A7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="20" font-weight="700">+11.8k / -1.6k</text>
+      <text x="168" y="52" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="16.5">累计代码行变更</text>
+
+      <rect x="376" y="0" width="111" height="64" rx="10" fill="#151C18" stroke="#26332B" stroke-width="1.2"/>
+      <text x="390" y="29" fill="#E5A93B" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="21" font-weight="700">10</text>
+      <text x="390" y="52" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="16.5">音频提案</text>
+
+      <rect x="497" y="0" width="111" height="64" rx="10" fill="#151C18" stroke="#26332B" stroke-width="1.2"/>
+      <text x="511" y="29" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="21" font-weight="700">5</text>
+      <text x="511" y="52" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="16.5">核心审查</text>
+    </g>
+  </g>
+
+  <!-- Right column: Project-native NLE workstation proof board -->
+  <g id="nle-monitor" transform="translate(708 46)">
+    <rect x="0" y="0" width="440" height="304" rx="16" fill="#131A16" stroke="#26332B" stroke-width="1.5"/>
+
+    <!-- Top-left panel: Luma Waveform Scope (PR #89 / #93 / #95) -->
+    <g transform="translate(14 14)">
+      <rect x="0" y="0" width="294" height="130" rx="10" fill="#0B0F0D" stroke="#223029" stroke-width="1.2"/>
+      <text x="14" y="23" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16">WAVEFORM · X-COL</text>
+      <text x="224" y="23" fill="#3EC9A7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16">0-COPY</text>
+
+      <!-- IRE grid lines -->
+      <line x1="14" y1="42" x2="280" y2="42" stroke="#1E2A23" stroke-width="1"/>
+      <line x1="14" y1="76" x2="280" y2="76" stroke="#1E2A23" stroke-width="1" stroke-dasharray="4 4"/>
+      <line x1="14" y1="110" x2="280" y2="110" stroke="#1E2A23" stroke-width="1"/>
+
+      <!-- 2D X-column luma envelope fill & upper/lower bounds -->
+      <path d="M18 96 L46 84 L74 68 L102 52 L130 62 L158 44 L186 58 L214 48 L242 70 L276 80 L276 106 L242 100 L214 88 L186 96 L158 84 L130 98 L102 90 L74 102 L46 108 L18 110 Z" fill="url(#scope-fill)"/>
+      <path d="M18 96 L46 84 L74 68 L102 52 L130 62 L158 44 L186 58 L214 48 L242 70 L276 80" fill="none" stroke="#3EC9A7" stroke-width="2.2" stroke-linejoin="round"/>
+      <path d="M18 110 L46 108 L74 102 L102 90 L130 98 L158 84 L186 96 L214 88 L242 100 L276 106" fill="none" stroke="#3EC9A7" stroke-opacity="0.55" stroke-width="1.5" stroke-linejoin="round"/>
+
+      <!-- Scope playhead -->
+      <line x1="158" y1="36" x2="158" y2="116" stroke="#E5A93B" stroke-width="1.4"/>
+      <circle cx="158" cy="44" r="3.5" fill="#E5A93B"/>
+    </g>
+
+    <!-- Top-right panel: dBFS Audio Meter (PR #102) -->
+    <g transform="translate(320 14)">
+      <rect x="0" y="0" width="106" height="130" rx="10" fill="#0B0F0D" stroke="#223029" stroke-width="1.2"/>
+      <text x="12" y="23" fill="#E05D52" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="700">-0.8 dB</text>
+
+      <!-- dB ticks -->
+      <text x="12" y="47" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16">0</text>
+      <text x="8" y="75" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16">-6</text>
+      <text x="8" y="114" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16">-∞</text>
+
+      <!-- Channel L segments -->
+      <g transform="translate(46 36)">
+        <rect x="0" y="0" width="18" height="8" rx="2" fill="#E05D52"/>
+        <rect x="0" y="11" width="18" height="8" rx="2" fill="#E5A93B"/>
+        <rect x="0" y="22" width="18" height="8" rx="2" fill="#E5A93B"/>
+        <rect x="0" y="33" width="18" height="8" rx="2" fill="#6FA868"/>
+        <rect x="0" y="44" width="18" height="8" rx="2" fill="#6FA868"/>
+        <rect x="0" y="55" width="18" height="8" rx="2" fill="#6FA868"/>
+        <rect x="0" y="66" width="18" height="8" rx="2" fill="#425536"/>
+        <rect x="0" y="77" width="18" height="8" rx="2" fill="#425536"/>
+      </g>
+      <!-- Channel R segments -->
+      <g transform="translate(72 36)">
+        <rect x="0" y="0" width="18" height="8" rx="2" fill="#232E27"/>
+        <rect x="0" y="11" width="18" height="8" rx="2" fill="#E5A93B"/>
+        <rect x="0" y="22" width="18" height="8" rx="2" fill="#E5A93B"/>
+        <rect x="0" y="33" width="18" height="8" rx="2" fill="#6FA868"/>
+        <rect x="0" y="44" width="18" height="8" rx="2" fill="#6FA868"/>
+        <rect x="0" y="55" width="18" height="8" rx="2" fill="#6FA868"/>
+        <rect x="0" y="66" width="18" height="8" rx="2" fill="#425536"/>
+        <rect x="0" y="77" width="18" height="8" rx="2" fill="#425536"/>
+      </g>
+    </g>
+
+    <!-- Bottom panel: OFX Keyframe Curve (PR #28/#98) + Audio Solo/Mute Strip (PR #52/editor#3) -->
+    <g transform="translate(14 156)">
+      <rect x="0" y="0" width="412" height="134" rx="10" fill="#0B0F0D" stroke="#223029" stroke-width="1.2"/>
+      <text x="14" y="23" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16">OFX CURVE &amp; AUDIO SOLO</text>
+      <text x="318" y="23" fill="#E5A93B" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16">◆ BEZIER</text>
+
+      <!-- Keyframe curve -->
+      <line x1="14" y1="68" x2="398" y2="68" stroke="#1E2A23" stroke-width="1"/>
+      <path d="M24 66 C86 66 108 38 164 38 C218 38 238 60 286 60 L350 60 L350 42 L392 42" fill="none" stroke="#6FA868" stroke-width="2.4" stroke-linecap="round"/>
+      <!-- Keyframe diamonds -->
+      <polygon points="24,60 30,66 24,72 18,66" fill="#E5A93B"/>
+      <polygon points="164,32 170,38 164,44 158,38" fill="#E5A93B"/>
+      <polygon points="286,54 292,60 286,66 280,60" fill="#E5A93B"/>
+      <polygon points="350,36 356,42 350,48 344,42" fill="#3EC9A7"/>
+
+      <!-- Track A1: Solo Active -->
+      <g transform="translate(14 80)">
+        <rect x="0" y="0" width="384" height="20" rx="5" fill="#15221B"/>
+        <text x="8" y="15" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="700">A1</text>
+        <rect x="38" y="2" width="24" height="16" rx="4" fill="#E5A93B"/>
+        <text x="45" y="15" fill="#0E1210" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="700">S</text>
+        <rect x="72" y="2" width="306" height="16" rx="4" fill="#2A4A37" stroke="#6FA868" stroke-width="1"/>
+        <path d="M82 10 L96 6 L110 14 L126 5 L142 15 L158 7 L174 13 L192 6 L210 14 L228 8 L246 13 L266 6 L284 14 L302 8 L322 13 L342 7 L366 11" fill="none" stroke="#8CE0B9" stroke-width="1.4"/>
+      </g>
+
+      <!-- Track A2: Solo-silenced (45% opacity visual feedback from editor#3) -->
+      <g transform="translate(14 106)" opacity="0.45">
+        <rect x="0" y="0" width="384" height="20" rx="5" fill="#151C18"/>
+        <text x="8" y="15" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16">A2</text>
+        <rect x="38" y="2" width="24" height="16" rx="4" fill="#2A352E"/>
+        <text x="45" y="15" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16">M</text>
+        <rect x="72" y="2" width="240" height="16" rx="4" fill="#212B25" stroke="#36463D" stroke-width="1"/>
+      </g>
+    </g>
+  </g>
+</svg>
