@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="380" viewBox="0 0 1200 380" role="img" aria-labelledby="hero-zh-title hero-zh-desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="420" viewBox="0 0 1200 420" role="img" aria-labelledby="hero-zh-title hero-zh-desc">
   <title id="hero-zh-title">Oak Video Editor 与 Quercus Engine 开源贡献与工程补丁归档</title>
-  <desc id="hero-zh-desc">展示参与 Oak Video Editor 应用层与 Quercus Engine 底层引擎的 12 项跨仓工程 PR、独立 Git 补丁、音频路线图提案与核心 Code Review，右侧呈现项目原生示波器波形、dBFS 电平表、OFX 关键帧曲线与音轨 Solo 时间轴。</desc>
+  <desc id="hero-zh-desc">展示参与 Oak Video Editor 应用层与 Quercus Engine 底层引擎的 23 项跨仓工程 PR（19 项已合入、4 项在审）、+27,048 / -3,028 代码变更、10 项音频路线图提案与 13 个 PR / 32 次社区 Code Review，右侧呈现项目原生示波器波形、dBFS 电平表、OFX 关键帧曲线、音轨 Solo 时间轴与 LUFS / CI 遥测条。</desc>
 
   <defs>
     <linearGradient id="scope-fill" x1="0" y1="0" x2="0" y2="1">
@@ -8,13 +8,13 @@
       <stop offset="100%" stop-color="#3EC9A7" stop-opacity="0.03"/>
     </linearGradient>
     <clipPath id="canvas-clip">
-      <rect x="0" y="0" width="1200" height="380" rx="24"/>
+      <rect x="0" y="0" width="1200" height="420" rx="24"/>
     </clipPath>
   </defs>
 
   <g clip-path="url(#canvas-clip)">
     <!-- Canvas background -->
-    <rect x="0" y="0" width="1200" height="380" rx="24" fill="#0E1210"/>
+    <rect x="0" y="0" width="1200" height="420" rx="24" fill="#0E1210"/>
 
     <!-- Top NLE timecode ruler bar -->
     <rect x="0" y="0" width="1200" height="24" fill="#131916"/>
@@ -31,57 +31,80 @@
       <line x1="1080" y1="14" x2="1080" y2="24"/>
     </g>
     <!-- Playhead divider cue -->
-    <polygon points="676,0 692,0 684,12" fill="#E5A93B"/>
-    <line x1="684" y1="12" x2="684" y2="380" stroke="#E5A93B" stroke-opacity="0.22" stroke-width="1.5" stroke-dasharray="4 4"/>
+    <polygon points="682,0 698,0 690,12" fill="#E5A93B"/>
+    <line x1="690" y1="12" x2="690" y2="420" stroke="#E5A93B" stroke-opacity="0.22" stroke-width="1.5" stroke-dasharray="4 4"/>
   </g>
 
   <!-- Subtle outer frame for light/dark GitHub contrast -->
-  <rect x="0.75" y="0.75" width="1198.5" height="378.5" rx="23.25" fill="none" stroke="#26332B" stroke-width="1.5"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="418.5" rx="23.25" fill="none" stroke="#26332B" stroke-width="1.5"/>
 
-  <!-- Left column: Identity, value, verified stats -->
-  <g id="title-block" transform="translate(52 54)">
+  <!-- Left column: Identity, value, 5 domain tags, verified 2x2 stats -->
+  <g id="title-block" transform="translate(48 46)">
     <!-- Oak emblem -->
-    <circle cx="16" cy="14" r="15" fill="#425536"/>
-    <path d="M16 5 C19 8 22 12 20 18 C18.5 21 17 22 16 23 C15 22 13.5 21 12 18 C10 12 13 8 16 5 Z" fill="#EEF3EF"/>
-    <line x1="16" y1="10" x2="16" y2="24" stroke="#425536" stroke-width="1.5" stroke-linecap="round"/>
+    <circle cx="15" cy="14" r="14" fill="#425536"/>
+    <path d="M15 5.5 C18 8.3 20.8 12 18.8 17.8 C17.4 20.6 16 21.6 15 22.5 C14 21.6 12.6 20.6 11.2 17.8 C9.2 12 12 8.3 15 5.5 Z" fill="#EEF3EF"/>
+    <line x1="15" y1="10.2" x2="15" y2="23.5" stroke="#425536" stroke-width="1.5" stroke-linecap="round"/>
 
-    <text x="44" y="21" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" letter-spacing="0.6">OAK VIDEO EDITOR · QUERCUS ENGINE · SIG 163</text>
+    <text x="40" y="20" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16.5" letter-spacing="0.5">OAK VIDEO EDITOR · QUERCUS ENGINE · SIG 163</text>
 
-    <text x="0" y="86" fill="#EEF3EF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="50" font-weight="700" letter-spacing="-0.8">Oak &amp; Quercus</text>
-    <text x="0" y="132" fill="#6FA868" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="31" font-weight="600">开源贡献与工程补丁归档</text>
+    <text x="0" y="78" fill="#EEF3EF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="48" font-weight="700" letter-spacing="-0.8">Oak &amp; Quercus</text>
+    <text x="0" y="120" fill="#6FA868" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="29" font-weight="600">开源贡献与工程补丁归档</text>
 
-    <text x="0" y="176" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="20">横跨 GPUI 桌面应用与 Rust 非编引擎的 12 项跨仓工程交付</text>
-    <text x="0" y="206" fill="#9CB0A3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="19">覆盖示波器算法、CRF/CQP 导出、OFX 关键帧与专业音频管线</text>
+    <text x="0" y="156" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="18.5">横跨 GPUI 应用与 Rust 非编引擎的 23 项跨仓工程交付</text>
 
-    <!-- Verified metric cards -->
-    <g transform="translate(0 232)">
-      <rect x="0" y="0" width="144" height="64" rx="10" fill="#151C18" stroke="#26332B" stroke-width="1.2"/>
-      <text x="14" y="29" fill="#6FA868" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="21" font-weight="700">10 + 2</text>
-      <text x="14" y="52" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="16.5">已合入 / 在审</text>
+    <!-- 5 engineering track tags -->
+    <g transform="translate(0 174)">
+      <rect x="0" y="0" width="76" height="26" rx="13" fill="#12211C" stroke="#2B594B" stroke-width="1"/>
+      <text x="38" y="17.5" text-anchor="middle" fill="#3EC9A7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="600">Scopes</text>
 
-      <rect x="154" y="0" width="212" height="64" rx="10" fill="#151C18" stroke="#26332B" stroke-width="1.2"/>
-      <text x="168" y="29" fill="#3EC9A7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="20" font-weight="700">+11.8k / -1.6k</text>
-      <text x="168" y="52" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="16.5">累计代码行变更</text>
+      <rect x="84" y="0" width="122" height="26" rx="13" fill="#162317" stroke="#365A35" stroke-width="1"/>
+      <text x="145" y="17.5" text-anchor="middle" fill="#6FA868" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="600">Rate Control</text>
 
-      <rect x="376" y="0" width="111" height="64" rx="10" fill="#151C18" stroke="#26332B" stroke-width="1.2"/>
-      <text x="390" y="29" fill="#E5A93B" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="21" font-weight="700">10</text>
-      <text x="390" y="52" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="16.5">音频提案</text>
+      <rect x="214" y="0" width="54" height="26" rx="13" fill="#231E12" stroke="#5E4921" stroke-width="1"/>
+      <text x="241" y="17.5" text-anchor="middle" fill="#E5A93B" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="600">OFX</text>
 
-      <rect x="497" y="0" width="111" height="64" rx="10" fill="#151C18" stroke="#26332B" stroke-width="1.2"/>
-      <text x="511" y="29" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="21" font-weight="700">5</text>
-      <text x="511" y="52" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="16.5">核心审查</text>
+      <rect x="276" y="0" width="140" height="26" rx="13" fill="#12211C" stroke="#2B594B" stroke-width="1"/>
+      <text x="346" y="17.5" text-anchor="middle" fill="#8CE0B9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="600">Pro Audio &amp; AI</text>
+
+      <rect x="424" y="0" width="140" height="26" rx="13" fill="#151C29" stroke="#344B73" stroke-width="1"/>
+      <text x="494" y="17.5" text-anchor="middle" fill="#7AA2F7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="600">CI &amp; AI Review</text>
+    </g>
+
+    <!-- Verified 2x2 metric cards -->
+    <g transform="translate(0 216)">
+      <!-- Card 1: Total PRs -->
+      <rect x="0" y="0" width="294" height="60" rx="10" fill="#151C18" stroke="#26332B" stroke-width="1.2"/>
+      <text x="14" y="27" fill="#6FA868" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="22" font-weight="700">23</text>
+      <text x="52" y="26" fill="#EEF3EF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="15" font-weight="600">项有效 PR</text>
+      <text x="14" y="48" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5">19 项已合入 · 4 项在审</text>
+
+      <!-- Card 2: Lines Changed -->
+      <rect x="306" y="0" width="318" height="60" rx="10" fill="#151C18" stroke="#26332B" stroke-width="1.2"/>
+      <text x="320" y="27" fill="#3EC9A7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="19.5" font-weight="700">+27,048 / -3,028</text>
+      <text x="320" y="48" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5">已合入 +18,327 / -1,296 行</text>
+
+      <!-- Card 3: Audio Roadmap Issues -->
+      <rect x="0" y="70" width="294" height="60" rx="10" fill="#151C18" stroke="#26332B" stroke-width="1.2"/>
+      <text x="14" y="97" fill="#E5A93B" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="22" font-weight="700">10</text>
+      <text x="52" y="96" fill="#EEF3EF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="15" font-weight="600">项音频路线图提案</text>
+      <text x="14" y="118" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5">4 已闭环 · 4 在审 · 2 待开发</text>
+
+      <!-- Card 4: Community Code Review -->
+      <rect x="306" y="70" width="318" height="60" rx="10" fill="#151C18" stroke="#26332B" stroke-width="1.2"/>
+      <text x="320" y="97" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18.5" font-weight="700">13 PRs · 32 Reviews</text>
+      <text x="320" y="118" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5">社区代码审查 · 8 已合入 · 5 在审</text>
     </g>
   </g>
 
   <!-- Right column: Project-native NLE workstation proof board -->
-  <g id="nle-monitor" transform="translate(708 46)">
-    <rect x="0" y="0" width="440" height="304" rx="16" fill="#131A16" stroke="#26332B" stroke-width="1.5"/>
+  <g id="nle-monitor" transform="translate(712 44)">
+    <rect x="0" y="0" width="440" height="348" rx="16" fill="#131A16" stroke="#26332B" stroke-width="1.5"/>
 
     <!-- Top-left panel: Luma Waveform Scope (PR #89 / #93 / #95) -->
     <g transform="translate(14 14)">
       <rect x="0" y="0" width="294" height="130" rx="10" fill="#0B0F0D" stroke="#223029" stroke-width="1.2"/>
-      <text x="14" y="23" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16">WAVEFORM · X-COL</text>
-      <text x="224" y="23" fill="#3EC9A7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16">0-COPY</text>
+      <text x="14" y="23" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15">WAVEFORM · X-COL</text>
+      <text x="224" y="23" fill="#3EC9A7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15">0-COPY</text>
 
       <!-- IRE grid lines -->
       <line x1="14" y1="42" x2="280" y2="42" stroke="#1E2A23" stroke-width="1"/>
@@ -101,12 +124,12 @@
     <!-- Top-right panel: dBFS Audio Meter (PR #102) -->
     <g transform="translate(320 14)">
       <rect x="0" y="0" width="106" height="130" rx="10" fill="#0B0F0D" stroke="#223029" stroke-width="1.2"/>
-      <text x="12" y="23" fill="#E05D52" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="700">-0.8 dB</text>
+      <text x="12" y="23" fill="#E05D52" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15.5" font-weight="700">-0.8 dB</text>
 
       <!-- dB ticks -->
-      <text x="12" y="47" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16">0</text>
-      <text x="8" y="75" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16">-6</text>
-      <text x="8" y="114" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16">-∞</text>
+      <text x="12" y="47" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15">0</text>
+      <text x="8" y="75" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15">-6</text>
+      <text x="8" y="114" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15">-∞</text>
 
       <!-- Channel L segments -->
       <g transform="translate(46 36)">
@@ -132,11 +155,11 @@
       </g>
     </g>
 
-    <!-- Bottom panel: OFX Keyframe Curve (PR #28/#98) + Audio Solo/Mute Strip (PR #52/editor#3) -->
+    <!-- Middle panel: OFX Keyframe Curve (PR #28/#98) + Audio Solo/Mute Strip (PR #52/editor#3) -->
     <g transform="translate(14 156)">
       <rect x="0" y="0" width="412" height="134" rx="10" fill="#0B0F0D" stroke="#223029" stroke-width="1.2"/>
-      <text x="14" y="23" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16">OFX CURVE &amp; AUDIO SOLO</text>
-      <text x="318" y="23" fill="#E5A93B" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16">◆ BEZIER</text>
+      <text x="14" y="23" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15">OFX CURVE &amp; AUDIO SOLO</text>
+      <text x="318" y="23" fill="#E5A93B" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15">◆ BEZIER</text>
 
       <!-- Keyframe curve -->
       <line x1="14" y1="68" x2="398" y2="68" stroke="#1E2A23" stroke-width="1"/>
@@ -150,9 +173,9 @@
       <!-- Track A1: Solo Active -->
       <g transform="translate(14 80)">
         <rect x="0" y="0" width="384" height="20" rx="5" fill="#15221B"/>
-        <text x="8" y="15" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="700">A1</text>
+        <text x="8" y="15" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15" font-weight="700">A1</text>
         <rect x="38" y="2" width="24" height="16" rx="4" fill="#E5A93B"/>
-        <text x="45" y="15" fill="#0E1210" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="700">S</text>
+        <text x="45.5" y="15" fill="#0E1210" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15" font-weight="700">S</text>
         <rect x="72" y="2" width="306" height="16" rx="4" fill="#2A4A37" stroke="#6FA868" stroke-width="1"/>
         <path d="M82 10 L96 6 L110 14 L126 5 L142 15 L158 7 L174 13 L192 6 L210 14 L228 8 L246 13 L266 6 L284 14 L302 8 L322 13 L342 7 L366 11" fill="none" stroke="#8CE0B9" stroke-width="1.4"/>
       </g>
@@ -160,11 +183,23 @@
       <!-- Track A2: Solo-silenced (45% opacity visual feedback from editor#3) -->
       <g transform="translate(14 106)" opacity="0.45">
         <rect x="0" y="0" width="384" height="20" rx="5" fill="#151C18"/>
-        <text x="8" y="15" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16">A2</text>
+        <text x="8" y="15" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15">A2</text>
         <rect x="38" y="2" width="24" height="16" rx="4" fill="#2A352E"/>
-        <text x="45" y="15" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16">M</text>
+        <text x="45.5" y="15" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15">M</text>
         <rect x="72" y="2" width="240" height="16" rx="4" fill="#212B25" stroke="#36463D" stroke-width="1"/>
       </g>
+    </g>
+
+    <!-- Bottom telemetry strip: LUFS, DSP 73 nodes, CI & AI Review -->
+    <g transform="translate(14 302)">
+      <rect x="0" y="0" width="412" height="32" rx="8" fill="#0B0F0D" stroke="#223029" stroke-width="1.2"/>
+      <circle cx="18" cy="16" r="4" fill="#6FA868"/>
+      <text x="30" y="20.5" fill="#3EC9A7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">LUFS -14.0</text>
+      <line x1="126" y1="8" x2="126" y2="24" stroke="#223029" stroke-width="1"/>
+      <text x="140" y="20.5" fill="#C4D1C8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5">DSP 68→73</text>
+      <line x1="234" y1="8" x2="234" y2="24" stroke="#223029" stroke-width="1"/>
+      <circle cx="249" cy="16" r="4" fill="#7AA2F7"/>
+      <text x="261" y="20.5" fill="#7AA2F7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">CI · AI REVIEW</text>
     </g>
   </g>
 </svg>

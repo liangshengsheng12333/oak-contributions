@@ -1,0 +1,2778 @@
+From 46240c6b3de3c87d4d836377cc22614b762e3dba Mon Sep 17 00:00:00 2001
+From: liangsheng12333 <liangshengsheng06@gmail.com>
+Date: Wed, 16 Dec 2026 23:56:09 +0800
+Subject: [PATCH 1/2] feat(ai): implement render.get_audio_levels via
+ task::render_audio (#7)
+
+Signed-off-by: liangsheng12333 <liangshengsheng06@gmail.com>
+---
+ ai/oak-ai-mcp/Cargo.lock           |  69 +++---
+ ai/oak-ai-mcp/Cargo.toml           |  12 +-
+ ai/oak-ai-tools/Cargo.lock         |  69 +++---
+ ai/oak-ai-tools/Cargo.toml         |  13 +-
+ ai/oak-ai-tools/README.md          |  11 +-
+ ai/oak-ai-tools/src/render.rs      | 293 +++++++++++++++++++++++++
+ ai/oak-ai-tools/src/sdk/backend.rs | 136 +++++++++++-
+ ai/oak-ai-tools/src/sdk/gaps.rs    |  11 -
+ ai/oak-ai-tools/tests/sdk_e2e.rs   | 333 ++++++++++++++++++++++++++++-
+ docs/zh/plans/ai-feature-status.md |   2 +-
+ 10 files changed, 845 insertions(+), 104 deletions(-)
+
+diff --git a/ai/oak-ai-mcp/Cargo.lock b/ai/oak-ai-mcp/Cargo.lock
+index ae9db3093..9db9c04b2 100644
+--- a/ai/oak-ai-mcp/Cargo.lock
++++ b/ai/oak-ai-mcp/Cargo.lock
+@@ -3148,8 +3148,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "ocio-rs"
+-version = "0.2.1"
+-source = "git+https://github.com/Mike-Solar/ocio-rs.git?rev=30338c6a169bbbada862fb3ac256e79b656159cf#30338c6a169bbbada862fb3ac256e79b656159cf"
++version = "0.3.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "618c07d5d666139deb1c3032b9de5f6b4ffb3203e102716ad87cacf6455107e6"
+ dependencies = [
+  "ocio-sys",
+  "thiserror 1.0.69",
+@@ -3157,8 +3158,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "ocio-sys"
+-version = "0.2.1"
+-source = "git+https://github.com/Mike-Solar/ocio-rs.git?rev=30338c6a169bbbada862fb3ac256e79b656159cf#30338c6a169bbbada862fb3ac256e79b656159cf"
++version = "0.3.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "8eb7fc9fb0d5b255278fc7b6d68dcc85150fc8b86a9deab85d92246b74016b39"
+ dependencies = [
+  "cc",
+  "cmake",
+@@ -3456,9 +3458,9 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
+ 
+ [[package]]
+ name = "quercus-audio"
+-version = "0.7.1"
++version = "0.7.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "157417b5a0e1c0cc5d46fd08f59d7cde901c1dd20cf7d59f5ae42f64ad14b5fd"
++checksum = "54a380fca199b7ea7d55b08b4ffc6a79c2f2513d895b4d157909f2418b743857"
+ dependencies = [
+  "cpal",
+  "ffmpeg-next",
+@@ -3469,12 +3471,13 @@ dependencies = [
+ 
+ [[package]]
+ name = "quercus-codec"
+-version = "0.7.1"
++version = "0.7.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "bb2d994cc871af0e2c105c51cef7ffb3324549dabaf4c73bb75c42fc940c83e2"
++checksum = "679bbe3b37599269803c56acd00eff7ccd6c5908717022b5e53ac52634325d1a"
+ dependencies = [
+  "ffmpeg-next",
+  "quercus-core",
++ "quercus-ffmpeg-link",
+  "subparse",
+  "thiserror 2.0.21",
+  "windows",
+@@ -3482,9 +3485,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "quercus-core"
+-version = "0.7.1"
++version = "0.7.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "5e471544c5e6bffc71cb13703ea26df5f1227ca7e17b6c97327c29e0ef426eb4"
++checksum = "5b860c04e1b344f115c91943658e706fb42777f7ac2ebaddcc348339c87c34dc"
+ dependencies = [
+  "ash",
+  "half",
+@@ -3505,9 +3508,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "quercus-engine"
+-version = "0.7.1"
++version = "0.7.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "9c0392bc7fb28ab5150345fa3d14ca434963565af6a54870660d6601ca215d58"
++checksum = "110bcdd3e392ab2bff07166d1e7da1f1914a2bf6d74438f791af140804fbe991"
+ dependencies = [
+  "libc",
+  "quercus-audio",
+@@ -3527,19 +3530,25 @@ dependencies = [
+ 
+ [[package]]
+ name = "quercus-engine-rs"
+-version = "0.7.1"
++version = "0.7.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "209251fc32bc886bbd9ce4d0b599205aae4718bd1fc05fdf6dac6cb166669bfd"
++checksum = "1a7e4c5d673fb58a71c1a5db3d793e438800d33c752a0c9c56a0fc21d2e6cc5b"
+ dependencies = [
+  "quercus-engine",
+  "thiserror 2.0.21",
+ ]
+ 
++[[package]]
++name = "quercus-ffmpeg-link"
++version = "0.7.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3622e31ab1e255df8a42422c15ec3c801d2e77777e678fc5f56b17e738ac15cb"
++
+ [[package]]
+ name = "quercus-node"
+-version = "0.7.1"
++version = "0.7.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "5e6a6c37a96f91177ae94b3d577ffa3f961dc9e2f0b55a9b55c50a1ca788fce3"
++checksum = "db09d48180f17eb6db4baf34c0dd164370d516a7eb9a8aa599736dacc2e3c437"
+ dependencies = [
+  "quercus-codec",
+  "quercus-core",
+@@ -3549,9 +3558,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "quercus-ofx-plugin"
+-version = "0.7.1"
++version = "0.7.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "0f340e4f4a1dd7f4e19c59ab22476f52c51195fea9bb48c7a598874619febcf2"
++checksum = "49985d3f9036e07cfa5f06cb4e318cdd3b34d4e51849425d5c9e28c1673ffd22"
+ dependencies = [
+  "cc",
+  "libc",
+@@ -3566,9 +3575,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "quercus-otio"
+-version = "0.7.1"
++version = "0.7.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "485c8a4375b0c8c445df0bb0e76c22454f3b32fdf81846f9eef2d26f38738a52"
++checksum = "9e9e3d2474c97a139d5a3a546397c604dd4b1d754ad9df999de97f00e7f97b75"
+ dependencies = [
+  "quercus-core",
+  "quick-xml",
+@@ -3579,9 +3588,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "quercus-render"
+-version = "0.7.1"
++version = "0.7.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "eec57b946aded5a10751f4f521693dda94c7c47f53ec50e11c5fa9d5c71b842c"
++checksum = "41968ad7fe6937c2a2f486012ff134f899307288f4ceec4fe7a543918839b5aa"
+ dependencies = [
+  "cosmic-text",
+  "libc",
+@@ -3598,9 +3607,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "quercus-storage"
+-version = "0.7.1"
++version = "0.7.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "9a9946e8652988f738086671fe45fb9eefb01823ca2d63ccf246b566c014723c"
++checksum = "4536a95f9e269c2d9424eb5a87141b32a99f6313840f75e24a9974b8528430d7"
+ dependencies = [
+  "chrono",
+  "quercus-core",
+@@ -3616,9 +3625,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "quercus-task"
+-version = "0.7.1"
++version = "0.7.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "5cd1d06c03852ba5eabe1fd1a1681060394f45e47400cde0c2d91abc7a67b202"
++checksum = "ac2f16fefa1a35ebfc0c9328550cea8d7fe51478d6c3eead24a03b0f2bea08dc"
+ dependencies = [
+  "quercus-codec",
+  "quercus-core",
+@@ -3631,9 +3640,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "quercus-timeline"
+-version = "0.7.1"
++version = "0.7.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "8e5c4cf822d4b8a063bef2ac20b04b2555c97d61b761431f5e8da6f085a09072"
++checksum = "5ff40b79efcfe2a49a22ab3373ff231fa90e9900c9e8d596630468686e43c3ad"
+ dependencies = [
+  "quercus-core",
+  "quercus-node",
+@@ -3643,9 +3652,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "quercus-undo"
+-version = "0.7.1"
++version = "0.7.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d4c9bf527e576f4e5c171d8b804e84c62e344a27f2c3d112d3cef8e8d560499e"
++checksum = "9a9d40b2bb8466d07ea6cffd697cd895709caf342ad5370a0fff3578f7e2a0d9"
+ dependencies = [
+  "thiserror 2.0.21",
+ ]
+diff --git a/ai/oak-ai-mcp/Cargo.toml b/ai/oak-ai-mcp/Cargo.toml
+index 36dbba7b7..342d52263 100644
+--- a/ai/oak-ai-mcp/Cargo.toml
++++ b/ai/oak-ai-mcp/Cargo.toml
+@@ -45,11 +45,7 @@ default = []
+ # explicitly instead of silently degrading to the mock backend.
+ sdk = ["oak-ai-tools/sdk"]
+ 
+-# Same reason as in `../oak-ai-tools/Cargo.toml`: a standalone workspace
+-# does not inherit the repository root's `[patch.crates-io]`, so with the
+-# `sdk` feature the engine would pull the crates.io `ocio-rs` release,
+-# whose vendored yaml-cpp does not build on modern GCC. Mirror the root
+-# patch (same fork, same rev) so both workspaces build the engine from
+-# identical sources.
+-[patch.crates-io]
+-ocio-rs = { git = "https://github.com/Mike-Solar/ocio-rs.git", rev = "30338c6a169bbbada862fb3ac256e79b656159cf" }
++# ocio-rs: no patch. Quercus 0.7.2 requires ocio-rs 0.3, whose crates.io
++# release carries the GCC >= 16 (yaml-cpp <cstdint>), zlib-ng and aarch64
++# `c_char` fixes that the old 0.2.1 fork used to backport; see the root
++# Cargo.toml for the full rationale.
+diff --git a/ai/oak-ai-tools/Cargo.lock b/ai/oak-ai-tools/Cargo.lock
+index 409b7e6e0..de772bf29 100644
+--- a/ai/oak-ai-tools/Cargo.lock
++++ b/ai/oak-ai-tools/Cargo.lock
+@@ -2992,8 +2992,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "ocio-rs"
+-version = "0.2.1"
+-source = "git+https://github.com/Mike-Solar/ocio-rs.git?rev=30338c6a169bbbada862fb3ac256e79b656159cf#30338c6a169bbbada862fb3ac256e79b656159cf"
++version = "0.3.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "618c07d5d666139deb1c3032b9de5f6b4ffb3203e102716ad87cacf6455107e6"
+ dependencies = [
+  "ocio-sys",
+  "thiserror 1.0.69",
+@@ -3001,8 +3002,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "ocio-sys"
+-version = "0.2.1"
+-source = "git+https://github.com/Mike-Solar/ocio-rs.git?rev=30338c6a169bbbada862fb3ac256e79b656159cf#30338c6a169bbbada862fb3ac256e79b656159cf"
++version = "0.3.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "8eb7fc9fb0d5b255278fc7b6d68dcc85150fc8b86a9deab85d92246b74016b39"
+ dependencies = [
+  "cc",
+  "cmake",
+@@ -3288,9 +3290,9 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
+ 
+ [[package]]
+ name = "quercus-audio"
+-version = "0.7.1"
++version = "0.7.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "157417b5a0e1c0cc5d46fd08f59d7cde901c1dd20cf7d59f5ae42f64ad14b5fd"
++checksum = "54a380fca199b7ea7d55b08b4ffc6a79c2f2513d895b4d157909f2418b743857"
+ dependencies = [
+  "cpal",
+  "ffmpeg-next",
+@@ -3301,12 +3303,13 @@ dependencies = [
+ 
+ [[package]]
+ name = "quercus-codec"
+-version = "0.7.1"
++version = "0.7.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "bb2d994cc871af0e2c105c51cef7ffb3324549dabaf4c73bb75c42fc940c83e2"
++checksum = "679bbe3b37599269803c56acd00eff7ccd6c5908717022b5e53ac52634325d1a"
+ dependencies = [
+  "ffmpeg-next",
+  "quercus-core",
++ "quercus-ffmpeg-link",
+  "subparse",
+  "thiserror 2.0.21",
+  "windows",
+@@ -3314,9 +3317,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "quercus-core"
+-version = "0.7.1"
++version = "0.7.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "5e471544c5e6bffc71cb13703ea26df5f1227ca7e17b6c97327c29e0ef426eb4"
++checksum = "5b860c04e1b344f115c91943658e706fb42777f7ac2ebaddcc348339c87c34dc"
+ dependencies = [
+  "ash",
+  "half",
+@@ -3337,9 +3340,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "quercus-engine"
+-version = "0.7.1"
++version = "0.7.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "9c0392bc7fb28ab5150345fa3d14ca434963565af6a54870660d6601ca215d58"
++checksum = "110bcdd3e392ab2bff07166d1e7da1f1914a2bf6d74438f791af140804fbe991"
+ dependencies = [
+  "libc",
+  "quercus-audio",
+@@ -3359,19 +3362,25 @@ dependencies = [
+ 
+ [[package]]
+ name = "quercus-engine-rs"
+-version = "0.7.1"
++version = "0.7.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "209251fc32bc886bbd9ce4d0b599205aae4718bd1fc05fdf6dac6cb166669bfd"
++checksum = "1a7e4c5d673fb58a71c1a5db3d793e438800d33c752a0c9c56a0fc21d2e6cc5b"
+ dependencies = [
+  "quercus-engine",
+  "thiserror 2.0.21",
+ ]
+ 
++[[package]]
++name = "quercus-ffmpeg-link"
++version = "0.7.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3622e31ab1e255df8a42422c15ec3c801d2e77777e678fc5f56b17e738ac15cb"
++
+ [[package]]
+ name = "quercus-node"
+-version = "0.7.1"
++version = "0.7.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "5e6a6c37a96f91177ae94b3d577ffa3f961dc9e2f0b55a9b55c50a1ca788fce3"
++checksum = "db09d48180f17eb6db4baf34c0dd164370d516a7eb9a8aa599736dacc2e3c437"
+ dependencies = [
+  "quercus-codec",
+  "quercus-core",
+@@ -3381,9 +3390,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "quercus-ofx-plugin"
+-version = "0.7.1"
++version = "0.7.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "0f340e4f4a1dd7f4e19c59ab22476f52c51195fea9bb48c7a598874619febcf2"
++checksum = "49985d3f9036e07cfa5f06cb4e318cdd3b34d4e51849425d5c9e28c1673ffd22"
+ dependencies = [
+  "cc",
+  "libc",
+@@ -3398,9 +3407,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "quercus-otio"
+-version = "0.7.1"
++version = "0.7.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "485c8a4375b0c8c445df0bb0e76c22454f3b32fdf81846f9eef2d26f38738a52"
++checksum = "9e9e3d2474c97a139d5a3a546397c604dd4b1d754ad9df999de97f00e7f97b75"
+ dependencies = [
+  "quercus-core",
+  "quick-xml",
+@@ -3411,9 +3420,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "quercus-render"
+-version = "0.7.1"
++version = "0.7.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "eec57b946aded5a10751f4f521693dda94c7c47f53ec50e11c5fa9d5c71b842c"
++checksum = "41968ad7fe6937c2a2f486012ff134f899307288f4ceec4fe7a543918839b5aa"
+ dependencies = [
+  "cosmic-text",
+  "libc",
+@@ -3430,9 +3439,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "quercus-storage"
+-version = "0.7.1"
++version = "0.7.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "9a9946e8652988f738086671fe45fb9eefb01823ca2d63ccf246b566c014723c"
++checksum = "4536a95f9e269c2d9424eb5a87141b32a99f6313840f75e24a9974b8528430d7"
+ dependencies = [
+  "chrono",
+  "quercus-core",
+@@ -3448,9 +3457,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "quercus-task"
+-version = "0.7.1"
++version = "0.7.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "5cd1d06c03852ba5eabe1fd1a1681060394f45e47400cde0c2d91abc7a67b202"
++checksum = "ac2f16fefa1a35ebfc0c9328550cea8d7fe51478d6c3eead24a03b0f2bea08dc"
+ dependencies = [
+  "quercus-codec",
+  "quercus-core",
+@@ -3463,9 +3472,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "quercus-timeline"
+-version = "0.7.1"
++version = "0.7.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "8e5c4cf822d4b8a063bef2ac20b04b2555c97d61b761431f5e8da6f085a09072"
++checksum = "5ff40b79efcfe2a49a22ab3373ff231fa90e9900c9e8d596630468686e43c3ad"
+ dependencies = [
+  "quercus-core",
+  "quercus-node",
+@@ -3475,9 +3484,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "quercus-undo"
+-version = "0.7.1"
++version = "0.7.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d4c9bf527e576f4e5c171d8b804e84c62e344a27f2c3d112d3cef8e8d560499e"
++checksum = "9a9d40b2bb8466d07ea6cffd697cd895709caf342ad5370a0fff3578f7e2a0d9"
+ dependencies = [
+  "thiserror 2.0.21",
+ ]
+diff --git a/ai/oak-ai-tools/Cargo.toml b/ai/oak-ai-tools/Cargo.toml
+index 10f30e082..ac5d10a0f 100644
+--- a/ai/oak-ai-tools/Cargo.toml
++++ b/ai/oak-ai-tools/Cargo.toml
+@@ -27,18 +27,13 @@ thiserror = "2"
+ # The real engine backend. Use the published SDK so Cargo can resolve the
+ # default feature set without the retired in-repo SDK or the engine submodule.
+ # The alias keeps the existing sdk backend's crate paths unchanged.
+-oak-engine-rust-sdk = { package = "quercus-engine-rs", version = "=0.7.1", optional = true, features = ["ffmpeg-static"] }
++oak-engine-rust-sdk = { package = "quercus-engine-rs", version = "=0.7.2", optional = true, features = ["ffmpeg-static"] }
+ 
+ [features]
+ default = []
+ sdk = ["dep:oak-engine-rust-sdk"]
+ 
+-# This crate is a standalone workspace, so the repository root's
+-# `[patch.crates-io]` does not apply here and the sdk feature would pull
+-# the crates.io `ocio-rs`/`ocio-sys` release — whose vendored yaml-cpp
+-# fails to compile on modern GCC (missing <cstdint>) and misdetects a
+-# system zlib-ng. Mirror the root patch (same fork, same rev) so both
+-# workspaces build the engine from identical sources; see the root
++# ocio-rs: no patch. Quercus 0.7.2 requires ocio-rs 0.3, whose crates.io
++# release carries the GCC >= 16 (yaml-cpp <cstdint>), zlib-ng and aarch64
++# `c_char` fixes that the old 0.2.1 fork used to backport; see the root
+ # Cargo.toml for the full rationale.
+-[patch.crates-io]
+-ocio-rs = { git = "https://github.com/Mike-Solar/ocio-rs.git", rev = "30338c6a169bbbada862fb3ac256e79b656159cf" }
+diff --git a/ai/oak-ai-tools/README.md b/ai/oak-ai-tools/README.md
+index 4739858c9..9fb5749e7 100644
+--- a/ai/oak-ai-tools/README.md
++++ b/ai/oak-ai-tools/README.md
+@@ -136,7 +136,7 @@ them apart. They differ only where reality does:
+ | undo | snapshot stack | the engine's undo groups (`oak_undo_group_*`) |
+ | media metadata | fixed synthetic fixture (640×360, 30 fps, 10 s), flagged `"synthetic": true` | the engine's probe (real width/height/fps/duration) |
+ | `render.get_frame` | solid colour derived from the file path | real decode + composite (`oak_render_frame_f32`) |
+-| `render.get_audio_levels` | zeros, with a note | `UNSUPPORTED` (`GAP_RENDER_AUDIO_SAMPLES`) |
++| `render.get_audio_levels` | zeros, with a note | real sequence audio mix (`task::render_audio` + level analysis) |
+ | `timeline.add_marker` | in-memory markers | `UNSUPPORTED` (`GAP_TIMELINE_MARKERS`) |
+ | `export.start` | acknowledges only, writes nothing | real H.264/MP4 export, run to completion |
+ | errors | identical codes/steps/`txn` markers | identical codes/steps/`txn` markers |
+@@ -169,6 +169,12 @@ tag a caller sees, and it says which of the two produced the answer.
+   (footage → media frame rate, sequence → sequence frame rate) and renders
+   each thumbnail through `render.get_frame`; the mock resolves both against
+   the sequence grid.
++* **`render.get_audio_levels`** mixes the sequence over `range` at 48 kHz
++  stereo through `task::render_audio`, runs `audio::analyze_samples` on the
++  sanitized planar channels, and returns bucketed linear peaks (`levels`),
++  bucketed RMS (`rms`), OPP/1 §8.6 base64 `f32le` channel peaks (`peaks`),
++  and overall/per-channel peak/RMS/dBFS/LUFS/silence stats (`resolution`
++  defaults to `100`, capped at `16384`).
+ * **`export.start`** runs the engine export task to completion inside the
+   call (the SDK's task handle must outlive the call) and reports
+   `{started, completed, state, bytes}`; a failed task is a
+@@ -330,7 +336,7 @@ method returns `UNSUPPORTED` with that gap id — never a silent success.
+ | `node.list_types` | implemented for the type catalogue | gap `GAP_NODE_INPUT_ENUM` when `node` is given |
+ | `render.get_frame` | implemented | real pixels, PNG or `bgra8` |
+ | `render.get_thumbnails` | implemented | loops `render.get_frame` |
+-| `render.get_audio_levels` | **gap** `GAP_RENDER_AUDIO_SAMPLES` | no sequence audio mix in the ABI |
++| `render.get_audio_levels` | implemented | `task::render_audio` (48 kHz stereo) + bucketed peaks/RMS + OPP/1 base64 `peaks` + `audio::analyze_samples` |
+ | `export.start` | implemented | H.264/MP4, synchronous |
+ | `edit.undo` | implemented | engine history |
+ | `txn_begin` / `txn_commit` / `txn_abort` | implemented | `oak_undo_group_begin/end/abort` |
+@@ -346,7 +352,6 @@ symbols — not "we did not get to it".
+ | gap id | tool | what the SDK is missing | upstream issue candidate |
+ |---|---|---|---|
+ | `GAP_TIMELINE_MARKERS` | `timeline.add_marker` | no marker entry point at all (`oak_timeline_marker_*` does not exist; the undoable marker commands in `oak-timeline` are not exported) | "export the sequence marker add/remove/query commands over the C ABI" |
+-| `GAP_RENDER_AUDIO_SAMPLES` | `render.get_audio_levels` | no sequence audio-mix render (`oak_render::eval::render_audio_samples` has no C wrapper; see `docs/zh/plans/engine-sdk-capability-gaps.md` "音频采样渲染") | "C wrapper for render_audio_samples" |
+ | `GAP_NODE_INPUT_ENUM` | `node.list_types` with `node` (the `get_params` half) | no input enumeration: `standard_value` reads one *known* input id, but there is no "list the inputs of this node" call, hence no parameter name/min-max/choices inventory | "node input enumeration (id, display name, value type, range, choices)" |
+ | `GAP_TRANSITION_SEAM` | `timeline.add_transition` | not an ABI hole: the SDK has `create_transition`, `transition_set_offsets` and `connect`, but an engine transition is a block spanning a **seam between two blocks** with the duration split into in/out offsets, while the frozen tool face names one clip edge plus a total duration and never says which neighbour is on the other side | "specify the seam model (neighbour + offset split) in the tool face, or add a transition-with-neighbours helper" |
+ | `GAP_TRACK_INSERT_INDEX` | `timeline.add_track` with `index != append` | `oak_track_add(project, sequence, kind)` appends to the media-kind track list; no "insert track at index" command | "track insert-at-index command" |
+diff --git a/ai/oak-ai-tools/src/render.rs b/ai/oak-ai-tools/src/render.rs
+index b74b18164..8c6e7e212 100644
+--- a/ai/oak-ai-tools/src/render.rs
++++ b/ai/oak-ai-tools/src/render.rs
+@@ -281,6 +281,209 @@ pub fn frame_summary(frame: &Frame, format: &str) -> Value {
+ 	out
+ }
+ 
++/// Default bucket resolution for `render.get_audio_levels` (OPP/1 section 8.6).
++pub const DEFAULT_AUDIO_LEVEL_RESOLUTION: u64 = 100;
++/// Upper bound on `render.get_audio_levels` bucket resolution to prevent
++/// unbounded allocations from malformed requests.
++pub const MAX_AUDIO_LEVEL_RESOLUTION: u64 = 16_384;
++/// Decibel floor reported for silence, matching `quercus-audio::levelmeter`.
++pub const AUDIO_DECIBEL_FLOOR: f64 = -200.0;
++/// Linear amplitude noise gate matching `quercus-audio::levelmeter` (`1e-12`).
++pub const AUDIO_SILENCE_THRESHOLD: f64 = 1e-12;
++
++/// Replaces non-finite (`NaN` / `±inf`) audio samples with silence (`0.0`).
++#[inline]
++pub fn sanitize_audio_sample(sample: f32) -> f32 {
++	if sample.is_finite() { sample } else { 0.0 }
++}
++
++/// Converts a linear amplitude (`>= 0.0`) to dBFS, clamped to
++/// [`AUDIO_DECIBEL_FLOOR`] (`-200.0`) for silence or non-finite inputs.
++pub fn linear_to_db(linear: f64) -> f64 {
++	if !linear.is_finite() || linear <= 0.0 {
++		return AUDIO_DECIBEL_FLOOR;
++	}
++	let db = 20.0 * linear.log10();
++	if db.is_finite() {
++		db.max(AUDIO_DECIBEL_FLOOR)
++	} else {
++		AUDIO_DECIBEL_FLOOR
++	}
++}
++
++/// De-interleaves an F32 audio buffer into `channels` planar lanes of equal
++/// length (`samples.len() / channels`), replacing non-finite samples with
++/// `0.0`. Trailing samples from an incomplete final frame are ignored.
++pub fn deinterleave_sanitized(samples: &[f32], channels: usize) -> Vec<Vec<f32>> {
++	if channels == 0 {
++		return Vec::new();
++	}
++	let frame_count = samples.len() / channels;
++	let mut planar = vec![Vec::with_capacity(frame_count); channels];
++	for frame in samples.chunks_exact(channels) {
++		for (ch, &sample) in frame.iter().enumerate() {
++			planar[ch].push(sanitize_audio_sample(sample));
++		}
++	}
++	planar
++}
++
++/// Bucketed and aggregate audio level analysis over an interleaved F32 buffer.
++#[derive(Debug, Clone, PartialEq)]
++pub struct AudioLevelsSummary {
++	/// Number of interleaved channels.
++	pub channels: usize,
++	/// Number of time buckets requested.
++	pub resolution: usize,
++	/// Complete audio sample frames per channel.
++	pub frame_count: usize,
++	/// Per-bucket aggregate linear peak across all channels (`len == resolution`).
++	pub levels: Vec<f64>,
++	/// Per-bucket aggregate RMS linear level across all channels (`len == resolution`).
++	pub rms: Vec<f64>,
++	/// Channel-major per-bucket linear peaks (`channels * resolution` values:
++	/// `[ch0_b0..ch0_b{R-1}, ch1_b0..ch1_b{R-1}, ...]`) for OPP/1 section 8.6.
++	pub channel_peaks: Vec<f32>,
++	/// Overall maximum linear peak across all channels and frames.
++	pub peak_linear: f64,
++	/// Overall maximum peak in dBFS ([`AUDIO_DECIBEL_FLOOR`] for silence).
++	pub peak_db: f64,
++	/// Overall RMS across all channels and frames, linear scale.
++	pub rms_linear: f64,
++	/// Overall RMS in dBFS ([`AUDIO_DECIBEL_FLOOR`] for silence).
++	pub rms_db: f64,
++	/// Whether the entire buffer is below [`AUDIO_SILENCE_THRESHOLD`].
++	pub silence: bool,
++}
++
++impl AudioLevelsSummary {
++	/// Encodes [`Self::channel_peaks`] as standard base64 of little-endian
++	/// `f32` values (`channels * resolution * 4` bytes), matching OPP/1 §8.6.
++	pub fn peaks_base64(&self) -> String {
++		let mut bytes = Vec::with_capacity(self.channel_peaks.len() * std::mem::size_of::<f32>());
++		for &peak in &self.channel_peaks {
++			bytes.extend_from_slice(&peak.to_le_bytes());
++		}
++		base64::engine::general_purpose::STANDARD.encode(&bytes)
++	}
++}
++
++/// Aggregates interleaved F32 audio samples into `resolution` time buckets
++/// plus overall peak/RMS/silence metrics.
++///
++/// * Non-finite samples (`NaN` / `±inf`) are treated as `0.0`.
++/// * Incomplete trailing frames (`samples.len() % channels != 0`) are ignored.
++/// * When `0 < frame_count < resolution`, buckets map onto the nearest
++///   enclosing frame so short non-silent ranges never produce artificial zero
++///   gaps between populated buckets.
++pub fn analyze_interleaved_audio_levels(
++	samples: &[f32],
++	channels: usize,
++	resolution: usize,
++) -> AudioLevelsSummary {
++	if channels == 0 || resolution == 0 {
++		return AudioLevelsSummary {
++			channels,
++			resolution,
++			frame_count: 0,
++			levels: vec![0.0; resolution],
++			rms: vec![0.0; resolution],
++			channel_peaks: vec![0.0; channels.saturating_mul(resolution)],
++			peak_linear: 0.0,
++			peak_db: AUDIO_DECIBEL_FLOOR,
++			rms_linear: 0.0,
++			rms_db: AUDIO_DECIBEL_FLOOR,
++			silence: true,
++		};
++	}
++
++	let frame_count = samples.len() / channels;
++	let mut levels = vec![0.0f64; resolution];
++	let mut rms = vec![0.0f64; resolution];
++	let mut channel_peaks = vec![0.0f32; channels * resolution];
++
++	if frame_count == 0 {
++		return AudioLevelsSummary {
++			channels,
++			resolution,
++			frame_count: 0,
++			levels,
++			rms,
++			channel_peaks,
++			peak_linear: 0.0,
++			peak_db: AUDIO_DECIBEL_FLOOR,
++			rms_linear: 0.0,
++			rms_db: AUDIO_DECIBEL_FLOOR,
++			silence: true,
++		};
++	}
++
++	let mut overall_peak = 0.0f64;
++	let mut overall_sq_sum = 0.0f64;
++	for frame in samples.chunks_exact(channels) {
++		for &raw in frame {
++			let s = f64::from(sanitize_audio_sample(raw));
++			let abs = s.abs();
++			if abs > overall_peak {
++				overall_peak = abs;
++			}
++			overall_sq_sum += s * s;
++		}
++	}
++	let total_samples = (frame_count * channels) as f64;
++	let rms_linear = (overall_sq_sum / total_samples).sqrt();
++
++	let frames_u128 = frame_count as u128;
++	let res_u128 = resolution as u128;
++	for bucket in 0..resolution {
++		let start = ((bucket as u128 * frames_u128) / res_u128) as usize;
++		let end = (((bucket as u128 + 1) * frames_u128) / res_u128) as usize;
++		let (start, end) = if end > start {
++			(start, end)
++		} else {
++			let idx = start.min(frame_count - 1);
++			(idx, idx + 1)
++		};
++
++		let mut bucket_peak = 0.0f64;
++		let mut bucket_sq_sum = 0.0f64;
++		for frame_idx in start..end {
++			let base = frame_idx * channels;
++			for ch in 0..channels {
++				let sample = sanitize_audio_sample(samples[base + ch]);
++				let abs = sample.abs();
++				let slot = &mut channel_peaks[ch * resolution + bucket];
++				if abs > *slot {
++					*slot = abs;
++				}
++				let abs_f64 = f64::from(abs);
++				if abs_f64 > bucket_peak {
++					bucket_peak = abs_f64;
++				}
++				let s_f64 = f64::from(sample);
++				bucket_sq_sum += s_f64 * s_f64;
++			}
++		}
++		let bucket_samples = ((end - start) * channels) as f64;
++		levels[bucket] = bucket_peak;
++		rms[bucket] = (bucket_sq_sum / bucket_samples).sqrt();
++	}
++
++	AudioLevelsSummary {
++		channels,
++		resolution,
++		frame_count,
++		levels,
++		rms,
++		channel_peaks,
++		peak_linear: overall_peak,
++		peak_db: linear_to_db(overall_peak),
++		rms_linear,
++		rms_db: linear_to_db(rms_linear),
++		silence: overall_peak < AUDIO_SILENCE_THRESHOLD,
++	}
++}
++
+ #[cfg(test)]
+ mod tests {
+ 	use super::*;
+@@ -350,4 +553,94 @@ mod tests {
+ 		frame.set_pixel(0, 0, [1.0, 0.0, 0.0, 1.0]);
+ 		assert_eq!(frame.to_bgra8(), vec![0, 0, 255, 255]);
+ 	}
++
++	#[test]
++	fn audio_levels_handles_empty_and_silence() {
++		let empty = analyze_interleaved_audio_levels(&[], 2, 10);
++		assert_eq!(empty.frame_count, 0);
++		assert_eq!(empty.levels, vec![0.0; 10]);
++		assert_eq!(empty.rms, vec![0.0; 10]);
++		assert_eq!(empty.channel_peaks, vec![0.0f32; 20]);
++		assert_eq!(empty.peak_linear, 0.0);
++		assert_eq!(empty.peak_db, AUDIO_DECIBEL_FLOOR);
++		assert_eq!(empty.rms_linear, 0.0);
++		assert_eq!(empty.rms_db, AUDIO_DECIBEL_FLOOR);
++		assert!(empty.silence);
++
++		let silent = analyze_interleaved_audio_levels(&vec![0.0f32; 400], 2, 8);
++		assert_eq!(silent.frame_count, 200);
++		assert!(silent.silence);
++		assert!(silent.levels.iter().all(|&v| v == 0.0));
++		assert!(silent.rms.iter().all(|&v| v == 0.0));
++		assert_eq!(silent.peak_db, AUDIO_DECIBEL_FLOOR);
++	}
++
++	#[test]
++	fn audio_levels_buckets_multichannel_and_encodes_opp_peaks() {
++		// 4 frames, 2 channels: first 2 frames silent, last 2 frames L=0.8, R=-0.25.
++		let samples = [0.0f32, 0.0, 0.0, 0.0, 0.8, -0.25, -0.8, 0.25];
++		let summary = analyze_interleaved_audio_levels(&samples, 2, 2);
++		assert_eq!(summary.frame_count, 4);
++		assert_eq!(summary.levels.len(), 2);
++		assert_eq!(summary.rms.len(), 2);
++		assert!(!summary.silence);
++		assert_eq!(summary.levels[0], 0.0);
++		assert_eq!(summary.rms[0], 0.0);
++		assert!((summary.levels[1] - 0.8).abs() < 1e-6);
++		let expected_rms = ((0.8f64 * 0.8 + 0.25 * 0.25) / 2.0).sqrt();
++		assert!((summary.rms[1] - expected_rms).abs() < 1e-6);
++		assert!((summary.peak_linear - 0.8).abs() < 1e-6);
++		assert!((summary.peak_db - 20.0 * 0.8f64.log10()).abs() < 1e-6);
++
++		// Channel-major OPP/1 peaks: [ch0_b0, ch0_b1, ch1_b0, ch1_b1]
++		let decoded = base64::engine::general_purpose::STANDARD
++			.decode(summary.peaks_base64())
++			.expect("valid base64");
++		assert_eq!(decoded.len(), 2 * 2 * 4);
++		let peaks: Vec<f32> = decoded
++			.chunks_exact(4)
++			.map(|chunk| f32::from_le_bytes(chunk.try_into().unwrap()))
++			.collect();
++		assert_eq!(peaks[0], 0.0);
++		assert!((peaks[1] - 0.8).abs() < 1e-6);
++		assert_eq!(peaks[2], 0.0);
++		assert!((peaks[3] - 0.25).abs() < 1e-6);
++	}
++
++	#[test]
++	fn audio_levels_handles_resolution_one_and_resolution_exceeding_frames() {
++		// 4 frames, mono: 2 silent frames then 2 frames at 0.5.
++		let samples = [0.0f32, 0.0, 0.5, -0.5];
++		let single = analyze_interleaved_audio_levels(&samples, 1, 1);
++		assert_eq!(single.levels.len(), 1);
++		assert!((single.levels[0] - 0.5).abs() < 1e-6);
++
++		// resolution > frame_count: no artificial zero gaps inside the active half.
++		let upsampled = analyze_interleaved_audio_levels(&samples, 1, 20);
++		assert_eq!(upsampled.levels.len(), 20);
++		assert!(upsampled.levels[..10].iter().all(|&v| v == 0.0));
++		assert!(
++			upsampled.levels[10..]
++				.iter()
++				.all(|&v| (v - 0.5).abs() < 1e-6)
++		);
++	}
++
++	#[test]
++	fn audio_levels_sanitizes_non_finite_samples_and_partial_frames() {
++		let samples = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.5, 0.99];
++		let summary = analyze_interleaved_audio_levels(&samples, 2, 2);
++		// Trailing 5th sample is ignored; 2 complete stereo frames remain.
++		assert_eq!(summary.frame_count, 2);
++		assert!(summary.peak_linear.is_finite());
++		assert!(summary.peak_db.is_finite());
++		assert!(summary.rms_linear.is_finite());
++		assert!(summary.rms_db.is_finite());
++		assert!((summary.peak_linear - 0.5).abs() < 1e-6);
++		assert_eq!(summary.levels[0], 0.0);
++		assert!((summary.levels[1] - 0.5).abs() < 1e-6);
++
++		let planar = deinterleave_sanitized(&samples, 2);
++		assert_eq!(planar, vec![vec![0.0, 0.0], vec![0.0, 0.5]]);
++	}
+ }
+diff --git a/ai/oak-ai-tools/src/sdk/backend.rs b/ai/oak-ai-tools/src/sdk/backend.rs
+index 84cc4df4e..662572a62 100644
+--- a/ai/oak-ai-tools/src/sdk/backend.rs
++++ b/ai/oak-ai-tools/src/sdk/backend.rs
+@@ -17,6 +17,7 @@
+ //! [`ToolError::unsupported`] with a gap id from [`super::gaps`].
+ 
+ use super::Counters;
++use oak_engine_rust_sdk::audio::analyze_samples;
+ use oak_engine_rust_sdk::codec::{Codec, Format, decoder_probe};
+ use oak_engine_rust_sdk::effect::{
+ 	NODE_FLAG_AUDIO_EFFECT, NODE_FLAG_DONT_SHOW_IN_CREATE_MENU, NODE_FLAG_VIDEO_EFFECT,
+@@ -31,7 +32,7 @@ use oak_engine_rust_sdk::render::{
+ };
+ use oak_engine_rust_sdk::task::{self, TaskState};
+ use oak_engine_rust_sdk::timeline;
+-use oak_engine_rust_sdk::types::PixelFormat;
++use oak_engine_rust_sdk::types::{PixelFormat, TimeRange as SdkTimeRange};
+ use serde_json::{Value, json};
+ use std::fs;
+ 
+@@ -39,21 +40,29 @@ use crate::backend::EngineBackend;
+ use crate::error::{
+ 	CODE_BACKEND, CODE_INTERNAL, CODE_IO, CODE_NOTHING_TO_UNDO, CODE_STATE, ToolError,
+ };
+-use crate::render::frame_summary;
++use crate::render::{
++	AUDIO_DECIBEL_FLOOR, DEFAULT_AUDIO_LEVEL_RESOLUTION, MAX_AUDIO_LEVEL_RESOLUTION,
++	analyze_interleaved_audio_levels, deinterleave_sanitized, frame_summary, linear_to_db,
++};
+ use crate::timecode::{Rat, TimeContext};
+ use crate::tools;
+ use crate::tools::render_tools::FrameTarget;
+ use crate::tools::timeline::{Side, TransitionType};
+ 
+ use super::{
+-	GAP_NODE_INPUT_ENUM, GAP_NODE_STRING_PARAM, GAP_RENDER_AUDIO_SAMPLES, GAP_TIMELINE_MARKERS,
+-	GAP_TRACK_INSERT_INDEX, GAP_TRANSITION_SEAM, SdkBackend,
++	GAP_NODE_INPUT_ENUM, GAP_NODE_STRING_PARAM, GAP_TIMELINE_MARKERS, GAP_TRACK_INSERT_INDEX,
++	GAP_TRANSITION_SEAM, SdkBackend,
+ };
+ 
+ /// Default frame size when `max_size` is omitted (16:9, like the mock).
+ const DEFAULT_FRAME_SIZE: (u32, u32) = (320, 180);
+ /// Default thumbnail height when `height` is omitted.
+ const DEFAULT_THUMB_HEIGHT: u32 = 90;
++/// Default sequence mix sample rate for `render.get_audio_levels` (Hz).
++const DEFAULT_AUDIO_SAMPLE_RATE: i32 = 48_000;
++/// Default sequence mix channel layout mask for `render.get_audio_levels`
++/// (stereo left + right, matching the engine's sequence default).
++const DEFAULT_AUDIO_CHANNEL_LAYOUT: u64 = 0x3;
+ /// The engine's `TrackType` codes (`OakNodeTrackType`).
+ const TRACK_TYPE_VIDEO: i32 = 0;
+ const TRACK_TYPE_AUDIO: i32 = 1;
+@@ -1072,13 +1081,118 @@ impl EngineBackend for SdkBackend {
+ 		}))
+ 	}
+ 
+-	fn render_get_audio_levels(&mut self, _args: &Value) -> Result<Value, ToolError> {
+-		Err(ToolError::unsupported(
+-			GAP_RENDER_AUDIO_SAMPLES,
+-			"the engine exports no sequence audio-mix renderer (render_audio_samples has no C \
+-			 wrapper), and the SDK's per-file DecoderSession cannot be combined into a \
+-			 sequence mix because a block's connected source cannot be read back",
+-		))
++	fn render_get_audio_levels(&mut self, args: &Value) -> Result<Value, ToolError> {
++		let parsed = tools::render_tools::parse_get_audio_levels(args)?;
++		let project = self.handle()?;
++		let sequence = self.require_node(&parsed.sequence, NodeKind::Sequence, "sequence")?;
++		let ctx = TimeContext::Sequence(parsed.sequence.clone());
++		let (in_r, in_sdk) = self.resolve_time(ctx.clone(), parsed.range.in_)?;
++		let (out_r, out_sdk) = self.resolve_time(ctx, parsed.range.out)?;
++		if out_r <= in_r {
++			return Err(ToolError::invalid_params(format!(
++				"range out {} must be greater than in {}",
++				parsed.range.out, parsed.range.in_
++			)));
++		}
++		let resolution_u64 = parsed.resolution.unwrap_or(DEFAULT_AUDIO_LEVEL_RESOLUTION);
++		if resolution_u64 > MAX_AUDIO_LEVEL_RESOLUTION {
++			return Err(ToolError::invalid_params(format!(
++				"resolution {resolution_u64} exceeds maximum allowed {MAX_AUDIO_LEVEL_RESOLUTION}"
++			)));
++		}
++		let resolution = resolution_u64 as usize;
++
++		if !manager_is_initialized() && !manager_init(RenderBackend::Threads) {
++			return Err(ToolError::backend(
++				"the engine's render manager could not be initialized (inline backend)",
++			));
++		}
++
++		let handle = task::render_audio(
++			&project,
++			sequence,
++			SdkTimeRange::new(in_sdk, out_sdk),
++			DEFAULT_AUDIO_SAMPLE_RATE,
++			DEFAULT_AUDIO_CHANNEL_LAYOUT,
++		)
++		.ok_or_else(|| ToolError::backend("the engine refused to start the audio render task"))?;
++		let ok = handle.wait();
++		let state = handle.state();
++		if !ok || state != TaskState::Succeeded {
++			return Err(ToolError::backend(format!(
++				"the audio render task finished in state {:?} ({}): {}",
++				state,
++				handle.title(),
++				handle.error()
++			)));
++		}
++		let block = handle.take_audio().ok_or_else(|| {
++			ToolError::backend("the audio render task succeeded but produced no audio block")
++		})?;
++		let info = block.info();
++		let channels = usize::try_from(info.channel_count)
++			.ok()
++			.filter(|&count| count > 0)
++			.ok_or_else(|| {
++				ToolError::backend(format!(
++					"the engine returned an audio block with invalid channel count {}",
++					info.channel_count
++				))
++			})?;
++		let samples = block.samples();
++		let summary = analyze_interleaved_audio_levels(&samples, channels, resolution);
++		let planar = deinterleave_sanitized(&samples, channels);
++		let lanes: Vec<&[f32]> = planar.iter().map(Vec::as_slice).collect();
++		let engine_stats = analyze_samples(&lanes);
++
++		let finite_non_neg = |v: f64| if v.is_finite() && v > 0.0 { v } else { 0.0 };
++		let finite_db = |v: f64| {
++			if v.is_finite() {
++				v.max(AUDIO_DECIBEL_FLOOR)
++			} else {
++				AUDIO_DECIBEL_FLOOR
++			}
++		};
++
++		let peak_linear = finite_non_neg(engine_stats.max_peak_linear);
++		let peak_db = linear_to_db(peak_linear);
++		let integrated_lufs = finite_db(engine_stats.integrated_lufs);
++		let silence = summary.frame_count == 0 || engine_stats.silence;
++		let channel_stats: Vec<Value> = engine_stats
++			.channels
++			.iter()
++			.map(|ch| {
++				json!({
++					"peak_linear": finite_non_neg(ch.peak_linear),
++					"peak_db": finite_db(ch.peak_db),
++					"rms_linear": finite_non_neg(ch.rms_linear),
++					"rms_db": finite_db(ch.rms_db),
++				})
++			})
++			.collect();
++
++		Ok(json!({
++			"sequence": parsed.sequence,
++			"range": {
++				"in": in_r.to_json(),
++				"out": out_r.to_json(),
++			},
++			"resolution": resolution,
++			"sample_rate": info.sample_rate,
++			"channels": channels,
++			"frame_count": summary.frame_count,
++			"levels": summary.levels,
++			"rms": summary.rms,
++			"peaks": summary.peaks_base64(),
++			"peak_linear": peak_linear,
++			"peak_db": peak_db,
++			"rms_linear": summary.rms_linear,
++			"rms_db": summary.rms_db,
++			"integrated_lufs": integrated_lufs,
++			"silence": silence,
++			"channel_stats": channel_stats,
++			"backend": "sdk",
++		}))
+ 	}
+ 
+ 	// --- export / edit -------------------------------------------------
+diff --git a/ai/oak-ai-tools/src/sdk/gaps.rs b/ai/oak-ai-tools/src/sdk/gaps.rs
+index 060af75b9..66460db1c 100644
+--- a/ai/oak-ai-tools/src/sdk/gaps.rs
++++ b/ai/oak-ai-tools/src/sdk/gaps.rs
+@@ -34,17 +34,6 @@ pub const GAP_TIMELINE_MARKERS: &str = "GAP_TIMELINE_MARKERS";
+ /// ignore, so this is an explicit gap for the lead to rule on.
+ pub const GAP_TRANSITION_SEAM: &str = "GAP_TRANSITION_SEAM";
+ 
+-/// `render.get_audio_levels`: the engine exposes no sequence audio mix.
+-///
+-/// Verified: `oak_render::eval::render_audio_samples` (the playback/mix
+-/// entry point) has no C export — see
+-/// `docs/zh/plans/engine-sdk-capability-gaps.md` "音频采样渲染". The SDK's
+-/// only audio path is `codec::DecoderSession::retrieve_audio`, i.e. one
+-/// media file at a time; it cannot be turned into a sequence mix without
+-/// reading each block's connected source, which the SDK cannot do either
+-/// ([`GAP_CLIP_SOURCE_QUERY`]).
+-pub const GAP_RENDER_AUDIO_SAMPLES: &str = "GAP_RENDER_AUDIO_SAMPLES";
+-
+ /// Informational: the SDK cannot read a block's connected inputs.
+ ///
+ /// There is `oak_node_connect` / `oak_node_disconnect` but no edge query, so
+diff --git a/ai/oak-ai-tools/tests/sdk_e2e.rs b/ai/oak-ai-tools/tests/sdk_e2e.rs
+index 442478249..45f77e73a 100644
+--- a/ai/oak-ai-tools/tests/sdk_e2e.rs
++++ b/ai/oak-ai-tools/tests/sdk_e2e.rs
+@@ -31,9 +31,10 @@ use std::slice;
+ use std::sync::{Mutex, MutexGuard};
+ 
+ use oak_ai_tools::dispatch::execute;
+-use oak_ai_tools::render::Frame;
++use oak_ai_tools::render::{AUDIO_DECIBEL_FLOOR, Frame};
+ use oak_ai_tools::sdk::SdkBackend;
+ use oak_ai_tools::timecode::Rat;
++use oak_engine_rust_sdk::audio::SampleFormat;
+ use oak_engine_rust_sdk::codec::{
+ 	Codec, EncoderSession, EncodingParams, Format, Frame as SdkFrame,
+ };
+@@ -106,6 +107,75 @@ fn encode_solid_clip(path: &Path, colour: [f32; 3], frames: i32, fps: i32, size:
+ 	session.close().expect("close the encoder");
+ }
+ 
++/// Writes a 2 s MP4 clip with 48 kHz stereo PCM audio: `[0, 1)` is digital
++/// silence and `[1, 2)` is a 440 Hz sine wave with asymmetric stereo levels
++/// (`left_amp` on L, `right_amp` on R).
++fn encode_silence_then_tone_clip(path: &Path, left_amp: f32, right_amp: f32) {
++	let sample_rate = 48_000;
++	let fps = 10;
++	let frames = 20;
++	let size = 64;
++
++	let mut params = EncodingParams::new();
++	params
++		.set_filename(path.to_str().expect("utf-8 temp path"))
++		.expect("encoder filename");
++	params.format = Format::MPEG4Video as i32;
++	params.video_enabled = 1;
++	params.video_codec = Codec::H264 as i32;
++	params.video_width = size;
++	params.video_height = size;
++	params.video_time_base_num = 1;
++	params.video_time_base_den = fps;
++	params.video_pixel_format = PixelFormat::F32 as i32;
++	params.video_pixel_aspect_num = 1;
++	params.video_pixel_aspect_den = 1;
++	params.audio_enabled = 1;
++	params.audio_codec = Codec::PCM as i32;
++	params.audio_sample_rate = sample_rate;
++	params.audio_channel_layout = 0x3;
++	params.audio_sample_format = SampleFormat::F32 as i32;
++
++	let session = EncoderSession::create(&params).expect("create AV encoder");
++	session.open().expect("open AV encoder");
++	let mut video = VideoParams::new();
++	video.width = size;
++	video.height = size;
++	video.format = PixelFormat::F32 as i32;
++	video.channel_count = 4;
++	video.frame_rate_num = fps;
++	video.frame_rate_den = 1;
++	video.time_base_num = 1;
++	video.time_base_den = fps;
++
++	for index in 0..frames {
++		let mut frame = SdkFrame::with_params(&video);
++		frame.allocate().expect("allocate frame");
++		frame.set_timestamp(Rational::new(i64::from(index), i64::from(fps)));
++		session.write_video(&frame).expect("write video frame");
++	}
++
++	// 2 seconds of interleaved stereo F32: first second silent, second second tone.
++	let total_frames = (sample_rate as usize) * 2;
++	let split_frame = sample_rate as usize;
++	let mut samples = Vec::with_capacity(total_frames * 2);
++	for index in 0..total_frames {
++		if index < split_frame {
++			samples.extend_from_slice(&[0.0, 0.0]);
++		} else {
++			let phase =
++				(index - split_frame) as f32 * 440.0 * std::f32::consts::TAU / (sample_rate as f32);
++			let s = phase.sin();
++			samples.extend_from_slice(&[s * left_amp, s * right_amp]);
++		}
++	}
++	session
++		.write_audio(&samples, total_frames as i32)
++		.expect("write PCM audio");
++	session.flush().expect("flush AV encoder");
++	session.close().expect("close AV encoder");
++}
++
+ /// A temp media path unique to this test binary.
+ fn temp_media(tag: &str) -> PathBuf {
+ 	let path = env::temp_dir().join(format!("oak_sdk_e2e_{tag}_{}.mp4", process::id()));
+@@ -515,6 +585,267 @@ fn a_rejected_edit_aborts_and_changes_nothing() {
+ 	let _ = fs::remove_file(&media);
+ }
+ 
++#[test]
++fn render_get_audio_levels_measures_real_sequence_mix_and_edge_cases() {
++	let _guard = engine_lock();
++	let media = temp_media("audio_levels");
++	encode_silence_then_tone_clip(&media, 0.6, 0.25);
++	assert!(media.exists(), "AV fixture was generated");
++
++	// Without an open project, the backend reports STATE_ERROR.
++	let mut no_proj = SdkBackend::new();
++	let err = execute(
++		&mut no_proj,
++		"render.get_audio_levels",
++		json!({
++			"sequence": "sequence-1",
++			"range": {"in": {"num": 0, "den": 1}, "out": {"num": 1, "den": 1}},
++		}),
++	)
++	.expect_err("no project must fail");
++	assert_eq!(err.code, "STATE_ERROR");
++
++	let mut backend = SdkBackend::new();
++	call(
++		&mut backend,
++		"project.open",
++		json!({"name": "audio-e2e", "fps": 30}),
++	);
++	let sequence = call(&mut backend, "project.get_overview", json!({}))["active_sequence"]
++		.as_str()
++		.expect("active sequence id")
++		.to_string();
++
++	// --- empty sequence -> silence with default resolution (100) ------
++	let empty_out = call(
++		&mut backend,
++		"render.get_audio_levels",
++		json!({
++			"sequence": sequence,
++			"range": {"in": {"num": 0, "den": 1}, "out": {"num": 1, "den": 1}},
++		}),
++	);
++	assert_eq!(empty_out["backend"], "sdk");
++	assert_eq!(empty_out["sequence"], sequence);
++	assert_eq!(empty_out["resolution"], 100);
++	assert_eq!(empty_out["sample_rate"], 48_000);
++	assert_eq!(empty_out["channels"], 2);
++	assert_eq!(empty_out["silence"], true);
++	assert_eq!(empty_out["peak_linear"].as_f64().unwrap(), 0.0);
++	assert_eq!(empty_out["peak_db"].as_f64().unwrap(), AUDIO_DECIBEL_FLOOR);
++	assert_eq!(
++		empty_out["integrated_lufs"].as_f64().unwrap(),
++		AUDIO_DECIBEL_FLOOR
++	);
++	let empty_levels = empty_out["levels"].as_array().expect("levels array");
++	assert_eq!(empty_levels.len(), 100);
++	assert!(empty_levels.iter().all(|v| v.as_f64().unwrap() == 0.0));
++	let empty_peaks_bytes = b64_decode(empty_out["peaks"].as_str().expect("peaks base64"));
++	assert_eq!(empty_peaks_bytes.len(), 2 * 100 * 4);
++	assert!(empty_peaks_bytes.iter().all(|&b| b == 0));
++
++	// --- import & place AV clip onto an audio track -------------------
++	let imported = call(
++		&mut backend,
++		"media.import_footage",
++		json!({"paths": [media.display().to_string()]}),
++	);
++	let footage = imported["footage"][0]["id"]
++		.as_str()
++		.expect("footage id")
++		.to_string();
++	let audio_track = call(
++		&mut backend,
++		"timeline.add_track",
++		json!({"type": "audio", "sequence": sequence}),
++	)["track"]
++		.as_str()
++		.expect("audio track id")
++		.to_string();
++	call(
++		&mut backend,
++		"timeline.place_clip",
++		json!({"track": audio_track, "footage": footage, "in": 0}),
++	);
++
++	// --- full [0, 2) range: silent first half, tone second half -------
++	let out = call(
++		&mut backend,
++		"render.get_audio_levels",
++		json!({
++			"sequence": sequence,
++			"range": {"in": {"num": 0, "den": 1}, "out": {"num": 2, "den": 1}},
++			"resolution": 20,
++		}),
++	);
++	assert_eq!(out["backend"], "sdk");
++	assert_eq!(out["resolution"], 20);
++	assert_eq!(out["sample_rate"], 48_000);
++	assert_eq!(out["channels"], 2);
++	assert_eq!(out["frame_count"], 96_000);
++	assert_eq!(out["silence"], false);
++
++	let levels: Vec<f64> = out["levels"]
++		.as_array()
++		.expect("levels")
++		.iter()
++		.map(|v| v.as_f64().expect("finite float"))
++		.collect();
++	let rms: Vec<f64> = out["rms"]
++		.as_array()
++		.expect("rms")
++		.iter()
++		.map(|v| v.as_f64().expect("finite float"))
++		.collect();
++	assert_eq!(levels.len(), 20);
++	assert_eq!(rms.len(), 20);
++	// First half (buckets 0..9) is silent; second half (buckets 11..20) has the 0.6 sine.
++	assert!(
++		levels[..9].iter().all(|&v| v < 1e-4),
++		"expected silent first half, got {:?}",
++		&levels[..9]
++	);
++	assert!(
++		levels[11..].iter().all(|&v| v > 0.45 && v < 0.75),
++		"expected ~0.6 tone in second half, got {:?}",
++		&levels[11..]
++	);
++	assert!(
++		rms[11..].iter().all(|&v| v > 0.2),
++		"expected non-zero RMS in second half, got {:?}",
++		&rms[11..]
++	);
++
++	// Overall peak/dB/LUFS and per-channel asymmetry (L=0.6 vs R=0.25).
++	let peak_linear = out["peak_linear"].as_f64().unwrap();
++	assert!(
++		peak_linear > 0.5 && peak_linear < 0.7,
++		"expected ~0.6 peak, got {peak_linear}"
++	);
++	let peak_db = out["peak_db"].as_f64().unwrap();
++	assert!(
++		peak_db > -6.0 && peak_db < -3.0,
++		"expected ~-4.44 dBFS peak, got {peak_db}"
++	);
++	assert!(out["integrated_lufs"].as_f64().unwrap() > -30.0);
++
++	let channel_stats = out["channel_stats"].as_array().expect("channel_stats");
++	assert_eq!(channel_stats.len(), 2);
++	let left_peak = channel_stats[0]["peak_linear"].as_f64().unwrap();
++	let right_peak = channel_stats[1]["peak_linear"].as_f64().unwrap();
++	assert!(
++		left_peak > right_peak + 0.2,
++		"expected L (~0.6) clearly above R (~0.25), got L={left_peak}, R={right_peak}"
++	);
++
++	// Verify OPP/1 channel-major f32le base64 peaks decode consistently.
++	let peaks_bytes = b64_decode(out["peaks"].as_str().expect("peaks base64"));
++	assert_eq!(peaks_bytes.len(), 2 * 20 * 4);
++	let peaks: Vec<f32> = peaks_bytes
++		.chunks_exact(4)
++		.map(|c| f32::from_le_bytes(c.try_into().unwrap()))
++		.collect();
++	let left_active_peak = peaks[11..20].iter().copied().fold(0.0f32, f32::max);
++	let right_active_peak = peaks[31..40].iter().copied().fold(0.0f32, f32::max);
++	assert!(
++		left_active_peak > right_active_peak + 0.2,
++		"OPP peaks channel mismatch: L={left_active_peak}, R={right_active_peak}"
++	);
++
++	// --- silent sub-range [0, 1) --------------------------------------
++	let silent_half = call(
++		&mut backend,
++		"render.get_audio_levels",
++		json!({
++			"sequence": sequence,
++			"range": {"in": {"num": 0, "den": 1}, "out": {"num": 9, "den": 10}},
++			"resolution": 8,
++		}),
++	);
++	assert_eq!(silent_half["silence"], true);
++	assert!(silent_half["peak_linear"].as_f64().unwrap() < 1e-4);
++
++	// --- frame-index range [30, 60) at 30 fps == [1, 2) s, resolution=1
++	let frame_indexed = call(
++		&mut backend,
++		"render.get_audio_levels",
++		json!({
++			"sequence": sequence,
++			"range": {"in": 30, "out": 60},
++			"resolution": 1,
++		}),
++	);
++	assert_eq!(frame_indexed["range"]["in"], json!({"num": 1, "den": 1}));
++	assert_eq!(frame_indexed["range"]["out"], json!({"num": 2, "den": 1}));
++	assert_eq!(frame_indexed["resolution"], 1);
++	assert_eq!(frame_indexed["levels"].as_array().unwrap().len(), 1);
++	assert!(frame_indexed["levels"][0].as_f64().unwrap() > 0.45);
++	assert_eq!(frame_indexed["silence"], false);
++
++	// --- very short range (1 ms = 48 frames < resolution 100) ---------
++	let short_range = call(
++		&mut backend,
++		"render.get_audio_levels",
++		json!({
++			"sequence": sequence,
++			"range": {"in": {"num": 1500, "den": 1000}, "out": {"num": 1501, "den": 1000}},
++			"resolution": 100,
++		}),
++	);
++	let short_levels = short_range["levels"].as_array().unwrap();
++	assert_eq!(short_levels.len(), 100);
++	assert!(short_levels.iter().all(|v| v.as_f64().unwrap().is_finite()));
++	assert_eq!(short_range["silence"], false);
++
++	// --- error paths --------------------------------------------------
++	let err = execute(
++		&mut backend,
++		"render.get_audio_levels",
++		json!({
++			"sequence": "sequence-999",
++			"range": {"in": {"num": 0, "den": 1}, "out": {"num": 1, "den": 1}},
++		}),
++	)
++	.expect_err("unknown sequence must fail");
++	assert_eq!(err.code, "NOT_FOUND");
++
++	let err = execute(
++		&mut backend,
++		"render.get_audio_levels",
++		json!({
++			"sequence": sequence,
++			"range": {"in": {"num": 2, "den": 1}, "out": {"num": 1, "den": 1}},
++		}),
++	)
++	.expect_err("inverted range must fail");
++	assert_eq!(err.code, "INVALID_PARAMS");
++
++	let err = execute(
++		&mut backend,
++		"render.get_audio_levels",
++		json!({
++			"sequence": sequence,
++			"range": {"in": {"num": 1, "den": 1}, "out": {"num": 1, "den": 1}},
++		}),
++	)
++	.expect_err("empty range must fail");
++	assert_eq!(err.code, "INVALID_PARAMS");
++
++	let err = execute(
++		&mut backend,
++		"render.get_audio_levels",
++		json!({
++			"sequence": sequence,
++			"range": {"in": {"num": 0, "den": 1}, "out": {"num": 1, "den": 1}},
++			"resolution": 100_000,
++		}),
++	)
++	.expect_err("oversized resolution must fail");
++	assert_eq!(err.code, "INVALID_PARAMS");
++
++	let _ = fs::remove_file(&media);
++}
++
+ /// Minimal standard base64 (an independent decoder, so a bug in the crate's
+ /// encoder cannot make both sides agree on wrong bytes).
+ fn b64_decode(text: &str) -> Vec<u8> {
+diff --git a/docs/zh/plans/ai-feature-status.md b/docs/zh/plans/ai-feature-status.md
+index 31c61ccd3..6cc298d98 100644
+--- a/docs/zh/plans/ai-feature-status.md
++++ b/docs/zh/plans/ai-feature-status.md
+@@ -151,7 +151,7 @@ SDK 侧锚点均在 `crates/oak-engine-rust-sdk/src/`。结论列"可行"= 有
+ | 17 | `node.list_types` | 类型表 + （可选）实例参数回读 min/max/choices | `factory_entries`（`effect.rs:144`，type_id/name/flags/category）、`dynamic_factory_entries`（`:162`，OFX）；实例参数只能 `standard_value`（`node.rs:564`）读已知 input id | **部分**：`get_params` 半边缺"输入枚举 + 参数元数据"API，无法给出 min/max/choices |
+ | 18 | `render.get_frame` | 任意时刻渲染单帧 | `render::render_frame_f32(project, viewer, time, size)`（`render.rs:45`，F32 RGBA）；需先 `manager_init`（`:111`） | 可行（线性→sRGB8 + PNG 在适配层，T1 已有 `render.rs` 工具） |
+ | 19 | `render.get_thumbnails` | 多条时间点批量取帧 | 同上循环 + `disk_cache_path/size/clear`（`render.rs:75/80/86`） | 可行（count ≤64 的限流在 T0 schema） |
+-| 20 | `render.get_audio_levels` | 时间线区间音频电平/静音检测 | **无时间线音频采样渲染**（`gaps.md:58` 记 `render_audio_samples` 无导出）；`audio::analyze_samples(&[&[f32]])`（`audio.rs:368`）只吃外部 planar 数据；`audio::output_levels`（`:197`）是播放设备电平 | **缺口**（需 C ABI 导出或 ffmpeg 解码 fallback，后者与 T2 同源） |
++| 20 | `render.get_audio_levels` | 时间线区间音频电平/静音检测 | `task::render_audio`（`quercus-engine-rs` 0.7.2）+ `audio::analyze_samples` + `render::analyze_interleaved_audio_levels`（48 kHz 立体声混音，返回分桶 peak/RMS、OPP/1 §8.6 base64 `peaks`、dBFS/LUFS/静音判定） | **已实现**（Issue #7，已移除 `GAP_RENDER_AUDIO_SAMPLES`） |
+ | 21 | `export.start` | 起导出任务 + 进度/取消 | `task::export(project, viewer, filename, &EncodingParams)`（`task.rs:159`）、`Task::state/progress/cancel/wait`（`:118/113/134/139`）、`codec::Format/Codec`（`codec.rs:310/248`） | **部分**：`preset`（OPP 开放集）无对应字段，需裁断映射或标 `unsupported` |
+ | 22 | `edit.undo` | 撤销（OPP §6：整栈、含用户操作） | `node::undo`（`:861`）、`undo_count`（`:885`）、`undo_jump(index)`（`:895`）、`undo_can_undo`（`:875`） | 可行（"整栈"= `undo_jump(0)` 语义待实测；`MockBackend` 已按协议实现） |
+ 
+
+From 84fab534444717f8b5f1451f3d9234603e5e4d3d Mon Sep 17 00:00:00 2001
+From: liangsheng12333 <liangshengsheng06@gmail.com>
+Date: Fri, 18 Dec 2026 18:38:59 +0800
+Subject: [PATCH 2/2] fix(ai): stream audio level analysis in bounded chunks
+ and document limits
+
+Signed-off-by: liangsheng12333 <liangshengsheng06@gmail.com>
+---
+ ai/oak-ai-tools/README.md                    |  17 +-
+ ai/oak-ai-tools/src/render.rs                | 758 ++++++++++++++++---
+ ai/oak-ai-tools/src/sdk/backend.rs           | 160 ++--
+ ai/oak-ai-tools/src/tools/render_tools.rs    |  29 +-
+ ai/oak-ai-tools/tests/sdk_e2e.rs             | 146 +++-
+ ai/schema/method-map.md                      |   4 +-
+ ai/schema/tools/render.get_audio_levels.json |   5 +-
+ docs/zh/plans/ai-feature-status.md           |   2 +-
+ 8 files changed, 946 insertions(+), 175 deletions(-)
+
+diff --git a/ai/oak-ai-tools/README.md b/ai/oak-ai-tools/README.md
+index 9fb5749e7..ac82ba47a 100644
+--- a/ai/oak-ai-tools/README.md
++++ b/ai/oak-ai-tools/README.md
+@@ -170,11 +170,16 @@ tag a caller sees, and it says which of the two produced the answer.
+   each thumbnail through `render.get_frame`; the mock resolves both against
+   the sequence grid.
+ * **`render.get_audio_levels`** mixes the sequence over `range` at 48 kHz
+-  stereo through `task::render_audio`, runs `audio::analyze_samples` on the
+-  sanitized planar channels, and returns bucketed linear peaks (`levels`),
+-  bucketed RMS (`rms`), OPP/1 §8.6 base64 `f32le` channel peaks (`peaks`),
+-  and overall/per-channel peak/RMS/dBFS/LUFS/silence stats (`resolution`
+-  defaults to `100`, capped at `16384`).
++  stereo through `task::render_audio` in bounded 10 s chunks (keeping peak RAM
++  bounded even for multi-hour ranges at `resolution = 1`; queries exceeding
++  24 h are rejected with `INVALID_PARAMS`) and accumulates bucketed linear
++  peaks (`levels`), bucketed RMS (`rms`), OPP/1 §8.6 base64 `f32le` channel
++  peaks (`peaks`), and overall/per-channel peak/RMS/dBFS/LUFS/silence stats in
++  one streaming pass (`resolution` defaults to `100`, capped at `16384` in both
++  the JSON Schema and parser). Negative timestamps and `out <= in` return
++  `INVALID_PARAMS`; valid ranges beyond the sequence's content end (or on an
++  empty sequence) succeed and report digital silence (`silence: true`, zero
++  levels/peaks, `-200.0` dBFS/LUFS).
+ * **`export.start`** runs the engine export task to completion inside the
+   call (the SDK's task handle must outlive the call) and reports
+   `{started, completed, state, bytes}`; a failed task is a
+@@ -336,7 +341,7 @@ method returns `UNSUPPORTED` with that gap id — never a silent success.
+ | `node.list_types` | implemented for the type catalogue | gap `GAP_NODE_INPUT_ENUM` when `node` is given |
+ | `render.get_frame` | implemented | real pixels, PNG or `bgra8` |
+ | `render.get_thumbnails` | implemented | loops `render.get_frame` |
+-| `render.get_audio_levels` | implemented | `task::render_audio` (48 kHz stereo) + bucketed peaks/RMS + OPP/1 base64 `peaks` + `audio::analyze_samples` |
++| `render.get_audio_levels` | implemented | bounded 10 s chunked `task::render_audio` (48 kHz stereo) + streaming bucketed peaks/RMS + OPP/1 base64 `peaks` + dBFS/LUFS/per-channel stats |
+ | `export.start` | implemented | H.264/MP4, synchronous |
+ | `edit.undo` | implemented | engine history |
+ | `txn_begin` / `txn_commit` / `txn_abort` | implemented | `oak_undo_group_begin/end/abort` |
+diff --git a/ai/oak-ai-tools/src/render.rs b/ai/oak-ai-tools/src/render.rs
+index 8c6e7e212..b1b6a62cc 100644
+--- a/ai/oak-ai-tools/src/render.rs
++++ b/ai/oak-ai-tools/src/render.rs
+@@ -12,6 +12,7 @@ use std::io::Cursor;
+ use serde_json::{Value, json};
+ 
+ use crate::error::ToolError;
++use crate::timecode::Rat;
+ use std::hash::Hasher as _;
+ 
+ use base64::Engine as _;
+@@ -286,6 +287,15 @@ pub const DEFAULT_AUDIO_LEVEL_RESOLUTION: u64 = 100;
+ /// Upper bound on `render.get_audio_levels` bucket resolution to prevent
+ /// unbounded allocations from malformed requests.
+ pub const MAX_AUDIO_LEVEL_RESOLUTION: u64 = 16_384;
++/// Maximum duration rendered in a single engine audio task chunk (seconds).
++///
++/// At 48 kHz stereo F32, 10 seconds is `480_000 * 2 * 4 = 3.84 MB` per buffer,
++/// keeping peak RAM bounded even for multi-hour queries at `resolution = 1`.
++pub const AUDIO_LEVEL_CHUNK_SECONDS: i64 = 10;
++/// Hard upper bound on a single `render.get_audio_levels` query span (24 hours)
++/// to guard against pathological ranges such as `[0, 10^9)` seconds while
++/// allowing full feature-length and multi-hour timelines.
++pub const MAX_AUDIO_LEVEL_RANGE_SECONDS: i64 = 24 * 3_600;
+ /// Decibel floor reported for silence, matching `quercus-audio::levelmeter`.
+ pub const AUDIO_DECIBEL_FLOOR: f64 = -200.0;
+ /// Linear amplitude noise gate matching `quercus-audio::levelmeter` (`1e-12`).
+@@ -311,6 +321,109 @@ pub fn linear_to_db(linear: f64) -> f64 {
+ 	}
+ }
+ 
++/// Converts a mean-square signal power across all channels to integrated LUFS
++/// matching `quercus-audio::levelmeter::power_to_lufs` (`-0.691 + 10*log10(ms)`),
++/// clamped to [`AUDIO_DECIBEL_FLOOR`] (`-200.0`) for silence or non-finite inputs.
++pub fn mean_square_to_lufs(mean_square: f64) -> f64 {
++	if !mean_square.is_finite() || mean_square <= 0.0 {
++		return AUDIO_DECIBEL_FLOOR;
++	}
++	let lufs = -0.691 + 10.0 * mean_square.log10();
++	if lufs.is_finite() {
++		lufs.max(AUDIO_DECIBEL_FLOOR)
++	} else {
++		AUDIO_DECIBEL_FLOOR
++	}
++}
++
++/// Returns `true` iff `out_r - in_r > max_seconds`, using exact overflow-free
++/// arithmetic for all valid `i64` rationals.
++pub fn range_exceeds_seconds(in_r: Rat, out_r: Rat, max_seconds: i64) -> bool {
++	if out_r <= in_r {
++		return false;
++	}
++	let q_in = in_r.num.div_euclid(in_r.den);
++	let r_in = in_r.num.rem_euclid(in_r.den);
++	let q_out = out_r.num.div_euclid(out_r.den);
++	let r_out = out_r.num.rem_euclid(out_r.den);
++
++	let dq = i128::from(q_out) - i128::from(q_in);
++	let limit = i128::from(max_seconds);
++	if dq > limit {
++		return true;
++	}
++	if dq < limit {
++		return false;
++	}
++	i128::from(r_out) * i128::from(in_r.den) > i128::from(r_in) * i128::from(out_r.den)
++}
++
++/// Predicts the exact sample-frame count that `quercus-render::eval::audio_layout`
++/// produces for `[in_r, out_r)` at `sample_rate` Hz:
++/// `round(out_r * rate) - round(in_r * rate)`.
++///
++/// Because the formula telescopes across contiguous chunk boundaries
++/// `[t_0, t_1), [t_1, t_2), ..., [t_{k-1}, t_k)`, the sum of chunk frame counts
++/// equals this value identically.
++pub fn expected_audio_frame_count(in_r: Rat, out_r: Rat, sample_rate: i32) -> u64 {
++	if sample_rate <= 0 || out_r <= in_r {
++		return 0;
++	}
++	let rate = f64::from(sample_rate);
++	let start = (in_r.to_f64() * rate).round();
++	let end = (out_r.to_f64() * rate).round();
++	(end - start).max(0.0) as u64
++}
++
++/// Zero-allocation iterator partitioning `[in_r, out_r)` into contiguous
++/// sub-ranges of length at most `max_chunk_seconds`.
++///
++/// Ranges with span `<= max_chunk_seconds` yield a single chunk `(in_r, out_r)`.
++/// Longer ranges place all intermediate split points at exact integer seconds
++/// (`den == 1`), so intermediate boundaries land on exact integer sample frames
++/// for every integer sample rate and never grow rational denominators.
++#[derive(Debug, Clone)]
++pub struct AudioChunkIter {
++	cursor: Rat,
++	end: Rat,
++	max_chunk_seconds: i64,
++}
++
++impl Iterator for AudioChunkIter {
++	type Item = (Rat, Rat);
++
++	fn next(&mut self) -> Option<Self::Item> {
++		if self.cursor >= self.end {
++			return None;
++		}
++		let chunk_start = self.cursor;
++		let chunk_end = if !range_exceeds_seconds(chunk_start, self.end, self.max_chunk_seconds) {
++			self.end
++		} else {
++			let floor_sec = chunk_start.num.div_euclid(chunk_start.den);
++			match floor_sec.checked_add(self.max_chunk_seconds) {
++				Some(cut_sec) => {
++					let cut = Rat::from_int(cut_sec);
++					if cut < self.end { cut } else { self.end }
++				}
++				None => self.end,
++			}
++		};
++		self.cursor = chunk_end;
++		Some((chunk_start, chunk_end))
++	}
++}
++
++/// Partitions `[in_r, out_r)` into contiguous chunks of at most
++/// `max_chunk_seconds` (clamped to `>= 1`).
++pub fn iter_audio_chunks(in_r: Rat, out_r: Rat, max_chunk_seconds: i64) -> AudioChunkIter {
++	AudioChunkIter {
++		cursor: in_r,
++		end: out_r,
++		max_chunk_seconds: max_chunk_seconds.max(1),
++	}
++}
++
+ /// De-interleaves an F32 audio buffer into `channels` planar lanes of equal
+ /// length (`samples.len() / channels`), replacing non-finite samples with
+ /// `0.0`. Trailing samples from an incomplete final frame are ignored.
+@@ -328,7 +441,20 @@ pub fn deinterleave_sanitized(samples: &[f32], channels: usize) -> Vec<Vec<f32>>
+ 	planar
+ }
+ 
+-/// Bucketed and aggregate audio level analysis over an interleaved F32 buffer.
++/// Per-channel aggregate audio statistics matching `quercus-audio::levelmeter`.
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub struct ChannelLevelSummary {
++	/// Peak amplitude, linear scale (`0.0` when silent).
++	pub peak_linear: f64,
++	/// Peak amplitude, dBFS ([`AUDIO_DECIBEL_FLOOR`] when silent).
++	pub peak_db: f64,
++	/// Root-mean-square level, linear scale (`0.0` when silent).
++	pub rms_linear: f64,
++	/// Root-mean-square level, dBFS ([`AUDIO_DECIBEL_FLOOR`] when silent).
++	pub rms_db: f64,
++}
++
++/// Bucketed and aggregate audio level analysis over an interleaved F32 stream.
+ #[derive(Debug, Clone, PartialEq)]
+ pub struct AudioLevelsSummary {
+ 	/// Number of interleaved channels.
+@@ -352,8 +478,13 @@ pub struct AudioLevelsSummary {
+ 	pub rms_linear: f64,
+ 	/// Overall RMS in dBFS ([`AUDIO_DECIBEL_FLOOR`] for silence).
+ 	pub rms_db: f64,
++	/// Integrated loudness in LUFS (`-0.691 + 10*log10(mean_square)`),
++	/// matching `quercus-audio::levelmeter` ([`AUDIO_DECIBEL_FLOOR`] for silence).
++	pub integrated_lufs: f64,
+ 	/// Whether the entire buffer is below [`AUDIO_SILENCE_THRESHOLD`].
+ 	pub silence: bool,
++	/// Per-channel aggregate peak/RMS statistics (`len == channels`).
++	pub channel_stats: Vec<ChannelLevelSummary>,
+ }
+ 
+ impl AudioLevelsSummary {
+@@ -368,120 +499,322 @@ impl AudioLevelsSummary {
+ 	}
+ }
+ 
+-/// Aggregates interleaved F32 audio samples into `resolution` time buckets
+-/// plus overall peak/RMS/silence metrics.
++/// Computes the global half-open frame interval `[start, end)` belonging to
++/// `bucket` out of `resolution` buckets over `total_frames` frames (`total_frames >= 1`).
++#[inline]
++fn bucket_frame_range(bucket: usize, total_frames: u64, resolution: usize) -> (u64, u64) {
++	let frames_u128 = u128::from(total_frames);
++	let res_u128 = resolution as u128;
++	let start = ((bucket as u128 * frames_u128) / res_u128) as u64;
++	let end = (((bucket as u128 + 1) * frames_u128) / res_u128) as u64;
++	if end > start {
++		(start, end)
++	} else {
++		let idx = start.min(total_frames - 1);
++		(idx, idx + 1)
++	}
++}
++
++/// Streaming bounded-memory accumulator for [`AudioLevelsSummary`].
+ ///
+-/// * Non-finite samples (`NaN` / `±inf`) are treated as `0.0`.
+-/// * Incomplete trailing frames (`samples.len() % channels != 0`) are ignored.
+-/// * When `0 < frame_count < resolution`, buckets map onto the nearest
+-///   enclosing frame so short non-silent ranges never produce artificial zero
+-///   gaps between populated buckets.
+-pub fn analyze_interleaved_audio_levels(
+-	samples: &[f32],
++/// Consumes interleaved F32 chunks in timeline order without retaining sample
++/// buffers in memory. Memory usage is `O(channels * resolution)` regardless of
++/// total audio duration, and produces results mathematically identical to
++/// single-shot analysis when the total frames pushed match `expected_frames`.
++#[derive(Debug, Clone)]
++pub struct AudioLevelsAccumulator {
+ 	channels: usize,
+ 	resolution: usize,
+-) -> AudioLevelsSummary {
+-	if channels == 0 || resolution == 0 {
+-		return AudioLevelsSummary {
++	expected_frames: u64,
++	frames_seen: u64,
++	overall_peak: f64,
++	channel_peaks_overall: Vec<f64>,
++	channel_sq_sums: Vec<f64>,
++	bucket_peaks: Vec<f64>,
++	bucket_sq_sums: Vec<f64>,
++	bucket_sample_counts: Vec<u64>,
++	bucket_channel_peaks: Vec<f32>,
++	next_bucket: usize,
++}
++
++impl AudioLevelsAccumulator {
++	/// Creates an accumulator for `channels` interleaved channels mapped onto
++	/// `resolution` time buckets spanning `expected_frames` total frames.
++	pub fn new(channels: usize, resolution: usize, expected_frames: u64) -> Self {
++		Self {
+ 			channels,
+ 			resolution,
+-			frame_count: 0,
+-			levels: vec![0.0; resolution],
+-			rms: vec![0.0; resolution],
+-			channel_peaks: vec![0.0; channels.saturating_mul(resolution)],
+-			peak_linear: 0.0,
+-			peak_db: AUDIO_DECIBEL_FLOOR,
+-			rms_linear: 0.0,
+-			rms_db: AUDIO_DECIBEL_FLOOR,
+-			silence: true,
+-		};
++			expected_frames,
++			frames_seen: 0,
++			overall_peak: 0.0,
++			channel_peaks_overall: vec![0.0; channels],
++			channel_sq_sums: vec![0.0; channels],
++			bucket_peaks: vec![0.0; resolution],
++			bucket_sq_sums: vec![0.0; resolution],
++			bucket_sample_counts: vec![0; resolution],
++			bucket_channel_peaks: vec![0.0; channels.saturating_mul(resolution)],
++			next_bucket: 0,
++		}
+ 	}
+ 
+-	let frame_count = samples.len() / channels;
+-	let mut levels = vec![0.0f64; resolution];
+-	let mut rms = vec![0.0f64; resolution];
+-	let mut channel_peaks = vec![0.0f32; channels * resolution];
+-
+-	if frame_count == 0 {
+-		return AudioLevelsSummary {
+-			channels,
+-			resolution,
+-			frame_count: 0,
+-			levels,
+-			rms,
+-			channel_peaks,
+-			peak_linear: 0.0,
+-			peak_db: AUDIO_DECIBEL_FLOOR,
+-			rms_linear: 0.0,
+-			rms_db: AUDIO_DECIBEL_FLOOR,
+-			silence: true,
+-		};
++	/// Number of complete sample frames accumulated so far.
++	pub fn frames_seen(&self) -> u64 {
++		self.frames_seen
+ 	}
+ 
+-	let mut overall_peak = 0.0f64;
+-	let mut overall_sq_sum = 0.0f64;
+-	for frame in samples.chunks_exact(channels) {
+-		for &raw in frame {
+-			let s = f64::from(sanitize_audio_sample(raw));
+-			let abs = s.abs();
+-			if abs > overall_peak {
+-				overall_peak = abs;
++	/// Folds one contiguous chunk of interleaved F32 samples into the summary.
++	///
++	/// * Non-finite samples (`NaN` / `±inf`) are treated as `0.0`.
++	/// * Incomplete trailing frames (`samples.len() % channels != 0`) are ignored.
++	pub fn push_interleaved(&mut self, samples: &[f32]) {
++		if self.channels == 0 || self.resolution == 0 {
++			return;
++		}
++		let chunk_frames = (samples.len() / self.channels) as u64;
++		if chunk_frames == 0 {
++			return;
++		}
++
++		let chunk_start = self.frames_seen;
++		let chunk_end = chunk_start.saturating_add(chunk_frames);
++		self.frames_seen = chunk_end;
++
++		let channels = self.channels;
++		let resolution = self.resolution;
++		let grid_frames = self.expected_frames;
++
++		// When `grid_frames >= resolution`, buckets form an exact disjoint
++		// partition of `0..grid_frames`, so a single pass updates overall,
++		// per-channel, and bucket statistics simultaneously.
++		let single_pass = grid_frames >= resolution as u64;
++		if !single_pass {
++			for frame in samples.chunks_exact(channels) {
++				for (ch, &raw) in frame.iter().enumerate() {
++					let s = f64::from(sanitize_audio_sample(raw));
++					let abs = s.abs();
++					if abs > self.overall_peak {
++						self.overall_peak = abs;
++					}
++					if abs > self.channel_peaks_overall[ch] {
++						self.channel_peaks_overall[ch] = abs;
++					}
++					self.channel_sq_sums[ch] += s * s;
++				}
+ 			}
+-			overall_sq_sum += s * s;
+ 		}
+-	}
+-	let total_samples = (frame_count * channels) as f64;
+-	let rms_linear = (overall_sq_sum / total_samples).sqrt();
+ 
+-	let frames_u128 = frame_count as u128;
+-	let res_u128 = resolution as u128;
+-	for bucket in 0..resolution {
+-		let start = ((bucket as u128 * frames_u128) / res_u128) as usize;
+-		let end = (((bucket as u128 + 1) * frames_u128) / res_u128) as usize;
+-		let (start, end) = if end > start {
+-			(start, end)
+-		} else {
+-			let idx = start.min(frame_count - 1);
+-			(idx, idx + 1)
+-		};
++		if grid_frames > 0 {
++			while self.next_bucket < resolution {
++				let (_b_start, b_end) =
++					bucket_frame_range(self.next_bucket, grid_frames, resolution);
++				if b_end <= chunk_start {
++					self.next_bucket += 1;
++				} else {
++					break;
++				}
++			}
++
++			let mut bucket = self.next_bucket;
++			while bucket < resolution {
++				let (b_start, b_end) = bucket_frame_range(bucket, grid_frames, resolution);
++				if b_start >= chunk_end {
++					break;
++				}
++				let ov_start = b_start.max(chunk_start);
++				let ov_end = b_end.min(chunk_end);
++				if ov_end > ov_start {
++					let local_start = (ov_start - chunk_start) as usize;
++					let local_end = (ov_end - chunk_start) as usize;
++					let mut b_peak = self.bucket_peaks[bucket];
++					let mut b_sq_sum = self.bucket_sq_sums[bucket];
+ 
+-		let mut bucket_peak = 0.0f64;
+-		let mut bucket_sq_sum = 0.0f64;
+-		for frame_idx in start..end {
+-			let base = frame_idx * channels;
+-			for ch in 0..channels {
+-				let sample = sanitize_audio_sample(samples[base + ch]);
+-				let abs = sample.abs();
+-				let slot = &mut channel_peaks[ch * resolution + bucket];
+-				if abs > *slot {
+-					*slot = abs;
++					for local_frame in local_start..local_end {
++						let base = local_frame * channels;
++						for ch in 0..channels {
++							let sample = sanitize_audio_sample(samples[base + ch]);
++							let abs = sample.abs();
++							let slot = &mut self.bucket_channel_peaks[ch * resolution + bucket];
++							if abs > *slot {
++								*slot = abs;
++							}
++							let abs_f64 = f64::from(abs);
++							if abs_f64 > b_peak {
++								b_peak = abs_f64;
++							}
++							let s_f64 = f64::from(sample);
++							let sq = s_f64 * s_f64;
++							b_sq_sum += sq;
++							if single_pass {
++								if abs_f64 > self.overall_peak {
++									self.overall_peak = abs_f64;
++								}
++								if abs_f64 > self.channel_peaks_overall[ch] {
++									self.channel_peaks_overall[ch] = abs_f64;
++								}
++								self.channel_sq_sums[ch] += sq;
++							}
++						}
++					}
++
++					self.bucket_peaks[bucket] = b_peak;
++					self.bucket_sq_sums[bucket] = b_sq_sum;
++					self.bucket_sample_counts[bucket] += (ov_end - ov_start) * channels as u64;
++				}
++				if b_end <= chunk_end {
++					self.next_bucket = bucket + 1;
+ 				}
+-				let abs_f64 = f64::from(abs);
+-				if abs_f64 > bucket_peak {
+-					bucket_peak = abs_f64;
++				bucket += 1;
++			}
++		}
++
++		// Defensive fallback: if a caller/engine ever pushes frames beyond
++		// `expected_frames`, fold them into the final bucket so no samples are
++		// dropped.
++		if chunk_end > grid_frames {
++			let tail_start = grid_frames.max(chunk_start);
++			let local_start = (tail_start - chunk_start) as usize;
++			let local_end = (chunk_end - chunk_start) as usize;
++			let last_bucket = resolution - 1;
++			let mut b_peak = self.bucket_peaks[last_bucket];
++			let mut b_sq_sum = self.bucket_sq_sums[last_bucket];
++
++			for local_frame in local_start..local_end {
++				let base = local_frame * channels;
++				for ch in 0..channels {
++					let sample = sanitize_audio_sample(samples[base + ch]);
++					let abs = sample.abs();
++					let slot = &mut self.bucket_channel_peaks[ch * resolution + last_bucket];
++					if abs > *slot {
++						*slot = abs;
++					}
++					let abs_f64 = f64::from(abs);
++					if abs_f64 > b_peak {
++						b_peak = abs_f64;
++					}
++					let s_f64 = f64::from(sample);
++					let sq = s_f64 * s_f64;
++					b_sq_sum += sq;
++					if single_pass {
++						if abs_f64 > self.overall_peak {
++							self.overall_peak = abs_f64;
++						}
++						if abs_f64 > self.channel_peaks_overall[ch] {
++							self.channel_peaks_overall[ch] = abs_f64;
++						}
++						self.channel_sq_sums[ch] += sq;
++					}
+ 				}
+-				let s_f64 = f64::from(sample);
+-				bucket_sq_sum += s_f64 * s_f64;
+ 			}
++
++			self.bucket_peaks[last_bucket] = b_peak;
++			self.bucket_sq_sums[last_bucket] = b_sq_sum;
++			self.bucket_sample_counts[last_bucket] += (chunk_end - tail_start) * channels as u64;
+ 		}
+-		let bucket_samples = ((end - start) * channels) as f64;
+-		levels[bucket] = bucket_peak;
+-		rms[bucket] = (bucket_sq_sum / bucket_samples).sqrt();
+-	}
+-
+-	AudioLevelsSummary {
+-		channels,
+-		resolution,
+-		frame_count,
+-		levels,
+-		rms,
+-		channel_peaks,
+-		peak_linear: overall_peak,
+-		peak_db: linear_to_db(overall_peak),
+-		rms_linear,
+-		rms_db: linear_to_db(rms_linear),
+-		silence: overall_peak < AUDIO_SILENCE_THRESHOLD,
+ 	}
++
++	/// Finalizes all bucketed and aggregate statistics.
++	pub fn finish(self) -> AudioLevelsSummary {
++		let channels = self.channels;
++		let resolution = self.resolution;
++		if channels == 0 || resolution == 0 || self.frames_seen == 0 {
++			return AudioLevelsSummary {
++				channels,
++				resolution,
++				frame_count: 0,
++				levels: vec![0.0; resolution],
++				rms: vec![0.0; resolution],
++				channel_peaks: vec![0.0; channels.saturating_mul(resolution)],
++				peak_linear: 0.0,
++				peak_db: AUDIO_DECIBEL_FLOOR,
++				rms_linear: 0.0,
++				rms_db: AUDIO_DECIBEL_FLOOR,
++				integrated_lufs: AUDIO_DECIBEL_FLOOR,
++				silence: true,
++				channel_stats: vec![
++					ChannelLevelSummary {
++						peak_linear: 0.0,
++						peak_db: AUDIO_DECIBEL_FLOOR,
++						rms_linear: 0.0,
++						rms_db: AUDIO_DECIBEL_FLOOR,
++					};
++					channels
++				],
++			};
++		}
++
++		let frames_f64 = self.frames_seen as f64;
++		let total_samples_f64 = frames_f64 * channels as f64;
++		let total_sq_sum: f64 = self.channel_sq_sums.iter().sum();
++		let mean_square = total_sq_sum / total_samples_f64;
++		let rms_linear = mean_square.sqrt();
++
++		let rms: Vec<f64> = self
++			.bucket_sq_sums
++			.iter()
++			.zip(&self.bucket_sample_counts)
++			.map(|(&sq_sum, &count)| {
++				if count > 0 {
++					(sq_sum / count as f64).sqrt()
++				} else {
++					0.0
++				}
++			})
++			.collect();
++
++		let channel_stats: Vec<ChannelLevelSummary> = self
++			.channel_peaks_overall
++			.iter()
++			.zip(&self.channel_sq_sums)
++			.map(|(&peak, &sq_sum)| {
++				let ch_rms = (sq_sum / frames_f64).sqrt();
++				ChannelLevelSummary {
++					peak_linear: peak,
++					peak_db: linear_to_db(peak),
++					rms_linear: ch_rms,
++					rms_db: linear_to_db(ch_rms),
++				}
++			})
++			.collect();
++
++		AudioLevelsSummary {
++			channels,
++			resolution,
++			frame_count: usize::try_from(self.frames_seen).unwrap_or(usize::MAX),
++			levels: self.bucket_peaks,
++			rms,
++			channel_peaks: self.bucket_channel_peaks,
++			peak_linear: self.overall_peak,
++			peak_db: linear_to_db(self.overall_peak),
++			rms_linear,
++			rms_db: linear_to_db(rms_linear),
++			integrated_lufs: mean_square_to_lufs(mean_square),
++			silence: self.overall_peak < AUDIO_SILENCE_THRESHOLD,
++			channel_stats,
++		}
++	}
++}
++
++/// Aggregates interleaved F32 audio samples into `resolution` time buckets
++/// plus overall peak/RMS/LUFS/silence and per-channel metrics.
++///
++/// * Non-finite samples (`NaN` / `±inf`) are treated as `0.0`.
++/// * Incomplete trailing frames (`samples.len() % channels != 0`) are ignored.
++/// * When `0 < frame_count < resolution`, buckets map onto the nearest
++///   enclosing frame so short non-silent ranges never produce artificial zero
++///   gaps between populated buckets.
++pub fn analyze_interleaved_audio_levels(
++	samples: &[f32],
++	channels: usize,
++	resolution: usize,
++) -> AudioLevelsSummary {
++	let frame_count = if channels == 0 {
++		0
++	} else {
++		(samples.len() / channels) as u64
++	};
++	let mut acc = AudioLevelsAccumulator::new(channels, resolution, frame_count);
++	acc.push_interleaved(samples);
++	acc.finish()
+ }
+ 
+ #[cfg(test)]
+@@ -643,4 +976,235 @@ mod tests {
+ 		let planar = deinterleave_sanitized(&samples, 2);
+ 		assert_eq!(planar, vec![vec![0.0, 0.0], vec![0.0, 0.5]]);
+ 	}
++
++	#[test]
++	fn range_exceeds_seconds_handles_exact_boundaries_and_huge_denominators() {
++		let r = |n, d| Rat::new(n, d).unwrap();
++		assert!(!range_exceeds_seconds(r(0, 1), r(10, 1), 10));
++		assert!(range_exceeds_seconds(r(0, 1), r(10001, 1000), 10));
++		// 10 + 1/3 - 1/2 = 9 + 5/6 <= 10
++		assert!(!range_exceeds_seconds(r(1, 2), r(31, 3), 10));
++		// 10 + 1/2 - 1/3 = 10 + 1/6 > 10
++		assert!(range_exceeds_seconds(r(1, 3), r(21, 2), 10));
++		// Huge coprime denominators that would overflow naive i128 cross-multiplication.
++		let big_a = Rat::new(1, i64::MAX - 2).unwrap();
++		let big_b = Rat::new(i64::MAX - 3, i64::MAX - 4).unwrap();
++		assert!(!range_exceeds_seconds(big_a, big_b, 10));
++		let far_b = Rat::from_int(MAX_AUDIO_LEVEL_RANGE_SECONDS + 1);
++		assert!(range_exceeds_seconds(
++			big_a,
++			far_b,
++			MAX_AUDIO_LEVEL_RANGE_SECONDS
++		));
++	}
++
++	#[test]
++	fn audio_chunks_partition_ranges_with_exact_telescoping_frame_counts() {
++		let r = |n, d| Rat::new(n, d).unwrap();
++		let cases = [
++			(r(0, 1), r(2, 1), 10, 1usize),
++			(r(0, 1), r(10, 1), 10, 1),
++			(r(0, 1), r(25, 1), 10, 3),
++			(r(1, 3), r(25, 2), 10, 2),
++			(r(9, 10), r(11, 1), 10, 2),
++			(r(1, 7), r(3_600, 1), 10, 360),
++		];
++		for (in_r, out_r, chunk_secs, expected_count) in cases {
++			let chunks: Vec<(Rat, Rat)> = iter_audio_chunks(in_r, out_r, chunk_secs).collect();
++			assert_eq!(chunks.len(), expected_count, "range [{in_r}, {out_r})");
++			assert_eq!(chunks.first().unwrap().0, in_r);
++			assert_eq!(chunks.last().unwrap().1, out_r);
++
++			let mut summed_frames = 0u64;
++			for (idx, &(c_in, c_out)) in chunks.iter().enumerate() {
++				assert!(c_out > c_in, "chunk {idx} empty/inverted");
++				assert!(
++					!range_exceeds_seconds(c_in, c_out, chunk_secs),
++					"chunk {idx} [{c_in}, {c_out}) exceeded {chunk_secs}s"
++				);
++				if idx + 1 < chunks.len() {
++					assert_eq!(c_out, chunks[idx + 1].0, "chunks not contiguous at {idx}");
++					assert_eq!(
++						c_out.den, 1,
++						"intermediate split point must be an exact integer second"
++					);
++				}
++				summed_frames += expected_audio_frame_count(c_in, c_out, 48_000);
++			}
++			assert_eq!(
++				summed_frames,
++				expected_audio_frame_count(in_r, out_r, 48_000),
++				"chunk frame counts must telescope exactly for [{in_r}, {out_r})"
++			);
++		}
++	}
++
++	#[test]
++	fn chunked_accumulator_matches_single_shot_across_arbitrary_splits() {
++		let channels = 2;
++		let total_frames = 1_003usize;
++		let mut samples = Vec::with_capacity(total_frames * channels);
++		for i in 0..total_frames {
++			if (200..350).contains(&i) {
++				samples.extend_from_slice(&[0.0, 0.0]);
++			} else if i == 501 {
++				samples.extend_from_slice(&[f32::NAN, f32::INFINITY]);
++			} else {
++				let l = ((i as f32 * 0.13).sin() * 0.75) + if i == 777 { 0.2 } else { 0.0 };
++				let r = (i as f32 * 0.29).cos() * 0.35;
++				samples.extend_from_slice(&[l, r]);
++			}
++		}
++
++		for resolution in [1usize, 2, 7, 13, 100, total_frames, 2_500] {
++			let single = analyze_interleaved_audio_levels(&samples, channels, resolution);
++
++			for pattern in [
++				vec![1usize],
++				vec![7],
++				vec![333],
++				vec![1, 0, 5, 2, 19, 3, 128, 11],
++			] {
++				let mut acc =
++					AudioLevelsAccumulator::new(channels, resolution, total_frames as u64);
++				let mut cursor = 0usize;
++				let mut pat_idx = 0usize;
++				while cursor < total_frames {
++					let take = pattern[pat_idx % pattern.len()].min(total_frames - cursor);
++					pat_idx += 1;
++					let slice = &samples[cursor * channels..(cursor + take) * channels];
++					acc.push_interleaved(slice);
++					cursor += take;
++				}
++				let chunked = acc.finish();
++
++				assert_eq!(chunked.frame_count, single.frame_count);
++				assert_eq!(chunked.channels, single.channels);
++				assert_eq!(chunked.resolution, single.resolution);
++				assert_eq!(chunked.silence, single.silence);
++				assert_eq!(chunked.levels, single.levels, "levels res={resolution}");
++				assert_eq!(
++					chunked.channel_peaks, single.channel_peaks,
++					"channel_peaks res={resolution}"
++				);
++				assert_eq!(chunked.peaks_base64(), single.peaks_base64());
++				assert_eq!(chunked.peak_linear, single.peak_linear);
++				assert_eq!(chunked.peak_db, single.peak_db);
++				assert!((chunked.rms_linear - single.rms_linear).abs() < 1e-12);
++				assert!((chunked.rms_db - single.rms_db).abs() < 1e-12);
++				assert!((chunked.integrated_lufs - single.integrated_lufs).abs() < 1e-12);
++				for (a, b) in chunked.rms.iter().zip(&single.rms) {
++					assert!((a - b).abs() < 1e-12, "bucket rms mismatch: {a} vs {b}");
++				}
++				for (a, b) in chunked.channel_stats.iter().zip(&single.channel_stats) {
++					assert_eq!(a.peak_linear, b.peak_linear);
++					assert_eq!(a.peak_db, b.peak_db);
++					assert!((a.rms_linear - b.rms_linear).abs() < 1e-12);
++					assert!((a.rms_db - b.rms_db).abs() < 1e-12);
++				}
++			}
++		}
++	}
++
++	#[test]
++	fn chunked_streaming_handles_oversized_range_at_low_resolution_within_bounded_buffer() {
++		// Oversized 1-hour stereo query at 48 kHz (172,800,000 frames; a single
++		// contiguous F32 buffer would require ~1.38 GB per copy) processed in
++		// bounded 10-second chunks with resolution = 1, reusing one small chunk
++		// buffer and asserting peak per-chunk allocation stays <= 3.84 MB.
++		let sample_rate = 48_000i32;
++		let channels = 2usize;
++		let in_r = Rat::from_int(0);
++		let out_r = Rat::from_int(3_600);
++		let expected_frames = expected_audio_frame_count(in_r, out_r, sample_rate);
++		assert_eq!(expected_frames, 172_800_000);
++
++		let max_chunk_frames = (AUDIO_LEVEL_CHUNK_SECONDS as usize) * (sample_rate as usize);
++		let max_chunk_samples = max_chunk_frames * channels;
++		let mut chunk_buf = vec![0.0f32; max_chunk_samples];
++		let mut max_seen_samples = 0usize;
++		let mut chunk_count = 0usize;
++
++		let mut acc = AudioLevelsAccumulator::new(channels, 1, expected_frames);
++		// Place a single 1-second active pulse inside chunk 120 ([1200, 1201)):
++		// L = 0.8, R = -0.25 constant across 48,000 frames, silent elsewhere.
++		let active_start_frame = 1_200u64 * sample_rate as u64;
++		let active_end_frame = active_start_frame + sample_rate as u64;
++		let mut global_frame = 0u64;
++
++		for (c_in, c_out) in iter_audio_chunks(in_r, out_r, AUDIO_LEVEL_CHUNK_SECONDS) {
++			chunk_count += 1;
++			let frames = expected_audio_frame_count(c_in, c_out, sample_rate) as usize;
++			let samples_len = frames * channels;
++			assert!(
++				samples_len <= max_chunk_samples,
++				"chunk exceeded bounded sample budget: {samples_len} > {max_chunk_samples}"
++			);
++			max_seen_samples = max_seen_samples.max(samples_len);
++
++			let slice = &mut chunk_buf[..samples_len];
++			let chunk_end_frame = global_frame + frames as u64;
++			if chunk_end_frame > active_start_frame && global_frame < active_end_frame {
++				slice.fill(0.0);
++				let ov_start = (active_start_frame.max(global_frame) - global_frame) as usize;
++				let ov_end = (active_end_frame.min(chunk_end_frame) - global_frame) as usize;
++				for f in ov_start..ov_end {
++					slice[f * channels] = 0.8;
++					slice[f * channels + 1] = -0.25;
++				}
++				acc.push_interleaved(slice);
++				slice[ov_start * channels..ov_end * channels].fill(0.0);
++			} else {
++				acc.push_interleaved(slice);
++			}
++			global_frame = chunk_end_frame;
++		}
++
++		assert_eq!(chunk_count, 360);
++		assert_eq!(max_seen_samples, max_chunk_samples);
++
++		let summary = acc.finish();
++		assert_eq!(summary.frame_count, expected_frames as usize);
++		assert_eq!(summary.resolution, 1);
++		assert!(!summary.silence);
++		assert!((summary.peak_linear - 0.8).abs() < 1e-6);
++		assert!((summary.peak_db - linear_to_db(0.8)).abs() < 1e-6);
++		assert!((summary.levels[0] - 0.8).abs() < 1e-6);
++		assert!((summary.channel_peaks[0] - 0.8).abs() < 1e-6);
++		assert!((summary.channel_peaks[1] - 0.25).abs() < 1e-6);
++
++		// 1 s of (L=0.8, R=-0.25) across 3,600 s total:
++		// mean_square = (0.8^2 + 0.25^2) / (2 * 3600).
++		let expected_ms = (0.8f64 * 0.8 + 0.25 * 0.25) / (2.0 * 3_600.0);
++		let expected_rms = expected_ms.sqrt();
++		assert!((summary.rms_linear - expected_rms).abs() < 1e-9);
++		assert!((summary.rms[0] - expected_rms).abs() < 1e-9);
++		assert!((summary.rms_db - linear_to_db(expected_rms)).abs() < 1e-6);
++		assert!((summary.integrated_lufs - mean_square_to_lufs(expected_ms)).abs() < 1e-6);
++		assert!((summary.channel_stats[0].rms_linear - (0.8 / 60.0)).abs() < 1e-9);
++		assert!((summary.channel_stats[1].rms_linear - (0.25 / 60.0)).abs() < 1e-9);
++	}
++
++	#[test]
++	fn chunked_accumulator_handles_underrun_and_overrun_safely() {
++		// Under-run: expected 10 frames across 5 buckets, only 4 pushed -> trailing buckets stay 0 (no NaN).
++		let mut under = AudioLevelsAccumulator::new(1, 5, 10);
++		under.push_interleaved(&[0.5, 0.5, 0.25, 0.25]);
++		let s = under.finish();
++		assert_eq!(s.frame_count, 4);
++		assert!((s.levels[0] - 0.5).abs() < 1e-6);
++		assert!((s.levels[1] - 0.25).abs() < 1e-6);
++		assert_eq!(s.levels[2..], [0.0, 0.0, 0.0]);
++		assert_eq!(s.rms[2..], [0.0, 0.0, 0.0]);
++		assert!(s.rms.iter().all(|v| v.is_finite()));
++
++		// Over-run: expected 2 frames across 2 buckets, 4 pushed -> extra frames fold into last bucket.
++		let mut over = AudioLevelsAccumulator::new(1, 2, 2);
++		over.push_interleaved(&[0.2, 0.3, 0.9, 0.4]);
++		let s = over.finish();
++		assert_eq!(s.frame_count, 4);
++		assert!((s.levels[0] - 0.2).abs() < 1e-6);
++		assert!((s.levels[1] - 0.9).abs() < 1e-6);
++		assert!((s.peak_linear - 0.9).abs() < 1e-6);
++	}
+ }
+diff --git a/ai/oak-ai-tools/src/sdk/backend.rs b/ai/oak-ai-tools/src/sdk/backend.rs
+index 662572a62..d30a5fabb 100644
+--- a/ai/oak-ai-tools/src/sdk/backend.rs
++++ b/ai/oak-ai-tools/src/sdk/backend.rs
+@@ -17,7 +17,6 @@
+ //! [`ToolError::unsupported`] with a gap id from [`super::gaps`].
+ 
+ use super::Counters;
+-use oak_engine_rust_sdk::audio::analyze_samples;
+ use oak_engine_rust_sdk::codec::{Codec, Format, decoder_probe};
+ use oak_engine_rust_sdk::effect::{
+ 	NODE_FLAG_AUDIO_EFFECT, NODE_FLAG_DONT_SHOW_IN_CREATE_MENU, NODE_FLAG_VIDEO_EFFECT,
+@@ -41,8 +40,9 @@ use crate::error::{
+ 	CODE_BACKEND, CODE_INTERNAL, CODE_IO, CODE_NOTHING_TO_UNDO, CODE_STATE, ToolError,
+ };
+ use crate::render::{
+-	AUDIO_DECIBEL_FLOOR, DEFAULT_AUDIO_LEVEL_RESOLUTION, MAX_AUDIO_LEVEL_RESOLUTION,
+-	analyze_interleaved_audio_levels, deinterleave_sanitized, frame_summary, linear_to_db,
++	AUDIO_LEVEL_CHUNK_SECONDS, AudioLevelsAccumulator, DEFAULT_AUDIO_LEVEL_RESOLUTION,
++	MAX_AUDIO_LEVEL_RANGE_SECONDS, MAX_AUDIO_LEVEL_RESOLUTION, expected_audio_frame_count,
++	frame_summary, iter_audio_chunks, range_exceeds_seconds,
+ };
+ use crate::timecode::{Rat, TimeContext};
+ use crate::tools;
+@@ -1086,14 +1086,20 @@ impl EngineBackend for SdkBackend {
+ 		let project = self.handle()?;
+ 		let sequence = self.require_node(&parsed.sequence, NodeKind::Sequence, "sequence")?;
+ 		let ctx = TimeContext::Sequence(parsed.sequence.clone());
+-		let (in_r, in_sdk) = self.resolve_time(ctx.clone(), parsed.range.in_)?;
+-		let (out_r, out_sdk) = self.resolve_time(ctx, parsed.range.out)?;
++		let (in_r, _) = self.resolve_time(ctx.clone(), parsed.range.in_)?;
++		let (out_r, _) = self.resolve_time(ctx, parsed.range.out)?;
+ 		if out_r <= in_r {
+ 			return Err(ToolError::invalid_params(format!(
+ 				"range out {} must be greater than in {}",
+ 				parsed.range.out, parsed.range.in_
+ 			)));
+ 		}
++		if range_exceeds_seconds(in_r, out_r, MAX_AUDIO_LEVEL_RANGE_SECONDS) {
++			return Err(ToolError::invalid_params(format!(
++				"range [{in_r}, {out_r}) exceeds maximum allowed duration of \
++				 {MAX_AUDIO_LEVEL_RANGE_SECONDS} seconds"
++			)));
++		}
+ 		let resolution_u64 = parsed.resolution.unwrap_or(DEFAULT_AUDIO_LEVEL_RESOLUTION);
+ 		if resolution_u64 > MAX_AUDIO_LEVEL_RESOLUTION {
+ 			return Err(ToolError::invalid_params(format!(
+@@ -1108,65 +1114,97 @@ impl EngineBackend for SdkBackend {
+ 			));
+ 		}
+ 
+-		let handle = task::render_audio(
+-			&project,
+-			sequence,
+-			SdkTimeRange::new(in_sdk, out_sdk),
+-			DEFAULT_AUDIO_SAMPLE_RATE,
+-			DEFAULT_AUDIO_CHANNEL_LAYOUT,
+-		)
+-		.ok_or_else(|| ToolError::backend("the engine refused to start the audio render task"))?;
+-		let ok = handle.wait();
+-		let state = handle.state();
+-		if !ok || state != TaskState::Succeeded {
+-			return Err(ToolError::backend(format!(
+-				"the audio render task finished in state {:?} ({}): {}",
+-				state,
+-				handle.title(),
+-				handle.error()
+-			)));
+-		}
+-		let block = handle.take_audio().ok_or_else(|| {
+-			ToolError::backend("the audio render task succeeded but produced no audio block")
+-		})?;
+-		let info = block.info();
+-		let channels = usize::try_from(info.channel_count)
+-			.ok()
+-			.filter(|&count| count > 0)
++		// Render in bounded time chunks so even multi-hour queries at low
++		// resolution stay within a small fixed memory budget instead of
++		// materialising the entire range at once.
++		let mut sample_rate: Option<i32> = None;
++		let mut channels: Option<usize> = None;
++		let mut accumulator: Option<AudioLevelsAccumulator> = None;
++
++		for (chunk_in, chunk_out) in iter_audio_chunks(in_r, out_r, AUDIO_LEVEL_CHUNK_SECONDS) {
++			let handle = task::render_audio(
++				&project,
++				sequence,
++				SdkTimeRange::new(Self::sdk_rat(chunk_in), Self::sdk_rat(chunk_out)),
++				DEFAULT_AUDIO_SAMPLE_RATE,
++				DEFAULT_AUDIO_CHANNEL_LAYOUT,
++			)
+ 			.ok_or_else(|| {
+-				ToolError::backend(format!(
+-					"the engine returned an audio block with invalid channel count {}",
+-					info.channel_count
+-				))
++				ToolError::backend("the engine refused to start the audio render task")
+ 			})?;
+-		let samples = block.samples();
+-		let summary = analyze_interleaved_audio_levels(&samples, channels, resolution);
+-		let planar = deinterleave_sanitized(&samples, channels);
+-		let lanes: Vec<&[f32]> = planar.iter().map(Vec::as_slice).collect();
+-		let engine_stats = analyze_samples(&lanes);
++			let ok = handle.wait();
++			let state = handle.state();
++			if !ok || state != TaskState::Succeeded {
++				return Err(ToolError::backend(format!(
++					"the audio render task finished in state {:?} ({}): {}",
++					state,
++					handle.title(),
++					handle.error()
++				)));
++			}
++			let block = handle.take_audio().ok_or_else(|| {
++				ToolError::backend("the audio render task succeeded but produced no audio block")
++			})?;
++			let info = block.info();
++			let chunk_channels = usize::try_from(info.channel_count)
++				.ok()
++				.filter(|&count| count > 0)
++				.ok_or_else(|| {
++					ToolError::backend(format!(
++						"the engine returned an audio block with invalid channel count {}",
++						info.channel_count
++					))
++				})?;
++			if info.sample_rate <= 0 {
++				return Err(ToolError::backend(format!(
++					"the engine returned an audio block with invalid sample rate {}",
++					info.sample_rate
++				)));
++			}
+ 
+-		let finite_non_neg = |v: f64| if v.is_finite() && v > 0.0 { v } else { 0.0 };
+-		let finite_db = |v: f64| {
+-			if v.is_finite() {
+-				v.max(AUDIO_DECIBEL_FLOOR)
+-			} else {
+-				AUDIO_DECIBEL_FLOOR
++			match (sample_rate, channels) {
++				(None, None) => {
++					sample_rate = Some(info.sample_rate);
++					channels = Some(chunk_channels);
++					let expected_frames = expected_audio_frame_count(in_r, out_r, info.sample_rate);
++					accumulator = Some(AudioLevelsAccumulator::new(
++						chunk_channels,
++						resolution,
++						expected_frames,
++					));
++				}
++				(Some(expected_sr), Some(expected_ch))
++					if info.sample_rate == expected_sr && chunk_channels == expected_ch => {}
++				(Some(expected_sr), Some(expected_ch)) => {
++					return Err(ToolError::backend(format!(
++						"audio render chunk format changed mid-range: expected \
++						 {expected_sr} Hz/{expected_ch} ch, got {} Hz/{chunk_channels} ch",
++						info.sample_rate
++					)));
++				}
++				_ => unreachable!(),
+ 			}
+-		};
+ 
+-		let peak_linear = finite_non_neg(engine_stats.max_peak_linear);
+-		let peak_db = linear_to_db(peak_linear);
+-		let integrated_lufs = finite_db(engine_stats.integrated_lufs);
+-		let silence = summary.frame_count == 0 || engine_stats.silence;
+-		let channel_stats: Vec<Value> = engine_stats
+-			.channels
++			let samples = block.samples();
++			if let Some(acc) = accumulator.as_mut() {
++				acc.push_interleaved(&samples);
++			}
++		}
++
++		let sample_rate = sample_rate.unwrap_or(DEFAULT_AUDIO_SAMPLE_RATE);
++		let channels = channels.unwrap_or(DEFAULT_AUDIO_CHANNEL_LAYOUT.count_ones() as usize);
++		let summary = accumulator
++			.unwrap_or_else(|| AudioLevelsAccumulator::new(channels, resolution, 0))
++			.finish();
++		let channel_stats: Vec<Value> = summary
++			.channel_stats
+ 			.iter()
+ 			.map(|ch| {
+ 				json!({
+-					"peak_linear": finite_non_neg(ch.peak_linear),
+-					"peak_db": finite_db(ch.peak_db),
+-					"rms_linear": finite_non_neg(ch.rms_linear),
+-					"rms_db": finite_db(ch.rms_db),
++					"peak_linear": ch.peak_linear,
++					"peak_db": ch.peak_db,
++					"rms_linear": ch.rms_linear,
++					"rms_db": ch.rms_db,
+ 				})
+ 			})
+ 			.collect();
+@@ -1178,18 +1216,18 @@ impl EngineBackend for SdkBackend {
+ 				"out": out_r.to_json(),
+ 			},
+ 			"resolution": resolution,
+-			"sample_rate": info.sample_rate,
++			"sample_rate": sample_rate,
+ 			"channels": channels,
+ 			"frame_count": summary.frame_count,
+ 			"levels": summary.levels,
+ 			"rms": summary.rms,
+ 			"peaks": summary.peaks_base64(),
+-			"peak_linear": peak_linear,
+-			"peak_db": peak_db,
++			"peak_linear": summary.peak_linear,
++			"peak_db": summary.peak_db,
+ 			"rms_linear": summary.rms_linear,
+ 			"rms_db": summary.rms_db,
+-			"integrated_lufs": integrated_lufs,
+-			"silence": silence,
++			"integrated_lufs": summary.integrated_lufs,
++			"silence": summary.silence,
+ 			"channel_stats": channel_stats,
+ 			"backend": "sdk",
+ 		}))
+diff --git a/ai/oak-ai-tools/src/tools/render_tools.rs b/ai/oak-ai-tools/src/tools/render_tools.rs
+index 733216a4d..400eb5ed3 100644
+--- a/ai/oak-ai-tools/src/tools/render_tools.rs
++++ b/ai/oak-ai-tools/src/tools/render_tools.rs
+@@ -108,16 +108,25 @@ pub struct GetAudioLevelsArgs {
+ 	pub sequence: String,
+ 	/// Analysis interval.
+ 	pub range: RangeArg,
+-	/// Resolution of the level buckets (>= 1).
++	/// Resolution of the level buckets (`1..=MAX_AUDIO_LEVEL_RESOLUTION`).
+ 	pub resolution: Option<u64>,
+ }
+ 
+ /// Parses `render.get_audio_levels`.
+ pub fn parse_get_audio_levels(args: &Value) -> Result<GetAudioLevelsArgs, ToolError> {
++	let resolution = opt_positive(args, "resolution")?;
++	if let Some(res) = resolution
++		&& res > crate::render::MAX_AUDIO_LEVEL_RESOLUTION
++	{
++		return Err(ToolError::invalid_params(format!(
++			"resolution {res} exceeds maximum allowed {}",
++			crate::render::MAX_AUDIO_LEVEL_RESOLUTION
++		)));
++	}
+ 	Ok(GetAudioLevelsArgs {
+ 		sequence: req_str(args, "sequence")?.to_string(),
+ 		range: req_range(args, "range")?,
+-		resolution: opt_positive(args, "resolution")?,
++		resolution,
+ 	})
+ }
+ 
+@@ -162,4 +171,20 @@ mod tests {
+ 		with_count["count"] = json!(0);
+ 		assert!(parse_get_thumbnails(&with_count).is_err());
+ 	}
++
++	#[test]
++	fn audio_levels_resolution_is_bounded() {
++		let base = json!({"sequence": "seq-1", "range": {"in": 0, "out": 10}});
++		assert!(parse_get_audio_levels(&base).is_ok());
++
++		let mut with_res = base.clone();
++		with_res["resolution"] = json!(crate::render::MAX_AUDIO_LEVEL_RESOLUTION);
++		assert!(parse_get_audio_levels(&with_res).is_ok());
++
++		with_res["resolution"] = json!(crate::render::MAX_AUDIO_LEVEL_RESOLUTION + 1);
++		assert!(parse_get_audio_levels(&with_res).is_err());
++
++		with_res["resolution"] = json!(0);
++		assert!(parse_get_audio_levels(&with_res).is_err());
++	}
+ }
+diff --git a/ai/oak-ai-tools/tests/sdk_e2e.rs b/ai/oak-ai-tools/tests/sdk_e2e.rs
+index 45f77e73a..96e2ce141 100644
+--- a/ai/oak-ai-tools/tests/sdk_e2e.rs
++++ b/ai/oak-ai-tools/tests/sdk_e2e.rs
+@@ -30,8 +30,9 @@ use std::process;
+ use std::slice;
+ use std::sync::{Mutex, MutexGuard};
+ 
++use oak_ai_tools::backend::EngineBackend;
+ use oak_ai_tools::dispatch::execute;
+-use oak_ai_tools::render::{AUDIO_DECIBEL_FLOOR, Frame};
++use oak_ai_tools::render::{AUDIO_DECIBEL_FLOOR, Frame, MAX_AUDIO_LEVEL_RANGE_SECONDS};
+ use oak_ai_tools::sdk::SdkBackend;
+ use oak_ai_tools::timecode::Rat;
+ use oak_engine_rust_sdk::audio::SampleFormat;
+@@ -797,6 +798,109 @@ fn render_get_audio_levels_measures_real_sequence_mix_and_edge_cases() {
+ 	assert!(short_levels.iter().all(|v| v.as_f64().unwrap().is_finite()));
+ 	assert_eq!(short_range["silence"], false);
+ 
++	// --- nonempty 2 s sequence queried beyond content end [2s, 3s) ----
++	let beyond_end = call(
++		&mut backend,
++		"render.get_audio_levels",
++		json!({
++			"sequence": sequence,
++			"range": {"in": {"num": 2, "den": 1}, "out": {"num": 3, "den": 1}},
++			"resolution": 10,
++		}),
++	);
++	assert_eq!(beyond_end["backend"], "sdk");
++	assert_eq!(beyond_end["range"]["in"], json!({"num": 2, "den": 1}));
++	assert_eq!(beyond_end["range"]["out"], json!({"num": 3, "den": 1}));
++	assert_eq!(beyond_end["resolution"], 10);
++	assert_eq!(beyond_end["sample_rate"], 48_000);
++	assert_eq!(beyond_end["channels"], 2);
++	assert_eq!(beyond_end["frame_count"], 48_000);
++	assert_eq!(beyond_end["silence"], true);
++	assert_eq!(beyond_end["peak_linear"].as_f64().unwrap(), 0.0);
++	assert_eq!(beyond_end["peak_db"].as_f64().unwrap(), AUDIO_DECIBEL_FLOOR);
++	assert_eq!(beyond_end["rms_linear"].as_f64().unwrap(), 0.0);
++	assert_eq!(beyond_end["rms_db"].as_f64().unwrap(), AUDIO_DECIBEL_FLOOR);
++	assert_eq!(
++		beyond_end["integrated_lufs"].as_f64().unwrap(),
++		AUDIO_DECIBEL_FLOOR
++	);
++	let beyond_levels = beyond_end["levels"].as_array().expect("levels");
++	let beyond_rms = beyond_end["rms"].as_array().expect("rms");
++	assert_eq!(beyond_levels.len(), 10);
++	assert_eq!(beyond_rms.len(), 10);
++	assert!(beyond_levels.iter().all(|v| v.as_f64().unwrap() == 0.0));
++	assert!(beyond_rms.iter().all(|v| v.as_f64().unwrap() == 0.0));
++	let beyond_peaks = b64_decode(beyond_end["peaks"].as_str().expect("peaks base64"));
++	assert_eq!(beyond_peaks.len(), 2 * 10 * 4);
++	assert!(beyond_peaks.iter().all(|&b| b == 0));
++	for ch in beyond_end["channel_stats"].as_array().unwrap() {
++		assert_eq!(ch["peak_linear"].as_f64().unwrap(), 0.0);
++		assert_eq!(ch["peak_db"].as_f64().unwrap(), AUDIO_DECIBEL_FLOOR);
++		assert_eq!(ch["rms_linear"].as_f64().unwrap(), 0.0);
++		assert_eq!(ch["rms_db"].as_f64().unwrap(), AUDIO_DECIBEL_FLOOR);
++	}
++
++	// --- multi-chunk cross-boundary query [0, 25) s, resolution=5 -----
++	// Spans 3 bounded 10 s/10 s/5 s chunks; bucket 0 covers [0, 5) s (active
++	// clip in [1, 2)), buckets 1..5 cover [5, 25) s (silent across chunk 0/1/2).
++	let multi_chunk = call(
++		&mut backend,
++		"render.get_audio_levels",
++		json!({
++			"sequence": sequence,
++			"range": {"in": {"num": 0, "den": 1}, "out": {"num": 25, "den": 1}},
++			"resolution": 5,
++		}),
++	);
++	assert_eq!(multi_chunk["frame_count"], 25 * 48_000);
++	assert_eq!(multi_chunk["silence"], false);
++	let mc_levels: Vec<f64> = multi_chunk["levels"]
++		.as_array()
++		.unwrap()
++		.iter()
++		.map(|v| v.as_f64().unwrap())
++		.collect();
++	assert_eq!(mc_levels.len(), 5);
++	assert!(
++		(mc_levels[0] - peak_linear).abs() < 1e-6,
++		"bucket 0 peak must match full-clip peak: {} vs {}",
++		mc_levels[0],
++		peak_linear
++	);
++	assert!(mc_levels[1..].iter().all(|&v| v == 0.0));
++
++	// --- oversized 1-hour query at resolution=1 (bounded streaming) ---
++	// A single-shot render of [0, 3600) s at 48 kHz stereo F32 would allocate
++	// ~1.38 GB per copy (>4 GB total); bounded 10 s chunking keeps RAM tiny
++	// while preserving exact aggregate peak, diluted RMS, and channel peaks.
++	let one_hour = call(
++		&mut backend,
++		"render.get_audio_levels",
++		json!({
++			"sequence": sequence,
++			"range": {"in": {"num": 0, "den": 1}, "out": {"num": 3600, "den": 1}},
++			"resolution": 1,
++		}),
++	);
++	assert_eq!(one_hour["frame_count"], 3_600 * 48_000);
++	assert_eq!(one_hour["resolution"], 1);
++	assert_eq!(one_hour["silence"], false);
++	let hour_peak = one_hour["peak_linear"].as_f64().unwrap();
++	assert!(
++		(hour_peak - peak_linear).abs() < 1e-6,
++		"1-hour peak must preserve the 2 s clip's exact peak: {hour_peak} vs {peak_linear}"
++	);
++	let two_sec_rms = out["rms_linear"].as_f64().unwrap();
++	let expected_hour_rms = two_sec_rms / (1_800.0f64).sqrt();
++	let actual_hour_rms = one_hour["rms_linear"].as_f64().unwrap();
++	assert!(
++		(actual_hour_rms - expected_hour_rms).abs() < 1e-5,
++		"1-hour RMS mismatch: actual={actual_hour_rms}, expected={expected_hour_rms}"
++	);
++	let hour_ch = one_hour["channel_stats"].as_array().unwrap();
++	assert!((hour_ch[0]["peak_linear"].as_f64().unwrap() - left_peak).abs() < 1e-6);
++	assert!((hour_ch[1]["peak_linear"].as_f64().unwrap() - right_peak).abs() < 1e-6);
++
+ 	// --- error paths --------------------------------------------------
+ 	let err = execute(
+ 		&mut backend,
+@@ -809,6 +913,17 @@ fn render_get_audio_levels_measures_real_sequence_mix_and_edge_cases() {
+ 	.expect_err("unknown sequence must fail");
+ 	assert_eq!(err.code, "NOT_FOUND");
+ 
++	let err = execute(
++		&mut backend,
++		"render.get_audio_levels",
++		json!({
++			"sequence": sequence,
++			"range": {"in": {"num": -1, "den": 1}, "out": {"num": 1, "den": 1}},
++		}),
++	)
++	.expect_err("negative range start must fail");
++	assert_eq!(err.code, "INVALID_PARAMS");
++
+ 	let err = execute(
+ 		&mut backend,
+ 		"render.get_audio_levels",
+@@ -836,13 +951,36 @@ fn render_get_audio_levels_measures_real_sequence_mix_and_edge_cases() {
+ 		"render.get_audio_levels",
+ 		json!({
+ 			"sequence": sequence,
+-			"range": {"in": {"num": 0, "den": 1}, "out": {"num": 1, "den": 1}},
+-			"resolution": 100_000,
++			"range": {
++				"in": {"num": 0, "den": 1},
++				"out": {"num": MAX_AUDIO_LEVEL_RANGE_SECONDS + 1, "den": 1},
++			},
++			"resolution": 1,
+ 		}),
+ 	)
+-	.expect_err("oversized resolution must fail");
++	.expect_err("range exceeding hard duration cap must fail");
+ 	assert_eq!(err.code, "INVALID_PARAMS");
+ 
++	// Oversized resolution is rejected at the JSON Schema gate via dispatch...
++	let oversized_res_args = json!({
++		"sequence": sequence,
++		"range": {"in": {"num": 0, "den": 1}, "out": {"num": 1, "den": 1}},
++		"resolution": 100_000,
++	});
++	let err = execute(
++		&mut backend,
++		"render.get_audio_levels",
++		oversized_res_args.clone(),
++	)
++	.expect_err("oversized resolution must fail schema validation");
++	assert_eq!(err.code, "SCHEMA_VALIDATION_FAILED");
++	assert_eq!(err.step.as_deref(), Some("validate"));
++	// ...and also rejected by the parser/backend if schema validation is bypassed.
++	let direct_err = backend
++		.render_get_audio_levels(&oversized_res_args)
++		.expect_err("oversized resolution must also fail direct backend calls");
++	assert_eq!(direct_err.code, "INVALID_PARAMS");
++
+ 	let _ = fs::remove_file(&media);
+ }
+ 
+diff --git a/ai/schema/method-map.md b/ai/schema/method-map.md
+index b06cf8811..318b00cec 100644
+--- a/ai/schema/method-map.md
++++ b/ai/schema/method-map.md
+@@ -33,7 +33,7 @@
+ | 17 | `node.list_types` | `list_effects` | `node.list_types`（§8.5）+ `node.get_params`（§8.5） | 一对多（合并） | 新增可选 `node` 参数走 `get_params` 半边：给 id 即回读该实例参数（value/default/min/max/choices） |
+ | 18 | `render.get_frame` | `get_frame` | `render.get_frame`（§8.6） | 一对一（改名 + 参数对齐） | 底稿 `width` → OPP `max_size{width,height}`；`format` 枚举逐字一致；`sequence`/`footage` 二选一（互斥约束见 `tools/render.get_frame.json` 的 `allOf.oneOf`：协议未规定 both-present，T0 自行拒绝并记为开放项；`sequence` 参数约定见表③ sequence（序列参数）行） |
+ | 19 | `render.get_thumbnails` | `scan_timeline` + `make_contact_sheet` | `render.get_thumbnails`（§8.6） | 多对一（合并） | 两个底稿工具按目标二选一归并：时间线传 `sequence`、素材传 `footage`；`count ≤ 64` 逐字沿用 |
+-| 20 | `render.get_audio_levels` | `get_audio_levels` | `render.get_audio_levels`（§8.6） | 一对一（改名 + 参数对齐） | 底稿 `path`/`start`/`end`/静音阈值参数 → OPP `sequence` + `TimeRange` + `resolution`（静音检测属 T2 取证面，不进冻结工具） |
++| 20 | `render.get_audio_levels` | `get_audio_levels` | `render.get_audio_levels`（§8.6） | 一对一（改名 + 参数对齐） | 底稿 `path`/`start`/`end`/静音阈值参数 → OPP `sequence` + `TimeRange` + `resolution`（`resolution ≤ 16384` 硬上限写入 schema；静音检测属 T2 取证面，不进冻结工具） |
+ | 21 | `export.start` | `export_render` | `export.start`（§8.8） | 一对一（改名 + 参数对齐） | 底稿 `path` → `output_path`、`track_index`/`start`/`end` 裁剪（OPP v1 不开放）、底稿 `draft`/`normal`/`best` 预设枚举撤销（OPP `preset` = Oak 预设名，开放集） |
+ | 22 | `edit.undo` | `undo_last_action` | `edit.undo`（§6，非 §8） | 一对一（改名 + 裁剪参数） | 底稿 `count` 删除（协议无此参数）；描述里写死 §6 规则 5：撤销整栈、含用户本人操作，仅用户明确要求时调用 |
+ 
+@@ -108,6 +108,6 @@
+ | sequence（序列参数） | 时间线/渲染/导出工具的 `sequence` 除 `render.get_audio_levels`、`export.start`（OPP 必填）外一律可选，缺省 = 活动序列 | T1 适配层解析活动序列并显式补上；OPP 侧恒显式传参 |
+ | EntityId | `clip`/`track`/`footage`/`sequence`/`node` 均为不透明字符串（OPP §5），schema 只约束 `minLength ≥ 1` | 禁止解析 id 格式；工程重载后 id 全部作废，靠重新拉取恢复 |
+ | Color | `#RRGGBB` 或 `#RRGGBBAA`（OPP §5），`timeline.add_marker.color` 用 `pattern` 约束 | 底稿的 6 色命名板不再进 schema；T1 适配层做 hex → 引擎标记色转换 |
+-| TimeRange | `{"in": Rational\|帧号, "out": Rational\|帧号}` 左闭右开（OPP §5），用于 `render.get_thumbnails`、`render.get_audio_levels` | `out > in` 与越界由 T1 运行时校验并返回结构化错误（schema 无法跨字段比较） |
++| TimeRange | `{"in": Rational\|帧号, "out": Rational\|帧号}` 左闭右开（OPP §5），用于 `render.get_thumbnails`、`render.get_audio_levels` | `out <= in`（空/倒置区间）、负时间戳（`< 0`）及 `render.get_audio_levels` 超长区间（`> 86400s`）由 T1 运行时校验并返回 `INVALID_PARAMS`（schema 无法跨字段比较）；超出序列当前内容尾部的正区间不报错——`render.get_audio_levels` 对无素材覆盖段返回数字静音（`silence: true`、电平/峰值 `0`、dBFS/LUFS `-200.0`），`render.get_thumbnails` 返回黑帧 |
+ | Rate（帧率） | `project.open.fps`：正整数或 `{num, den}`（如 30000/1001），裸浮点 `29.97` 被拒 | 新建工程时适配层按 fps 建序列；打开已有工程忽略该参数 |
+ | Effect param range（效果参数范围） | `node.set_param` 用 `if/then` 按 `key` 回填（来源 `crates/oak-node/src/nodes/*.rs`）：**有界** `temperature_in` 1000–40000、`tint_in` −1–1、`saturation_in` 0–4、`mix_in` 0–1、`left_in`/`top_in`/`right_in`/`bottom_in` 0–1；**只有下界**（同名 key 跨节点类型上界不一致，取并集后上界开放）`opacity_in` ≥0、`radius_in` ≥0、`volume_in` ≥0、`threshold_in` ≥0、`strength_in` ≥0、`feather_in` ≥0、`lower_tolerance_in` ≥0 | **显式 open（不回填、不臆造）**：`gamma_in`（gamma.rs 0–4 / colorcorrect.rs 0.2–5 / grade.rs 无范围 → 并集无界）、`amount_in`（sharpen.rs 明示无界）、`upper_tolerance_in`（chromakey.rs 的 min 属性在 C++ 侧 disabled）、`method_in`（blur/math/despill 各自 choice 集不同）、`color_in`（noise.rs 是 bool、despill.rs 是 color）、其余全部 key。开放 key 一律先调 `node.list_types(node)`（OPP `node.get_params`）读回引擎实测 min/max/choices 再设值 |
+diff --git a/ai/schema/tools/render.get_audio_levels.json b/ai/schema/tools/render.get_audio_levels.json
+index 7cb5db7f5..9a24cee6d 100644
+--- a/ai/schema/tools/render.get_audio_levels.json
++++ b/ai/schema/tools/render.get_audio_levels.json
+@@ -12,7 +12,7 @@
+     },
+     "range": {
+       "type": "object",
+-      "description": "Analysis interval on the sequence timeline.",
++      "description": "Analysis interval on the sequence timeline, left-closed right-open [in, out). Negative times and empty/inverted ranges (out <= in) are rejected at runtime; regions past sequence content end evaluate as digital silence.",
+       "properties": {
+         "in": {
+           "description": "Time value. Exactly two accepted forms: (a) rational seconds {num, den} (OPP/1 section 5 Rational - the only wire form of the protocol), or (b) a non-negative integer frame index on the target frame grid. Bare floating-point seconds such as 1.5 are rejected by design; a frame rate like 29.97 must be written as {num: 30000, den: 1001}.",
+@@ -84,7 +84,8 @@
+     "resolution": {
+       "type": "integer",
+       "minimum": 1,
+-      "description": "Samples per channel window; defaults to 100 (OPP/1 section 8.6)."
++      "maximum": 16384,
++      "description": "Number of output level buckets per channel; defaults to 100, capped at 16384 (OPP/1 section 8.6)."
+     }
+   },
+   "additionalProperties": false,
+diff --git a/docs/zh/plans/ai-feature-status.md b/docs/zh/plans/ai-feature-status.md
+index 6cc298d98..1dcecc5ba 100644
+--- a/docs/zh/plans/ai-feature-status.md
++++ b/docs/zh/plans/ai-feature-status.md
+@@ -151,7 +151,7 @@ SDK 侧锚点均在 `crates/oak-engine-rust-sdk/src/`。结论列"可行"= 有
+ | 17 | `node.list_types` | 类型表 + （可选）实例参数回读 min/max/choices | `factory_entries`（`effect.rs:144`，type_id/name/flags/category）、`dynamic_factory_entries`（`:162`，OFX）；实例参数只能 `standard_value`（`node.rs:564`）读已知 input id | **部分**：`get_params` 半边缺"输入枚举 + 参数元数据"API，无法给出 min/max/choices |
+ | 18 | `render.get_frame` | 任意时刻渲染单帧 | `render::render_frame_f32(project, viewer, time, size)`（`render.rs:45`，F32 RGBA）；需先 `manager_init`（`:111`） | 可行（线性→sRGB8 + PNG 在适配层，T1 已有 `render.rs` 工具） |
+ | 19 | `render.get_thumbnails` | 多条时间点批量取帧 | 同上循环 + `disk_cache_path/size/clear`（`render.rs:75/80/86`） | 可行（count ≤64 的限流在 T0 schema） |
+-| 20 | `render.get_audio_levels` | 时间线区间音频电平/静音检测 | `task::render_audio`（`quercus-engine-rs` 0.7.2）+ `audio::analyze_samples` + `render::analyze_interleaved_audio_levels`（48 kHz 立体声混音，返回分桶 peak/RMS、OPP/1 §8.6 base64 `peaks`、dBFS/LUFS/静音判定） | **已实现**（Issue #7，已移除 `GAP_RENDER_AUDIO_SAMPLES`） |
++| 20 | `render.get_audio_levels` | 时间线区间音频电平/静音检测 | `task::render_audio`（`quercus-engine-rs` 0.7.2，10 s 有界分块流式混音，48 kHz 立体声）+ `render::AudioLevelsAccumulator`（分桶 peak/RMS、OPP/1 §8.6 base64 `peaks`、dBFS/LUFS/静音与分声道统计；`resolution ≤ 16384`） | **已实现**（Issue #7，已移除 `GAP_RENDER_AUDIO_SAMPLES`） |
+ | 21 | `export.start` | 起导出任务 + 进度/取消 | `task::export(project, viewer, filename, &EncodingParams)`（`task.rs:159`）、`Task::state/progress/cancel/wait`（`:118/113/134/139`）、`codec::Format/Codec`（`codec.rs:310/248`） | **部分**：`preset`（OPP 开放集）无对应字段，需裁断映射或标 `unsupported` |
+ | 22 | `edit.undo` | 撤销（OPP §6：整栈、含用户操作） | `node::undo`（`:861`）、`undo_count`（`:885`）、`undo_jump(index)`（`:895`）、`undo_can_undo`（`:875`） | 可行（"整栈"= `undo_jump(0)` 语义待实测；`MockBackend` 已按协议实现） |
+ 

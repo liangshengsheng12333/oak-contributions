@@ -1,0 +1,3474 @@
+From ddb74021ae9387834512871704c62b2329ba3512 Mon Sep 17 00:00:00 2001
+From: liangsheng12333 <liangshengsheng06@gmail.com>
+Date: Sun, 13 Dec 2026 21:34:37 +0800
+Subject: [PATCH] feat(node): register EQ, Compressor, Limiter, Gate, and
+ Ducking audio effect nodes (#47)
+
+Register the five built-in audio effects beyond Volume and Pan as first-class quercus-node behaviors and factory entries under org.olivevideoeditor.Olive.{eq,compressor,limiter,gate,ducking}, sharing their interleaved DSP kernels with quercus-render while keeping static ClipAudioEffect/MontageAudioEffect chains and .ove serialization fully backwards compatible.
+
+Signed-off-by: liangsheng12333 <liangshengsheng06@gmail.com>
+---
+ crates/quercus-node/src/block.rs              |  20 +-
+ crates/quercus-node/src/nodes/audio_dsp.rs    | 993 ++++++++++++++++++
+ crates/quercus-node/src/nodes/compressor.rs   | 386 +++++++
+ crates/quercus-node/src/nodes/ducking.rs      | 402 +++++++
+ crates/quercus-node/src/nodes/eq.rs           | 324 ++++++
+ crates/quercus-node/src/nodes/gate.rs         | 351 +++++++
+ crates/quercus-node/src/nodes/limiter.rs      | 307 ++++++
+ crates/quercus-node/src/nodes/mod.rs          |  15 +
+ .../quercus-node/tests/factory_smoke_test.rs  |  39 +
+ crates/quercus-render/src/eval/audio.rs       | 338 +++---
+ docs/zh/engine-capabilities.md                |   8 +-
+ docs/zh/plan/engine-audio-subtitle-spec.md    |   6 +-
+ docs/zh/quercus-capabilities.md               |   8 +-
+ 13 files changed, 2955 insertions(+), 242 deletions(-)
+ create mode 100644 crates/quercus-node/src/nodes/audio_dsp.rs
+ create mode 100644 crates/quercus-node/src/nodes/compressor.rs
+ create mode 100644 crates/quercus-node/src/nodes/ducking.rs
+ create mode 100644 crates/quercus-node/src/nodes/eq.rs
+ create mode 100644 crates/quercus-node/src/nodes/gate.rs
+ create mode 100644 crates/quercus-node/src/nodes/limiter.rs
+
+diff --git a/crates/quercus-node/src/block.rs b/crates/quercus-node/src/block.rs
+index 7414ddc..6d33ed2 100644
+--- a/crates/quercus-node/src/block.rs
++++ b/crates/quercus-node/src/block.rs
+@@ -33,24 +33,24 @@ pub const AUDIO_EFFECT_VOLUME_TYPE_ID: &str = "org.olivevideoeditor.Olive.volume
+ /// Pan effect type id (matches `nodes::pan::PanNode::type_id`).
+ pub const AUDIO_EFFECT_PAN_TYPE_ID: &str = "org.olivevideoeditor.Olive.pan";
+ 
+-/// Three-band EQ effect type id (built into the clip mixer).
++/// Three-band EQ effect type id (matches `nodes::eq::EqNode::type_id`).
+ pub const AUDIO_EFFECT_EQ_TYPE_ID: &str = "org.olivevideoeditor.Olive.eq";
+ 
+-/// Dynamics compressor effect type id (built into the clip mixer).
++/// Dynamics compressor effect type id (matches
++/// `nodes::compressor::CompressorNode::type_id`).
+ pub const AUDIO_EFFECT_COMPRESSOR_TYPE_ID: &str = "org.olivevideoeditor.Olive.compressor";
+ 
+-/// Brick-wall limiter effect type id (built into the clip mixer and the
+-/// sequence master bus).
++/// Brick-wall limiter effect type id (matches
++/// `nodes::limiter::LimiterNode::type_id`).
+ pub const AUDIO_EFFECT_LIMITER_TYPE_ID: &str = "org.olivevideoeditor.Olive.limiter";
+ 
+-/// Noise gate effect type id (built into the clip mixer and the sequence
+-/// master bus).
++/// Noise gate effect type id (matches `nodes::gate::GateNode::type_id`).
+ pub const AUDIO_EFFECT_GATE_TYPE_ID: &str = "org.olivevideoeditor.Olive.gate";
+ 
+-/// Sidechain ducker effect type id. Unlike the other built-ins this one is
+-/// only meaningful on a clip: its sidechain is the already-mixed sequence
+-/// accumulator at that clip's position (see [`ClipAudioEffect`] and the
+-/// renderer docs).
++/// Sidechain ducker effect type id (matches
++/// `nodes::ducking::DuckingNode::type_id`). In clip mixing its sidechain is
++/// the already-mixed sequence accumulator at that clip's position (see
++/// [`ClipAudioEffect`] and the renderer docs).
+ pub const AUDIO_EFFECT_DUCKING_TYPE_ID: &str = "org.olivevideoeditor.Olive.ducking";
+ 
+ /// Volume effect parameter input id (`volume_in`).
+diff --git a/crates/quercus-node/src/nodes/audio_dsp.rs b/crates/quercus-node/src/nodes/audio_dsp.rs
+new file mode 100644
+index 0000000..94d7488
+--- /dev/null
++++ b/crates/quercus-node/src/nodes/audio_dsp.rs
+@@ -0,0 +1,993 @@
++// Quercus Video Editor - Non-Linear Video Editor
++// Copyright (C) 2026 Quercus Team
++//
++// This program is free software: you can redistribute it and/or modify
++// it under the terms of the GNU General Public License as published by
++// the Free Software Foundation, either version 3 of the License, or
++// (at your option) any later version.
++//
++// This program is distributed in the hope that it will be useful,
++// but WITHOUT ANY WARRANTY; without even the implied warranty of
++// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++// GNU General Public License for more details.
++//
++// You should have received a copy of the GNU General Public License
++// along with this program.  If not, see <http://www.gnu.org/licenses/>.
++
++//! Shared audio DSP kernels and node helpers for the built-in audio effect
++//! nodes (`EQ`, `Compressor`, `Limiter`, `Gate`, `Ducking`).
++//!
++//! Both the `quercus-node` behaviors (`value` / `process_samples`) and the
++//! `quercus-render` clip/bus mixer execute these kernels directly so static
++//! effect chains and node-graph evaluations share identical math, defaults,
++//! and parameter clamping.
++
++use crate::input;
++use crate::node::NodeCore;
++use crate::value::{NodeValue, NodeValueRow, SampleBuffer, ValueType};
++
++/// Standard samples input id shared by all built-in audio effect nodes.
++pub const SAMPLES_INPUT: &str = "samples_in";
++
++/// Fallback sample rate (Hz) used when a [`SampleBuffer`] has no accompanying
++/// duration to infer the rate from.
++pub const DEFAULT_SAMPLE_RATE: f64 = 48_000.0;
++
++/// Minimum EQ band gain in dB.
++pub const EQ_GAIN_MIN_DB: f64 = -24.0;
++/// Maximum EQ band gain in dB.
++pub const EQ_GAIN_MAX_DB: f64 = 24.0;
++
++/// Default compressor threshold in dBFS.
++pub const COMP_THRESHOLD_DEFAULT_DB: f64 = -24.0;
++/// Minimum compressor threshold in dBFS.
++pub const COMP_THRESHOLD_MIN_DB: f64 = -80.0;
++/// Maximum compressor threshold in dBFS.
++pub const COMP_THRESHOLD_MAX_DB: f64 = 0.0;
++/// Default compressor ratio (n:1).
++pub const COMP_RATIO_DEFAULT: f64 = 4.0;
++/// Minimum compressor ratio.
++pub const COMP_RATIO_MIN: f64 = 1.0;
++/// Maximum compressor ratio.
++pub const COMP_RATIO_MAX: f64 = 40.0;
++/// Default compressor attack time in milliseconds.
++pub const COMP_ATTACK_DEFAULT_MS: f64 = 10.0;
++/// Minimum compressor attack time in milliseconds.
++pub const COMP_ATTACK_MIN_MS: f64 = 0.1;
++/// Maximum compressor attack time in milliseconds.
++pub const COMP_ATTACK_MAX_MS: f64 = 1_000.0;
++/// Default compressor release time in milliseconds.
++pub const COMP_RELEASE_DEFAULT_MS: f64 = 100.0;
++/// Minimum compressor release time in milliseconds.
++pub const COMP_RELEASE_MIN_MS: f64 = 1.0;
++/// Maximum compressor release time in milliseconds.
++pub const COMP_RELEASE_MAX_MS: f64 = 5_000.0;
++/// Default compressor makeup gain in dB.
++pub const COMP_MAKEUP_DEFAULT_DB: f64 = 0.0;
++/// Minimum compressor makeup gain in dB.
++pub const COMP_MAKEUP_MIN_DB: f64 = -24.0;
++/// Maximum compressor makeup gain in dB.
++pub const COMP_MAKEUP_MAX_DB: f64 = 24.0;
++
++/// Default limiter ceiling in dBFS.
++pub const LIMITER_CEILING_DEFAULT_DB: f64 = -1.0;
++/// Minimum limiter ceiling in dBFS.
++pub const LIMITER_CEILING_MIN_DB: f64 = -60.0;
++/// Maximum limiter ceiling in dBFS.
++pub const LIMITER_CEILING_MAX_DB: f64 = 0.0;
++/// Default limiter release time in milliseconds.
++pub const LIMITER_RELEASE_DEFAULT_MS: f64 = 50.0;
++/// Minimum limiter release time in milliseconds.
++pub const LIMITER_RELEASE_MIN_MS: f64 = 1.0;
++/// Maximum limiter release time in milliseconds.
++pub const LIMITER_RELEASE_MAX_MS: f64 = 5_000.0;
++
++/// Default noise-gate threshold in dBFS.
++pub const GATE_THRESHOLD_DEFAULT_DB: f64 = -40.0;
++/// Minimum noise-gate threshold in dBFS.
++pub const GATE_THRESHOLD_MIN_DB: f64 = -100.0;
++/// Maximum noise-gate threshold in dBFS.
++pub const GATE_THRESHOLD_MAX_DB: f64 = 0.0;
++/// Default noise-gate attack time in milliseconds.
++pub const GATE_ATTACK_DEFAULT_MS: f64 = 5.0;
++/// Minimum noise-gate attack time in milliseconds.
++pub const GATE_ATTACK_MIN_MS: f64 = 0.1;
++/// Maximum noise-gate attack time in milliseconds.
++pub const GATE_ATTACK_MAX_MS: f64 = 1_000.0;
++/// Default noise-gate release time in milliseconds.
++pub const GATE_RELEASE_DEFAULT_MS: f64 = 100.0;
++/// Minimum noise-gate release time in milliseconds.
++pub const GATE_RELEASE_MIN_MS: f64 = 1.0;
++/// Maximum noise-gate release time in milliseconds.
++pub const GATE_RELEASE_MAX_MS: f64 = 5_000.0;
++/// Default noise-gate hold time in milliseconds.
++pub const GATE_HOLD_DEFAULT_MS: f64 = 20.0;
++/// Minimum noise-gate hold time in milliseconds.
++pub const GATE_HOLD_MIN_MS: f64 = 0.0;
++/// Maximum noise-gate hold time in milliseconds.
++pub const GATE_HOLD_MAX_MS: f64 = 5_000.0;
++
++/// Default sidechain-ducking detector threshold in dBFS.
++pub const DUCKING_THRESHOLD_DEFAULT_DB: f64 = -30.0;
++/// Minimum sidechain-ducking detector threshold in dBFS.
++pub const DUCKING_THRESHOLD_MIN_DB: f64 = -100.0;
++/// Maximum sidechain-ducking detector threshold in dBFS.
++pub const DUCKING_THRESHOLD_MAX_DB: f64 = 0.0;
++/// Default sidechain-ducking gain reduction in dB.
++pub const DUCKING_AMOUNT_DEFAULT_DB: f64 = -12.0;
++/// Minimum sidechain-ducking gain reduction in dB.
++pub const DUCKING_AMOUNT_MIN_DB: f64 = -60.0;
++/// Maximum sidechain-ducking gain reduction in dB.
++pub const DUCKING_AMOUNT_MAX_DB: f64 = 0.0;
++/// Default sidechain-ducking attack time in milliseconds.
++pub const DUCKING_ATTACK_DEFAULT_MS: f64 = 50.0;
++/// Minimum sidechain-ducking attack time in milliseconds.
++pub const DUCKING_ATTACK_MIN_MS: f64 = 0.1;
++/// Maximum sidechain-ducking attack time in milliseconds.
++pub const DUCKING_ATTACK_MAX_MS: f64 = 5_000.0;
++/// Default sidechain-ducking release time in milliseconds.
++pub const DUCKING_RELEASE_DEFAULT_MS: f64 = 300.0;
++/// Minimum sidechain-ducking release time in milliseconds.
++pub const DUCKING_RELEASE_MIN_MS: f64 = 1.0;
++/// Maximum sidechain-ducking release time in milliseconds.
++pub const DUCKING_RELEASE_MAX_MS: f64 = 10_000.0;
++
++/// Parameters for [`process_eq_interleaved`].
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct EqParams {
++	/// Low-band gain in dB (clamped to `[-24, 24]`).
++	pub low_gain_db: f64,
++	/// Mid-band gain in dB (clamped to `[-24, 24]`).
++	pub mid_gain_db: f64,
++	/// High-band gain in dB (clamped to `[-24, 24]`).
++	pub high_gain_db: f64,
++}
++
++impl Default for EqParams {
++	fn default() -> Self {
++		Self {
++			low_gain_db: 0.0,
++			mid_gain_db: 0.0,
++			high_gain_db: 0.0,
++		}
++	}
++}
++
++/// Parameters for [`process_compressor_interleaved`].
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct CompressorParams {
++	/// Compression threshold in dBFS (clamped to `[-80, 0]`).
++	pub threshold_db: f64,
++	/// Compression ratio `n:1` (clamped to `[1, 40]`).
++	pub ratio: f64,
++	/// Attack time in milliseconds (clamped to `[0.1, 1000]`).
++	pub attack_ms: f64,
++	/// Release time in milliseconds (clamped to `[1, 5000]`).
++	pub release_ms: f64,
++	/// Post-compression makeup gain in dB (clamped to `[-24, 24]`).
++	pub makeup_db: f64,
++}
++
++impl Default for CompressorParams {
++	fn default() -> Self {
++		Self {
++			threshold_db: COMP_THRESHOLD_DEFAULT_DB,
++			ratio: COMP_RATIO_DEFAULT,
++			attack_ms: COMP_ATTACK_DEFAULT_MS,
++			release_ms: COMP_RELEASE_DEFAULT_MS,
++			makeup_db: COMP_MAKEUP_DEFAULT_DB,
++		}
++	}
++}
++
++/// Parameters for [`process_limiter_interleaved`].
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct LimiterParams {
++	/// Peak ceiling in dBFS (clamped to `[-60, 0]`).
++	pub ceiling_db: f64,
++	/// Release time in milliseconds (clamped to `[1, 5000]`).
++	pub release_ms: f64,
++}
++
++impl Default for LimiterParams {
++	fn default() -> Self {
++		Self {
++			ceiling_db: LIMITER_CEILING_DEFAULT_DB,
++			release_ms: LIMITER_RELEASE_DEFAULT_MS,
++		}
++	}
++}
++
++/// Parameters for [`process_gate_interleaved`].
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct GateParams {
++	/// Gate opening threshold in dBFS (clamped to `[-100, 0]`).
++	pub threshold_db: f64,
++	/// Attack time in milliseconds (clamped to `[0.1, 1000]`).
++	pub attack_ms: f64,
++	/// Release time in milliseconds (clamped to `[1, 5000]`).
++	pub release_ms: f64,
++	/// Hold time in milliseconds (clamped to `[0, 5000]`).
++	pub hold_ms: f64,
++}
++
++impl Default for GateParams {
++	fn default() -> Self {
++		Self {
++			threshold_db: GATE_THRESHOLD_DEFAULT_DB,
++			attack_ms: GATE_ATTACK_DEFAULT_MS,
++			release_ms: GATE_RELEASE_DEFAULT_MS,
++			hold_ms: GATE_HOLD_DEFAULT_MS,
++		}
++	}
++}
++
++/// Parameters for [`process_ducking_interleaved`].
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct DuckingParams {
++	/// Sidechain detector threshold in dBFS (clamped to `[-100, 0]`).
++	pub threshold_db: f64,
++	/// Gain reduction applied while ducked, in dB (clamped to `[-60, 0]`).
++	pub amount_db: f64,
++	/// Attack time in milliseconds (clamped to `[0.1, 5000]`).
++	pub attack_ms: f64,
++	/// Release time in milliseconds (clamped to `[1, 10000]`).
++	pub release_ms: f64,
++}
++
++impl Default for DuckingParams {
++	fn default() -> Self {
++		Self {
++			threshold_db: DUCKING_THRESHOLD_DEFAULT_DB,
++			amount_db: DUCKING_AMOUNT_DEFAULT_DB,
++			attack_ms: DUCKING_ATTACK_DEFAULT_MS,
++			release_ms: DUCKING_RELEASE_DEFAULT_MS,
++		}
++	}
++}
++
++/// Fall back to `default` when `value` is non-finite, then clamp to `[min, max]`.
++fn sanitize_param(value: f64, default: f64, min: f64, max: f64) -> f64 {
++	if value.is_finite() {
++		value.clamp(min, max)
++	} else {
++		default.clamp(min, max)
++	}
++}
++
++/// Replace non-finite (`NaN`/`±Inf`) audio samples with silence so IIR/envelope
++/// states cannot be poisoned across subsequent frames.
++#[inline]
++fn sanitize_sample(sample: f32) -> f32 {
++	if sample.is_finite() {
++		sample
++	} else {
++		0.0
++	}
++}
++
++/// Three-band EQ: one-pole low/high split with per-band dB gains.
++///
++/// `buf` holds `frames * channels` interleaved F32 samples and is modified in
++/// place; `rate` is the sample rate in Hz (clamped to at least 1). The low
++/// band is a one-pole low-pass at 200 Hz, the high band is the residual above
++/// a 4 kHz low-pass, and the mid band is the remainder.
++pub fn process_eq_interleaved(
++	buf: &mut [f32],
++	frames: usize,
++	channels: usize,
++	rate: f64,
++	params: EqParams,
++) {
++	if channels == 0 || frames == 0 {
++		return;
++	}
++	let frames = frames.min(buf.len() / channels);
++	if frames == 0 {
++		return;
++	}
++	let low_db = sanitize_param(params.low_gain_db, 0.0, EQ_GAIN_MIN_DB, EQ_GAIN_MAX_DB);
++	let mid_db = sanitize_param(params.mid_gain_db, 0.0, EQ_GAIN_MIN_DB, EQ_GAIN_MAX_DB);
++	let high_db = sanitize_param(params.high_gain_db, 0.0, EQ_GAIN_MIN_DB, EQ_GAIN_MAX_DB);
++	if low_db == 0.0 && mid_db == 0.0 && high_db == 0.0 {
++		return;
++	}
++	let rate = if rate.is_finite() {
++		rate.max(1.0)
++	} else {
++		DEFAULT_SAMPLE_RATE
++	};
++	let low_gain = 10f64.powf(low_db / 20.0) as f32;
++	let mid_gain = 10f64.powf(mid_db / 20.0) as f32;
++	let high_gain = 10f64.powf(high_db / 20.0) as f32;
++	let low_alpha = (1.0 - (-std::f64::consts::TAU * 200.0 / rate).exp()) as f32;
++	let high_alpha = (1.0 - (-std::f64::consts::TAU * 4_000.0 / rate).exp()) as f32;
++	let mut low = vec![0.0f32; channels];
++	let mut high_lp = vec![0.0f32; channels];
++	for frame in 0..frames {
++		for channel in 0..channels {
++			let idx = frame * channels + channel;
++			let x = sanitize_sample(buf[idx]);
++			low[channel] += low_alpha * (x - low[channel]);
++			high_lp[channel] += high_alpha * (x - high_lp[channel]);
++			let low_band = low[channel];
++			let high_band = x - high_lp[channel];
++			let mid_band = x - low_band - high_band;
++			buf[idx] = low_band * low_gain + mid_band * mid_gain + high_band * high_gain;
++		}
++	}
++}
++
++/// Feed-forward compressor with a sample-peak detector and exponential
++/// attack/release smoothing.
++///
++/// `buf` holds `frames * channels` interleaved F32 samples and is modified in
++/// place; `rate` is the sample rate in Hz (clamped to at least 1). The
++/// detector peak is linked across channels and makeup gain is applied after
++/// the envelope.
++pub fn process_compressor_interleaved(
++	buf: &mut [f32],
++	frames: usize,
++	channels: usize,
++	rate: f64,
++	params: CompressorParams,
++) {
++	if channels == 0 || frames == 0 {
++		return;
++	}
++	let frames = frames.min(buf.len() / channels);
++	if frames == 0 {
++		return;
++	}
++	let rate = if rate.is_finite() {
++		rate.max(1.0)
++	} else {
++		DEFAULT_SAMPLE_RATE
++	};
++	let threshold = sanitize_param(
++		params.threshold_db,
++		COMP_THRESHOLD_DEFAULT_DB,
++		COMP_THRESHOLD_MIN_DB,
++		COMP_THRESHOLD_MAX_DB,
++	);
++	let ratio = sanitize_param(
++		params.ratio,
++		COMP_RATIO_DEFAULT,
++		COMP_RATIO_MIN,
++		COMP_RATIO_MAX,
++	);
++	let attack_ms = sanitize_param(
++		params.attack_ms,
++		COMP_ATTACK_DEFAULT_MS,
++		COMP_ATTACK_MIN_MS,
++		COMP_ATTACK_MAX_MS,
++	);
++	let release_ms = sanitize_param(
++		params.release_ms,
++		COMP_RELEASE_DEFAULT_MS,
++		COMP_RELEASE_MIN_MS,
++		COMP_RELEASE_MAX_MS,
++	);
++	let makeup_db = sanitize_param(
++		params.makeup_db,
++		COMP_MAKEUP_DEFAULT_DB,
++		COMP_MAKEUP_MIN_DB,
++		COMP_MAKEUP_MAX_DB,
++	);
++	let makeup = 10f64.powf(makeup_db / 20.0) as f32;
++	let attack = (-1.0f64 / (rate * attack_ms / 1_000.0)).exp() as f32;
++	let release = (-1.0f64 / (rate * release_ms / 1_000.0)).exp() as f32;
++	let mut envelope = 1.0f32;
++	for frame in 0..frames {
++		let mut peak = 0.0f32;
++		for channel in 0..channels {
++			let idx = frame * channels + channel;
++			let s = sanitize_sample(buf[idx]);
++			buf[idx] = s;
++			peak = peak.max(s.abs());
++		}
++		let peak_db = 20.0 * (peak.max(1e-9) as f64).log10();
++		let target_db = if peak_db > threshold {
++			threshold + (peak_db - threshold) / ratio
++		} else {
++			peak_db
++		};
++		let target = 10f32.powf(((target_db - peak_db) / 20.0) as f32);
++		let coeff = if target < envelope { attack } else { release };
++		envelope = coeff * envelope + (1.0 - coeff) * target;
++		let gain = envelope * makeup;
++		for channel in 0..channels {
++			buf[frame * channels + channel] *= gain;
++		}
++	}
++}
++
++/// Brick-wall peak limiter with instantaneous attack and exponential release.
++///
++/// `buf` holds `frames * channels` interleaved F32 samples and is modified in
++/// place; `rate` is the sample rate in Hz (clamped to at least 1). The
++/// detector is linked across channels and a final clamp guarantees the output
++/// never exceeds `ceiling_db` even after `f32` rounding.
++pub fn process_limiter_interleaved(
++	buf: &mut [f32],
++	frames: usize,
++	channels: usize,
++	rate: f64,
++	params: LimiterParams,
++) {
++	if channels == 0 || frames == 0 {
++		return;
++	}
++	let frames = frames.min(buf.len() / channels);
++	if frames == 0 {
++		return;
++	}
++	let rate = if rate.is_finite() {
++		rate.max(1.0)
++	} else {
++		DEFAULT_SAMPLE_RATE
++	};
++	let ceiling_db = sanitize_param(
++		params.ceiling_db,
++		LIMITER_CEILING_DEFAULT_DB,
++		LIMITER_CEILING_MIN_DB,
++		LIMITER_CEILING_MAX_DB,
++	);
++	let release_ms = sanitize_param(
++		params.release_ms,
++		LIMITER_RELEASE_DEFAULT_MS,
++		LIMITER_RELEASE_MIN_MS,
++		LIMITER_RELEASE_MAX_MS,
++	);
++	let ceiling = 10f64.powf(ceiling_db / 20.0) as f32;
++	let release = (-1.0f64 / (rate * release_ms / 1_000.0)).exp() as f32;
++	let mut envelope = 1.0f32;
++	for frame in 0..frames {
++		let mut peak = 0.0f32;
++		for channel in 0..channels {
++			let idx = frame * channels + channel;
++			let s = sanitize_sample(buf[idx]);
++			buf[idx] = s;
++			peak = peak.max(s.abs());
++		}
++		let required = if peak > ceiling { ceiling / peak } else { 1.0 };
++		if required < envelope {
++			// Instant attack: reduce the gain on this sample.
++			envelope = required;
++		} else {
++			envelope = release * envelope + (1.0 - release) * 1.0;
++		}
++		for channel in 0..channels {
++			let index = frame * channels + channel;
++			buf[index] = (buf[index] * envelope).clamp(-ceiling, ceiling);
++		}
++	}
++}
++
++/// Sample-peak noise gate with attack/release smoothing and a hold time.
++///
++/// The detector is linked across channels (the frame peak). A frame at or
++/// above `threshold_db` opens the gate and resets the hold counter; frames
++/// below threshold stay open until the hold expires, then the gain releases
++/// toward silence. The gate starts open so the first transient is not
++/// swallowed.
++pub fn process_gate_interleaved(
++	buf: &mut [f32],
++	frames: usize,
++	channels: usize,
++	rate: f64,
++	params: GateParams,
++) {
++	if channels == 0 || frames == 0 {
++		return;
++	}
++	let frames = frames.min(buf.len() / channels);
++	if frames == 0 {
++		return;
++	}
++	let rate = if rate.is_finite() {
++		rate.max(1.0)
++	} else {
++		DEFAULT_SAMPLE_RATE
++	};
++	let threshold_db = sanitize_param(
++		params.threshold_db,
++		GATE_THRESHOLD_DEFAULT_DB,
++		GATE_THRESHOLD_MIN_DB,
++		GATE_THRESHOLD_MAX_DB,
++	);
++	let attack_ms = sanitize_param(
++		params.attack_ms,
++		GATE_ATTACK_DEFAULT_MS,
++		GATE_ATTACK_MIN_MS,
++		GATE_ATTACK_MAX_MS,
++	);
++	let release_ms = sanitize_param(
++		params.release_ms,
++		GATE_RELEASE_DEFAULT_MS,
++		GATE_RELEASE_MIN_MS,
++		GATE_RELEASE_MAX_MS,
++	);
++	let hold_ms = sanitize_param(
++		params.hold_ms,
++		GATE_HOLD_DEFAULT_MS,
++		GATE_HOLD_MIN_MS,
++		GATE_HOLD_MAX_MS,
++	);
++	let threshold = 10f64.powf(threshold_db / 20.0) as f32;
++	let attack = (-1.0f64 / (rate * attack_ms / 1_000.0)).exp() as f32;
++	let release = (-1.0f64 / (rate * release_ms / 1_000.0)).exp() as f32;
++	let hold_frames = (rate * hold_ms / 1_000.0).round() as usize;
++	let mut hold = 0usize;
++	let mut gain = 1.0f32;
++	for frame in 0..frames {
++		let mut peak = 0.0f32;
++		for channel in 0..channels {
++			let idx = frame * channels + channel;
++			let s = sanitize_sample(buf[idx]);
++			buf[idx] = s;
++			peak = peak.max(s.abs());
++		}
++		let target = if peak >= threshold {
++			hold = hold_frames;
++			1.0
++		} else if hold > 0 {
++			hold -= 1;
++			1.0
++		} else {
++			0.0
++		};
++		let coeff = if target > gain { attack } else { release };
++		gain = coeff * gain + (1.0 - coeff) * target;
++		for channel in 0..channels {
++			buf[frame * channels + channel] *= gain;
++		}
++	}
++}
++
++/// Sidechain ducker: when `sidechain` is at or above `threshold_db`, `buf` is
++/// attenuated by `amount_db` with exponential attack/release smoothing.
++///
++/// Both `buf` and `sidechain` hold interleaved F32 frames of `channels`
++/// samples; missing tail samples in `sidechain` read as silence (`0.0`).
++pub fn process_ducking_interleaved(
++	buf: &mut [f32],
++	frames: usize,
++	channels: usize,
++	rate: f64,
++	params: DuckingParams,
++	sidechain: &[f32],
++) {
++	if channels == 0 || frames == 0 {
++		return;
++	}
++	let frames = frames.min(buf.len() / channels);
++	if frames == 0 {
++		return;
++	}
++	let rate = if rate.is_finite() {
++		rate.max(1.0)
++	} else {
++		DEFAULT_SAMPLE_RATE
++	};
++	let threshold_db = sanitize_param(
++		params.threshold_db,
++		DUCKING_THRESHOLD_DEFAULT_DB,
++		DUCKING_THRESHOLD_MIN_DB,
++		DUCKING_THRESHOLD_MAX_DB,
++	);
++	let amount_db = sanitize_param(
++		params.amount_db,
++		DUCKING_AMOUNT_DEFAULT_DB,
++		DUCKING_AMOUNT_MIN_DB,
++		DUCKING_AMOUNT_MAX_DB,
++	);
++	let attack_ms = sanitize_param(
++		params.attack_ms,
++		DUCKING_ATTACK_DEFAULT_MS,
++		DUCKING_ATTACK_MIN_MS,
++		DUCKING_ATTACK_MAX_MS,
++	);
++	let release_ms = sanitize_param(
++		params.release_ms,
++		DUCKING_RELEASE_DEFAULT_MS,
++		DUCKING_RELEASE_MIN_MS,
++		DUCKING_RELEASE_MAX_MS,
++	);
++	let threshold = 10f64.powf(threshold_db / 20.0) as f32;
++	let amount = 10f64.powf(amount_db / 20.0) as f32;
++	let attack = (-1.0f64 / (rate * attack_ms / 1_000.0)).exp() as f32;
++	let release = (-1.0f64 / (rate * release_ms / 1_000.0)).exp() as f32;
++	let mut envelope = 1.0f32;
++	for frame in 0..frames {
++		let mut detector = 0.0f32;
++		for channel in 0..channels {
++			if let Some(&value) = sidechain.get(frame * channels + channel) {
++				detector = detector.max(sanitize_sample(value).abs());
++			}
++		}
++		let target = if detector >= threshold { amount } else { 1.0 };
++		let coeff = if target < envelope { attack } else { release };
++		envelope = coeff * envelope + (1.0 - coeff) * target;
++		for channel in 0..channels {
++			let idx = frame * channels + channel;
++			buf[idx] = sanitize_sample(buf[idx]) * envelope;
++		}
++	}
++}
++
++/// Create a [`NodeCore`] configured as an audio effect with a non-keyframable
++/// `samples_in` effect input.
++pub(crate) fn init_audio_effect_core() -> NodeCore {
++	let mut core = NodeCore::new();
++	add_samples_input(&mut core, SAMPLES_INPUT);
++	core.flags |= crate::node::flags::AUDIO_EFFECT;
++	core.effect_input = SAMPLES_INPUT.to_string();
++	core
++}
++
++/// Add a non-keyframable `ValueType::Samples` input to `core`.
++pub(crate) fn add_samples_input(core: &mut NodeCore, id: &str) {
++	let mut samples = input::Input::new(id, ValueType::Samples, NodeValue::None);
++	samples.flags |= input::flags::NOT_KEYFRAMABLE;
++	core.add_input(samples);
++}
++
++/// Add a float parameter input with its default and `min`/`max`/`view`
++/// properties.
++pub(crate) fn add_float_input(core: &mut NodeCore, id: &str, default: f64, min: f64, max: f64) {
++	let mut param = input::Input::new(id, ValueType::Float, NodeValue::Float(default));
++	param.properties = vec![
++		("min".to_string(), NodeValue::Float(min)),
++		("max".to_string(), NodeValue::Float(max)),
++		("view".to_string(), NodeValue::Text("normal".into())),
++	];
++	core.add_input(param);
++}
++
++/// Resolve a float parameter from `inputs` (if supplied) or `core` at `time`,
++/// falling back to `default` when non-finite.
++pub(crate) fn read_param(
++	core: &NodeCore,
++	inputs: &NodeValueRow,
++	id: &str,
++	time: quercus_core::Rational,
++	default: f64,
++) -> f64 {
++	let value = match inputs.get(id) {
++		Some(v) => v.to_double(),
++		None => core.value_at_time(id, -1, time).to_double(),
++	};
++	if value.is_finite() {
++		value
++	} else {
++		default
++	}
++}
++
++/// Infer the sample rate from a frame count and [`quercus_core::TimeRange`],
++/// falling back to [`DEFAULT_SAMPLE_RATE`] when the range has no positive
++/// duration.
++pub(crate) fn infer_sample_rate(sample_count: usize, range: quercus_core::TimeRange) -> f64 {
++	let duration = range.length().to_f64();
++	if sample_count > 0 && duration.is_finite() && duration > 0.0 {
++		let rate = sample_count as f64 / duration;
++		if rate.is_finite() {
++			return rate.max(1.0);
++		}
++	}
++	DEFAULT_SAMPLE_RATE
++}
++
++/// Copy `frames * channels` samples from `buf` into an interleaved `Vec<f32>`.
++pub(crate) fn buffer_to_interleaved(
++	buf: &SampleBuffer,
++	frames: usize,
++	channels: usize,
++) -> Vec<f32> {
++	let Some(total) = frames.checked_mul(channels) else {
++		return Vec::new();
++	};
++	let mut out = vec![0.0f32; total];
++	for frame in 0..frames {
++		for channel in 0..channels {
++			out[frame * channels + channel] = buf.sample_value(channel, frame) as f32;
++		}
++	}
++	out
++}
++
++/// Copy an interleaved `f32` buffer back into `dst`.
++pub(crate) fn write_interleaved_to_buffer(
++	src: &[f32],
++	frames: usize,
++	channels: usize,
++	dst: &mut SampleBuffer,
++) {
++	if channels == 0 || frames == 0 {
++		return;
++	}
++	let frames = frames.min(src.len() / channels);
++	for frame in 0..frames {
++		for channel in 0..channels {
++			dst.set_sample_value(channel, frame, src[frame * channels + channel] as f64);
++		}
++	}
++}
++
++/// Convert a sidechain [`SampleBuffer`] into an interleaved slice matching
++/// `frames * channels`, preserving the linked peak when the sidechain has more
++/// channels than the target buffer.
++pub(crate) fn sidechain_to_interleaved(
++	sc: &SampleBuffer,
++	frames: usize,
++	channels: usize,
++) -> Vec<f32> {
++	if channels == 0 || frames == 0 || frames.checked_mul(channels).is_none() {
++		return Vec::new();
++	}
++	let mut out = buffer_to_interleaved(sc, frames, channels);
++	if sc.channels > channels {
++		for frame in 0..frames {
++			let mut peak = sanitize_sample(out[frame * channels]).abs();
++			for c in channels..sc.channels {
++				peak = peak.max(sanitize_sample(sc.sample_value(c, frame) as f32).abs());
++			}
++			out[frame * channels] = peak;
++		}
++	}
++	out
++}
++
++/// Run an interleaved DSP kernel in place on a [`SampleBuffer`].
++pub(crate) fn run_on_sample_buffer(
++	buf: &mut SampleBuffer,
++	rate: f64,
++	kernel: impl FnOnce(&mut [f32], usize, usize, f64),
++) {
++	if !buf.is_allocated()
++		|| buf.format == quercus_core::SampleFormat::Invalid
++		|| buf.channels == 0
++		|| buf.sample_count == 0
++	{
++		return;
++	}
++	let frames = buf.sample_count;
++	let channels = buf.channels;
++	if frames.checked_mul(channels).is_none() {
++		return;
++	}
++	let mut interleaved = buffer_to_interleaved(buf, frames, channels);
++	kernel(&mut interleaved, frames, channels, rate);
++	write_interleaved_to_buffer(&interleaved, frames, channels, buf);
++}
++
++/// Run an interleaved DSP kernel from `input` into `output` over `range`.
++pub(crate) fn process_samples_with(
++	input: &SampleBuffer,
++	output: &mut SampleBuffer,
++	range: quercus_core::TimeRange,
++	kernel: impl FnOnce(&mut [f32], usize, usize, f64),
++) {
++	if !output.is_allocated()
++		|| output.format == quercus_core::SampleFormat::Invalid
++		|| output.channels == 0
++		|| output.sample_count == 0
++	{
++		return;
++	}
++	let frames = output.sample_count;
++	let channels = output.channels;
++	if frames.checked_mul(channels).is_none() {
++		return;
++	}
++	let rate = infer_sample_rate(frames, range);
++	let mut interleaved = buffer_to_interleaved(input, frames, channels);
++	kernel(&mut interleaved, frames, channels, rate);
++	write_interleaved_to_buffer(&interleaved, frames, channels, output);
++}
++
++#[cfg(test)]
++pub(crate) fn test_planar(channels: usize, count: usize, values: &[f64]) -> SampleBuffer {
++	let mut buf = SampleBuffer {
++		format: quercus_core::SampleFormat::F32Planar,
++		channels,
++		sample_count: count,
++		data: vec![0u8; channels * count * 4],
++	};
++	for c in 0..channels {
++		for i in 0..count {
++			buf.set_sample_value(c, i, values[c * count + i]);
++		}
++	}
++	buf
++}
++
++#[cfg(test)]
++mod tests {
++	use super::*;
++	use quercus_core::{Rational, SampleFormat, TimeRange};
++
++	#[test]
++	fn kernels_handle_zero_dims_short_buffers_and_invalid_rates() {
++		for rate in [0.0, -48_000.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
++			let mut empty = Vec::<f32>::new();
++			process_eq_interleaved(
++				&mut empty,
++				0,
++				0,
++				rate,
++				EqParams {
++					low_gain_db: 6.0,
++					..Default::default()
++				},
++			);
++			process_compressor_interleaved(&mut empty, 4, 0, rate, CompressorParams::default());
++			process_limiter_interleaved(&mut empty, 0, 2, rate, LimiterParams::default());
++			process_gate_interleaved(&mut empty, 4, 2, rate, GateParams::default());
++			process_ducking_interleaved(&mut empty, 4, 2, rate, DuckingParams::default(), &[]);
++
++			// Buffer shorter than frames * channels must not panic and must stay finite.
++			let mut short = vec![0.5f32; 3];
++			process_eq_interleaved(
++				&mut short,
++				10,
++				2,
++				rate,
++				EqParams {
++					low_gain_db: 6.0,
++					..Default::default()
++				},
++			);
++			process_compressor_interleaved(&mut short, 10, 2, rate, CompressorParams::default());
++			process_limiter_interleaved(&mut short, 10, 2, rate, LimiterParams::default());
++			process_gate_interleaved(&mut short, 10, 2, rate, GateParams::default());
++			process_ducking_interleaved(&mut short, 10, 2, rate, DuckingParams::default(), &[0.5]);
++			assert!(
++				short.iter().all(|s| s.is_finite()),
++				"rate={rate}: {short:?}"
++			);
++		}
++	}
++
++	#[test]
++	fn kernels_do_not_poison_state_on_non_finite_samples() {
++		let seed = [
++			f32::NAN,
++			f32::INFINITY,
++			f32::NEG_INFINITY,
++			0.5,
++			0.5,
++			0.5,
++			0.5,
++			0.5,
++		];
++
++		let mut eq_buf = seed.to_vec();
++		process_eq_interleaved(
++			&mut eq_buf,
++			seed.len(),
++			1,
++			48_000.0,
++			EqParams {
++				low_gain_db: 6.0,
++				..Default::default()
++			},
++		);
++		assert!(eq_buf.iter().all(|s| s.is_finite()), "eq={eq_buf:?}");
++		assert!(eq_buf[7] > 0.0);
++
++		let mut comp_buf = seed.to_vec();
++		process_compressor_interleaved(
++			&mut comp_buf,
++			seed.len(),
++			1,
++			48_000.0,
++			CompressorParams::default(),
++		);
++		assert!(comp_buf.iter().all(|s| s.is_finite()), "comp={comp_buf:?}");
++		assert!(comp_buf[7] > 0.0);
++
++		let ceiling_db = -6.0;
++		let ceiling = 10f64.powf(ceiling_db / 20.0) as f32;
++		let mut lim_buf = seed.to_vec();
++		process_limiter_interleaved(
++			&mut lim_buf,
++			seed.len(),
++			1,
++			48_000.0,
++			LimiterParams {
++				ceiling_db,
++				..Default::default()
++			},
++		);
++		assert!(
++			lim_buf
++				.iter()
++				.all(|s| s.is_finite() && s.abs() <= ceiling + 1e-6),
++			"lim={lim_buf:?}"
++		);
++
++		let mut gate_buf = seed.to_vec();
++		process_gate_interleaved(
++			&mut gate_buf,
++			seed.len(),
++			1,
++			48_000.0,
++			GateParams::default(),
++		);
++		assert!(gate_buf.iter().all(|s| s.is_finite()), "gate={gate_buf:?}");
++		assert!(gate_buf[7] > 0.0);
++
++		let mut duck_buf = seed.to_vec();
++		let sc = [
++			f32::NAN,
++			f32::INFINITY,
++			f32::NEG_INFINITY,
++			0.5,
++			0.5,
++			0.5,
++			0.5,
++			0.5,
++		];
++		process_ducking_interleaved(
++			&mut duck_buf,
++			seed.len(),
++			1,
++			48_000.0,
++			DuckingParams::default(),
++			&sc,
++		);
++		assert!(duck_buf.iter().all(|s| s.is_finite()), "duck={duck_buf:?}");
++		assert!(duck_buf[7] > 0.0);
++	}
++
++	#[test]
++	fn helpers_guard_invalid_ranges_and_malformed_buffers() {
++		assert_eq!(
++			infer_sample_rate(
++				480,
++				TimeRange::new(Rational::new(0, 1), Rational::new(0, 1))
++			),
++			DEFAULT_SAMPLE_RATE
++		);
++		assert_eq!(
++			infer_sample_rate(0, TimeRange::new(Rational::new(0, 1), Rational::new(1, 1))),
++			DEFAULT_SAMPLE_RATE
++		);
++		assert_eq!(
++			infer_sample_rate(
++				480,
++				TimeRange::new(Rational::new(0, 0), Rational::new(1, 1))
++			),
++			DEFAULT_SAMPLE_RATE
++		);
++
++		let mut malformed = SampleBuffer {
++			format: SampleFormat::F32Planar,
++			channels: usize::MAX,
++			sample_count: 2,
++			data: vec![0u8; 8],
++		};
++		let mut called = false;
++		run_on_sample_buffer(&mut malformed, 48_000.0, |_, _, _, _| {
++			called = true;
++		});
++		assert!(!called);
++
++		let mut invalid_fmt = SampleBuffer {
++			format: SampleFormat::Invalid,
++			channels: 1,
++			sample_count: 4,
++			data: vec![0u8; 16],
++		};
++		run_on_sample_buffer(&mut invalid_fmt, 48_000.0, |_, _, _, _| {
++			called = true;
++		});
++		assert!(!called);
++
++		let sc = test_planar(2, 2, &[f64::NAN, 0.0, f64::NAN, 0.5]);
++		let interleaved = sidechain_to_interleaved(&sc, 2, 1);
++		assert_eq!(interleaved, vec![0.0, 0.5]);
++	}
++}
+diff --git a/crates/quercus-node/src/nodes/compressor.rs b/crates/quercus-node/src/nodes/compressor.rs
+new file mode 100644
+index 0000000..81d368f
+--- /dev/null
++++ b/crates/quercus-node/src/nodes/compressor.rs
+@@ -0,0 +1,386 @@
++// Quercus Video Editor - Non-Linear Video Editor
++// Copyright (C) 2026 Quercus Team
++//
++// This program is free software: you can redistribute it and/or modify
++// it under the terms of the GNU General Public License as published by
++// the Free Software Foundation, either version 3 of the License, or
++// (at your option) any later version.
++//
++// This program is distributed in the hope that it will be useful,
++// but WITHOUT ANY WARRANTY; without even the implied warranty of
++// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++// GNU General Public License for more details.
++//
++// You should have received a copy of the GNU General Public License
++// along with this program.  If not, see <http://www.gnu.org/licenses/>.
++
++//! Feed-forward dynamics compressor audio effect
++//! (`org.olivevideoeditor.Olive.compressor`).
++
++use crate::block::{
++	AUDIO_COMP_ATTACK_INPUT, AUDIO_COMP_MAKEUP_INPUT, AUDIO_COMP_RATIO_INPUT,
++	AUDIO_COMP_RELEASE_INPUT, AUDIO_COMP_THRESHOLD_INPUT, AUDIO_EFFECT_COMPRESSOR_TYPE_ID,
++};
++use crate::factory::NodeMeta;
++use crate::node::{Category, NodeBehavior, NodeCore};
++use crate::value::{NodeValue, NodeValueRow, NodeValueTable, SampleBuffer, ValueType};
++
++use super::audio_dsp::{
++	self, CompressorParams, COMP_ATTACK_DEFAULT_MS, COMP_ATTACK_MAX_MS, COMP_ATTACK_MIN_MS,
++	COMP_MAKEUP_DEFAULT_DB, COMP_MAKEUP_MAX_DB, COMP_MAKEUP_MIN_DB, COMP_RATIO_DEFAULT,
++	COMP_RATIO_MAX, COMP_RATIO_MIN, COMP_RELEASE_DEFAULT_MS, COMP_RELEASE_MAX_MS,
++	COMP_RELEASE_MIN_MS, COMP_THRESHOLD_DEFAULT_DB, COMP_THRESHOLD_MAX_DB, COMP_THRESHOLD_MIN_DB,
++	DEFAULT_SAMPLE_RATE,
++};
++
++/// Samples input id. Type: samples; flags: not-keyframable; effect input.
++pub const SAMPLES_INPUT: &str = audio_dsp::SAMPLES_INPUT;
++
++/// Threshold input id (`threshold_db`). Default `-24.0`, range `[-80.0, 0.0]` dBFS.
++pub const THRESHOLD_INPUT: &str = AUDIO_COMP_THRESHOLD_INPUT;
++
++/// Ratio input id (`ratio`). Default `4.0`, range `[1.0, 40.0]`.
++pub const RATIO_INPUT: &str = AUDIO_COMP_RATIO_INPUT;
++
++/// Attack input id (`attack_ms`). Default `10.0`, range `[0.1, 1000.0]` ms.
++pub const ATTACK_INPUT: &str = AUDIO_COMP_ATTACK_INPUT;
++
++/// Release input id (`release_ms`). Default `100.0`, range `[1.0, 5000.0]` ms.
++pub const RELEASE_INPUT: &str = AUDIO_COMP_RELEASE_INPUT;
++
++/// Makeup gain input id (`makeup_db`). Default `0.0`, range `[-24.0, 24.0]` dB.
++pub const MAKEUP_INPUT: &str = AUDIO_COMP_MAKEUP_INPUT;
++
++/// Feed-forward dynamics compressor node.
++pub struct CompressorNode;
++
++impl CompressorNode {
++	fn read_params(
++		core: &NodeCore,
++		inputs: &NodeValueRow,
++		time: quercus_core::Rational,
++	) -> CompressorParams {
++		CompressorParams {
++			threshold_db: audio_dsp::read_param(
++				core,
++				inputs,
++				THRESHOLD_INPUT,
++				time,
++				COMP_THRESHOLD_DEFAULT_DB,
++			),
++			ratio: audio_dsp::read_param(core, inputs, RATIO_INPUT, time, COMP_RATIO_DEFAULT),
++			attack_ms: audio_dsp::read_param(
++				core,
++				inputs,
++				ATTACK_INPUT,
++				time,
++				COMP_ATTACK_DEFAULT_MS,
++			),
++			release_ms: audio_dsp::read_param(
++				core,
++				inputs,
++				RELEASE_INPUT,
++				time,
++				COMP_RELEASE_DEFAULT_MS,
++			),
++			makeup_db: audio_dsp::read_param(
++				core,
++				inputs,
++				MAKEUP_INPUT,
++				time,
++				COMP_MAKEUP_DEFAULT_DB,
++			),
++		}
++	}
++}
++
++impl NodeBehavior for CompressorNode {
++	fn name(&self) -> &str {
++		"Compressor"
++	}
++
++	fn type_id(&self) -> &str {
++		AUDIO_EFFECT_COMPRESSOR_TYPE_ID
++	}
++
++	fn categories(&self) -> &[Category] {
++		&[Category::Filter]
++	}
++
++	fn description(&self) -> &str {
++		"Feed-forward dynamics compressor with threshold, ratio, attack, release, and makeup gain."
++	}
++
++	fn input_name<'a>(&self, id: &'a str) -> &'a str {
++		match id {
++			SAMPLES_INPUT => "Samples",
++			THRESHOLD_INPUT => "Threshold (dB)",
++			RATIO_INPUT => "Ratio",
++			ATTACK_INPUT => "Attack (ms)",
++			RELEASE_INPUT => "Release (ms)",
++			MAKEUP_INPUT => "Makeup Gain (dB)",
++			_ => id,
++		}
++	}
++
++	fn value(
++		&self,
++		core: &NodeCore,
++		inputs: &NodeValueRow,
++		time: quercus_core::Rational,
++		table: &mut NodeValueTable,
++	) {
++		let mut buffer = match inputs.get(SAMPLES_INPUT) {
++			Some(NodeValue::Samples(b)) if b.is_allocated() => b.clone(),
++			_ => return,
++		};
++
++		let all_static = core.is_input_static(inputs, THRESHOLD_INPUT, -1)
++			&& core.is_input_static(inputs, RATIO_INPUT, -1)
++			&& core.is_input_static(inputs, ATTACK_INPUT, -1)
++			&& core.is_input_static(inputs, RELEASE_INPUT, -1)
++			&& core.is_input_static(inputs, MAKEUP_INPUT, -1);
++		if all_static {
++			let params = Self::read_params(core, inputs, time);
++			// shortcut: SampleBuffer carries no sample rate, so value() uses 48 kHz; upgrade when SampleBuffer stores AudioParams.
++			audio_dsp::run_on_sample_buffer(
++				&mut buffer,
++				DEFAULT_SAMPLE_RATE,
++				|buf, frames, ch, r| {
++					audio_dsp::process_compressor_interleaved(buf, frames, ch, r, params);
++				},
++			);
++		}
++		table.push(ValueType::Samples, NodeValue::Samples(buffer), None);
++	}
++
++	fn process_samples(
++		&self,
++		core: &NodeCore,
++		inputs: &NodeValueRow,
++		range: quercus_core::TimeRange,
++		output: &mut SampleBuffer,
++	) {
++		let input = match inputs.get(SAMPLES_INPUT) {
++			Some(NodeValue::Samples(b)) => b,
++			_ => return,
++		};
++		let params = Self::read_params(core, inputs, range.in_());
++		audio_dsp::process_samples_with(input, output, range, |buf, frames, ch, rate| {
++			audio_dsp::process_compressor_interleaved(buf, frames, ch, rate, params);
++		});
++	}
++
++	fn duplicate(&self, _core: &NodeCore) -> Option<Box<dyn NodeBehavior>> {
++		Some(Box::new(CompressorNode))
++	}
++}
++
++/// Construct a [`CompressorNode`] with `samples_in` and dynamics parameters.
++pub fn create() -> (NodeCore, Box<dyn NodeBehavior>) {
++	let mut core = audio_dsp::init_audio_effect_core();
++	audio_dsp::add_float_input(
++		&mut core,
++		THRESHOLD_INPUT,
++		COMP_THRESHOLD_DEFAULT_DB,
++		COMP_THRESHOLD_MIN_DB,
++		COMP_THRESHOLD_MAX_DB,
++	);
++	audio_dsp::add_float_input(
++		&mut core,
++		RATIO_INPUT,
++		COMP_RATIO_DEFAULT,
++		COMP_RATIO_MIN,
++		COMP_RATIO_MAX,
++	);
++	audio_dsp::add_float_input(
++		&mut core,
++		ATTACK_INPUT,
++		COMP_ATTACK_DEFAULT_MS,
++		COMP_ATTACK_MIN_MS,
++		COMP_ATTACK_MAX_MS,
++	);
++	audio_dsp::add_float_input(
++		&mut core,
++		RELEASE_INPUT,
++		COMP_RELEASE_DEFAULT_MS,
++		COMP_RELEASE_MIN_MS,
++		COMP_RELEASE_MAX_MS,
++	);
++	audio_dsp::add_float_input(
++		&mut core,
++		MAKEUP_INPUT,
++		COMP_MAKEUP_DEFAULT_DB,
++		COMP_MAKEUP_MIN_DB,
++		COMP_MAKEUP_MAX_DB,
++	);
++	(core, Box::new(CompressorNode))
++}
++
++/// Append the Compressor node type to the built-in factory table.
++pub fn register(meta: &mut Vec<NodeMeta>) {
++	meta.push(NodeMeta {
++		type_id: AUDIO_EFFECT_COMPRESSOR_TYPE_ID,
++		name: "Compressor",
++		categories: &[Category::Filter],
++		create,
++	});
++}
++
++#[cfg(test)]
++mod tests {
++	use super::*;
++	use crate::nodes::audio_dsp::test_planar;
++	use quercus_core::{Rational, TimeRange};
++
++	#[test]
++	fn input_names() {
++		let n = CompressorNode;
++		assert_eq!(n.input_name(SAMPLES_INPUT), "Samples");
++		assert_eq!(n.input_name(THRESHOLD_INPUT), "Threshold (dB)");
++		assert_eq!(n.input_name(RATIO_INPUT), "Ratio");
++		assert_eq!(n.input_name(ATTACK_INPUT), "Attack (ms)");
++		assert_eq!(n.input_name(RELEASE_INPUT), "Release (ms)");
++		assert_eq!(n.input_name(MAKEUP_INPUT), "Makeup Gain (dB)");
++		assert_eq!(n.input_name("other"), "other");
++	}
++
++	#[test]
++	fn create_wires_inputs_and_flags() {
++		let (core, behavior) = create();
++		assert_eq!(behavior.name(), "Compressor");
++		assert_eq!(behavior.type_id(), AUDIO_EFFECT_COMPRESSOR_TYPE_ID);
++		assert_eq!(behavior.categories(), &[Category::Filter]);
++		assert!(!behavior.description().is_empty());
++		assert_eq!(core.effect_input, SAMPLES_INPUT);
++		assert_ne!(core.flags & crate::node::flags::AUDIO_EFFECT, 0);
++		assert_eq!(
++			core.get_input(THRESHOLD_INPUT).unwrap().default,
++			NodeValue::Float(-24.0)
++		);
++		assert_eq!(
++			core.get_input(RATIO_INPUT).unwrap().default,
++			NodeValue::Float(4.0)
++		);
++		assert_eq!(
++			core.get_input(ATTACK_INPUT).unwrap().default,
++			NodeValue::Float(10.0)
++		);
++		assert_eq!(
++			core.get_input(RELEASE_INPUT).unwrap().default,
++			NodeValue::Float(100.0)
++		);
++		assert_eq!(
++			core.get_input(MAKEUP_INPUT).unwrap().default,
++			NodeValue::Float(0.0)
++		);
++	}
++
++	#[test]
++	fn value_unallocated_pushes_nothing() {
++		let (core, behavior) = create();
++		let mut table = NodeValueTable::default();
++		behavior.value(&core, &NodeValueRow::new(), Rational::new(0, 1), &mut table);
++		assert!(table.is_empty());
++	}
++
++	#[test]
++	fn value_static_compresses_loud_and_passes_neutral_ratio() {
++		let (mut core, behavior) = create();
++		let buf = test_planar(1, 4800, &vec![1.0; 4800]);
++		let inputs =
++			NodeValueRow::from([(SAMPLES_INPUT.to_string(), NodeValue::Samples(buf.clone()))]);
++
++		// Default -24 dB / 4:1 reduces 0 dBFS signal.
++		let mut table = NodeValueTable::default();
++		behavior.value(&core, &inputs, Rational::new(0, 1), &mut table);
++		let out = match table.get(ValueType::Samples).unwrap() {
++			NodeValue::Samples(s) => s,
++			_ => panic!("samples"),
++		};
++		assert!(out.sample_value(0, 4799) < 0.3);
++		assert_eq!(buf.sample_value(0, 4799), 1.0);
++
++		// 1:1 ratio with 0 dB makeup is unity passthrough.
++		core.set_standard_value(RATIO_INPUT, -1, NodeValue::Float(1.0));
++		let mut table = NodeValueTable::default();
++		behavior.value(&core, &inputs, Rational::new(0, 1), &mut table);
++		let out = match table.get(ValueType::Samples).unwrap() {
++			NodeValue::Samples(s) => s,
++			_ => panic!("samples"),
++		};
++		assert!((out.sample_value(0, 4799) - 1.0).abs() < 1e-6);
++	}
++
++	#[test]
++	fn value_dynamic_param_pushes_through() {
++		let (mut core, behavior) = create();
++		core.keyframe_track_mut(THRESHOLD_INPUT, -1)
++			.set_key(crate::keyframe::Keyframe {
++				time: Rational::new(0, 1),
++				value: NodeValue::Float(-20.0),
++				interpolation: crate::keyframe::Interpolation::Linear,
++				bezier_in: (0.0, 0.0),
++				bezier_out: (0.0, 0.0),
++			});
++		let buf = test_planar(1, 32, &[1.0; 32]);
++		let inputs = NodeValueRow::from([(SAMPLES_INPUT.to_string(), NodeValue::Samples(buf))]);
++		let mut table = NodeValueTable::default();
++		behavior.value(&core, &inputs, Rational::new(0, 1), &mut table);
++		let out = match table.get(ValueType::Samples).unwrap() {
++			NodeValue::Samples(s) => s,
++			_ => panic!("samples"),
++		};
++		assert_eq!(out.sample_value(0, 31), 1.0);
++	}
++
++	#[test]
++	fn process_samples_stereo_linked_silence_and_nan_params() {
++		let (core, behavior) = create();
++		let frames = 4800;
++		let range = TimeRange::new(Rational::new(0, 1), Rational::new(1, 10));
++
++		// Stereo linked detector: loud left channel compresses quiet right channel by the same gain.
++		let mut values = vec![0.0; frames * 2];
++		for i in 0..frames {
++			values[i] = 1.0;
++			values[frames + i] = 0.2;
++		}
++		let input = test_planar(2, frames, &values);
++		let inputs = NodeValueRow::from([
++			(SAMPLES_INPUT.to_string(), NodeValue::Samples(input)),
++			(THRESHOLD_INPUT.to_string(), NodeValue::Float(-20.0)),
++			(RATIO_INPUT.to_string(), NodeValue::Float(4.0)),
++			(ATTACK_INPUT.to_string(), NodeValue::Float(0.1)),
++			(RELEASE_INPUT.to_string(), NodeValue::Float(f64::NAN)),
++			(
++				MAKEUP_INPUT.to_string(),
++				NodeValue::Float(f64::NEG_INFINITY),
++			),
++		]);
++		let mut out = test_planar(2, frames, &vec![0.0; frames * 2]);
++		behavior.process_samples(&core, &inputs, range, &mut out);
++		let l = out.sample_value(0, frames - 1);
++		let r = out.sample_value(1, frames - 1);
++		assert!(l.is_finite() && l < 0.25, "compressed left={l}");
++		assert!(
++			(r / l - 0.2).abs() < 1e-4,
++			"linked gain ratio preserved: l={l}, r={r}"
++		);
++
++		// Silence stays silent.
++		let silence = test_planar(1, 128, &[0.0; 128]);
++		let inputs = NodeValueRow::from([(SAMPLES_INPUT.to_string(), NodeValue::Samples(silence))]);
++		let mut out = test_planar(1, 128, &[1.0; 128]);
++		behavior.process_samples(&core, &inputs, range, &mut out);
++		assert_eq!(out.sample_value(0, 127), 0.0);
++	}
++
++	#[test]
++	fn duplicate_clones() {
++		let (core, behavior) = create();
++		let dup = behavior.duplicate(&core).unwrap();
++		assert_eq!(dup.name(), "Compressor");
++		assert_eq!(dup.type_id(), AUDIO_EFFECT_COMPRESSOR_TYPE_ID);
++	}
++}
+diff --git a/crates/quercus-node/src/nodes/ducking.rs b/crates/quercus-node/src/nodes/ducking.rs
+new file mode 100644
+index 0000000..781125b
+--- /dev/null
++++ b/crates/quercus-node/src/nodes/ducking.rs
+@@ -0,0 +1,402 @@
++// Quercus Video Editor - Non-Linear Video Editor
++// Copyright (C) 2026 Quercus Team
++//
++// This program is free software: you can redistribute it and/or modify
++// it under the terms of the GNU General Public License as published by
++// the Free Software Foundation, either version 3 of the License, or
++// (at your option) any later version.
++//
++// This program is distributed in the hope that it will be useful,
++// but WITHOUT ANY WARRANTY; without even the implied warranty of
++// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++// GNU General Public License for more details.
++//
++// You should have received a copy of the GNU General Public License
++// along with this program.  If not, see <http://www.gnu.org/licenses/>.
++
++//! Sidechain ducking audio effect (`org.olivevideoeditor.Olive.ducking`).
++
++use crate::block::{
++	AUDIO_DUCKING_AMOUNT_INPUT, AUDIO_DUCKING_ATTACK_INPUT, AUDIO_DUCKING_RELEASE_INPUT,
++	AUDIO_DUCKING_THRESHOLD_INPUT, AUDIO_EFFECT_DUCKING_TYPE_ID,
++};
++use crate::factory::NodeMeta;
++use crate::node::{Category, NodeBehavior, NodeCore};
++use crate::value::{NodeValue, NodeValueRow, NodeValueTable, SampleBuffer, ValueType};
++
++use super::audio_dsp::{
++	self, DuckingParams, DEFAULT_SAMPLE_RATE, DUCKING_AMOUNT_DEFAULT_DB, DUCKING_AMOUNT_MAX_DB,
++	DUCKING_AMOUNT_MIN_DB, DUCKING_ATTACK_DEFAULT_MS, DUCKING_ATTACK_MAX_MS, DUCKING_ATTACK_MIN_MS,
++	DUCKING_RELEASE_DEFAULT_MS, DUCKING_RELEASE_MAX_MS, DUCKING_RELEASE_MIN_MS,
++	DUCKING_THRESHOLD_DEFAULT_DB, DUCKING_THRESHOLD_MAX_DB, DUCKING_THRESHOLD_MIN_DB,
++};
++
++/// Samples input id. Type: samples; flags: not-keyframable; effect input.
++pub const SAMPLES_INPUT: &str = audio_dsp::SAMPLES_INPUT;
++
++/// Optional sidechain detector input id (`sidechain_in`). Type: samples;
++/// flags: not-keyframable. When absent or unallocated, ducking bypasses
++/// unchanged (matching the mixer's master-bus behavior).
++pub const SIDECHAIN_INPUT: &str = "sidechain_in";
++
++/// Threshold input id (`threshold_db`). Default `-30.0`, range `[-100.0, 0.0]` dBFS.
++pub const THRESHOLD_INPUT: &str = AUDIO_DUCKING_THRESHOLD_INPUT;
++
++/// Ducking reduction input id (`amount_db`). Default `-12.0`, range `[-60.0, 0.0]` dB.
++pub const AMOUNT_INPUT: &str = AUDIO_DUCKING_AMOUNT_INPUT;
++
++/// Attack input id (`attack_ms`). Default `50.0`, range `[0.1, 5000.0]` ms.
++pub const ATTACK_INPUT: &str = AUDIO_DUCKING_ATTACK_INPUT;
++
++/// Release input id (`release_ms`). Default `300.0`, range `[1.0, 10000.0]` ms.
++pub const RELEASE_INPUT: &str = AUDIO_DUCKING_RELEASE_INPUT;
++
++/// Sidechain ducking node.
++pub struct DuckingNode;
++
++impl DuckingNode {
++	fn read_params(
++		core: &NodeCore,
++		inputs: &NodeValueRow,
++		time: quercus_core::Rational,
++	) -> DuckingParams {
++		DuckingParams {
++			threshold_db: audio_dsp::read_param(
++				core,
++				inputs,
++				THRESHOLD_INPUT,
++				time,
++				DUCKING_THRESHOLD_DEFAULT_DB,
++			),
++			amount_db: audio_dsp::read_param(
++				core,
++				inputs,
++				AMOUNT_INPUT,
++				time,
++				DUCKING_AMOUNT_DEFAULT_DB,
++			),
++			attack_ms: audio_dsp::read_param(
++				core,
++				inputs,
++				ATTACK_INPUT,
++				time,
++				DUCKING_ATTACK_DEFAULT_MS,
++			),
++			release_ms: audio_dsp::read_param(
++				core,
++				inputs,
++				RELEASE_INPUT,
++				time,
++				DUCKING_RELEASE_DEFAULT_MS,
++			),
++		}
++	}
++}
++
++impl NodeBehavior for DuckingNode {
++	fn name(&self) -> &str {
++		"Ducking"
++	}
++
++	fn type_id(&self) -> &str {
++		AUDIO_EFFECT_DUCKING_TYPE_ID
++	}
++
++	fn categories(&self) -> &[Category] {
++		&[Category::Filter]
++	}
++
++	fn description(&self) -> &str {
++		"Sidechain ducker that attenuates audio when the sidechain detector exceeds a threshold."
++	}
++
++	fn input_name<'a>(&self, id: &'a str) -> &'a str {
++		match id {
++			SAMPLES_INPUT => "Samples",
++			SIDECHAIN_INPUT => "Sidechain",
++			THRESHOLD_INPUT => "Threshold (dB)",
++			AMOUNT_INPUT => "Amount (dB)",
++			ATTACK_INPUT => "Attack (ms)",
++			RELEASE_INPUT => "Release (ms)",
++			_ => id,
++		}
++	}
++
++	fn value(
++		&self,
++		core: &NodeCore,
++		inputs: &NodeValueRow,
++		time: quercus_core::Rational,
++		table: &mut NodeValueTable,
++	) {
++		let mut buffer = match inputs.get(SAMPLES_INPUT) {
++			Some(NodeValue::Samples(b)) if b.is_allocated() => b.clone(),
++			_ => return,
++		};
++
++		let all_static = core.is_input_static(inputs, THRESHOLD_INPUT, -1)
++			&& core.is_input_static(inputs, AMOUNT_INPUT, -1)
++			&& core.is_input_static(inputs, ATTACK_INPUT, -1)
++			&& core.is_input_static(inputs, RELEASE_INPUT, -1);
++		if all_static {
++			if let Some(NodeValue::Samples(sc)) = inputs.get(SIDECHAIN_INPUT) {
++				if sc.is_allocated() {
++					let params = Self::read_params(core, inputs, time);
++					// shortcut: SampleBuffer carries no sample rate, so value() uses 48 kHz; upgrade when SampleBuffer stores AudioParams.
++					audio_dsp::run_on_sample_buffer(
++						&mut buffer,
++						DEFAULT_SAMPLE_RATE,
++						|buf, frames, ch, r| {
++							let sidechain = audio_dsp::sidechain_to_interleaved(sc, frames, ch);
++							audio_dsp::process_ducking_interleaved(
++								buf, frames, ch, r, params, &sidechain,
++							);
++						},
++					);
++				}
++			}
++		}
++		table.push(ValueType::Samples, NodeValue::Samples(buffer), None);
++	}
++
++	fn process_samples(
++		&self,
++		core: &NodeCore,
++		inputs: &NodeValueRow,
++		range: quercus_core::TimeRange,
++		output: &mut SampleBuffer,
++	) {
++		let input = match inputs.get(SAMPLES_INPUT) {
++			Some(NodeValue::Samples(b)) => b,
++			_ => return,
++		};
++		let params = Self::read_params(core, inputs, range.in_());
++		let sc = match inputs.get(SIDECHAIN_INPUT) {
++			Some(NodeValue::Samples(b)) if b.is_allocated() => Some(b),
++			_ => None,
++		};
++		audio_dsp::process_samples_with(input, output, range, |buf, frames, ch, rate| {
++			if let Some(sc) = sc {
++				let sidechain = audio_dsp::sidechain_to_interleaved(sc, frames, ch);
++				audio_dsp::process_ducking_interleaved(buf, frames, ch, rate, params, &sidechain);
++			}
++		});
++	}
++
++	fn duplicate(&self, _core: &NodeCore) -> Option<Box<dyn NodeBehavior>> {
++		Some(Box::new(DuckingNode))
++	}
++}
++
++/// Construct a [`DuckingNode`] with `samples_in`, `sidechain_in`, and ducking
++/// threshold/amount/attack/release inputs.
++pub fn create() -> (NodeCore, Box<dyn NodeBehavior>) {
++	let mut core = audio_dsp::init_audio_effect_core();
++	audio_dsp::add_samples_input(&mut core, SIDECHAIN_INPUT);
++	audio_dsp::add_float_input(
++		&mut core,
++		THRESHOLD_INPUT,
++		DUCKING_THRESHOLD_DEFAULT_DB,
++		DUCKING_THRESHOLD_MIN_DB,
++		DUCKING_THRESHOLD_MAX_DB,
++	);
++	audio_dsp::add_float_input(
++		&mut core,
++		AMOUNT_INPUT,
++		DUCKING_AMOUNT_DEFAULT_DB,
++		DUCKING_AMOUNT_MIN_DB,
++		DUCKING_AMOUNT_MAX_DB,
++	);
++	audio_dsp::add_float_input(
++		&mut core,
++		ATTACK_INPUT,
++		DUCKING_ATTACK_DEFAULT_MS,
++		DUCKING_ATTACK_MIN_MS,
++		DUCKING_ATTACK_MAX_MS,
++	);
++	audio_dsp::add_float_input(
++		&mut core,
++		RELEASE_INPUT,
++		DUCKING_RELEASE_DEFAULT_MS,
++		DUCKING_RELEASE_MIN_MS,
++		DUCKING_RELEASE_MAX_MS,
++	);
++	(core, Box::new(DuckingNode))
++}
++
++/// Append the Ducking node type to the built-in factory table.
++pub fn register(meta: &mut Vec<NodeMeta>) {
++	meta.push(NodeMeta {
++		type_id: AUDIO_EFFECT_DUCKING_TYPE_ID,
++		name: "Ducking",
++		categories: &[Category::Filter],
++		create,
++	});
++}
++
++#[cfg(test)]
++mod tests {
++	use super::*;
++	use crate::nodes::audio_dsp::test_planar;
++	use quercus_core::{Rational, TimeRange};
++
++	#[test]
++	fn input_names() {
++		let n = DuckingNode;
++		assert_eq!(n.input_name(SAMPLES_INPUT), "Samples");
++		assert_eq!(n.input_name(SIDECHAIN_INPUT), "Sidechain");
++		assert_eq!(n.input_name(THRESHOLD_INPUT), "Threshold (dB)");
++		assert_eq!(n.input_name(AMOUNT_INPUT), "Amount (dB)");
++		assert_eq!(n.input_name(ATTACK_INPUT), "Attack (ms)");
++		assert_eq!(n.input_name(RELEASE_INPUT), "Release (ms)");
++		assert_eq!(n.input_name("other"), "other");
++	}
++
++	#[test]
++	fn create_wires_inputs_and_flags() {
++		let (core, behavior) = create();
++		assert_eq!(behavior.name(), "Ducking");
++		assert_eq!(behavior.type_id(), AUDIO_EFFECT_DUCKING_TYPE_ID);
++		assert_eq!(behavior.categories(), &[Category::Filter]);
++		assert!(!behavior.description().is_empty());
++		assert_eq!(core.effect_input, SAMPLES_INPUT);
++		assert_ne!(core.flags & crate::node::flags::AUDIO_EFFECT, 0);
++		assert_eq!(
++			core.get_input(SIDECHAIN_INPUT).unwrap().flags & crate::input::flags::NOT_KEYFRAMABLE,
++			crate::input::flags::NOT_KEYFRAMABLE
++		);
++		assert_eq!(
++			core.get_input(THRESHOLD_INPUT).unwrap().default,
++			NodeValue::Float(-30.0)
++		);
++		assert_eq!(
++			core.get_input(AMOUNT_INPUT).unwrap().default,
++			NodeValue::Float(-12.0)
++		);
++		assert_eq!(
++			core.get_input(ATTACK_INPUT).unwrap().default,
++			NodeValue::Float(50.0)
++		);
++		assert_eq!(
++			core.get_input(RELEASE_INPUT).unwrap().default,
++			NodeValue::Float(300.0)
++		);
++	}
++
++	#[test]
++	fn value_unallocated_pushes_nothing() {
++		let (core, behavior) = create();
++		let mut table = NodeValueTable::default();
++		behavior.value(&core, &NodeValueRow::new(), Rational::new(0, 1), &mut table);
++		assert!(table.is_empty());
++	}
++
++	#[test]
++	fn value_without_sidechain_bypasses_and_with_sidechain_ducks() {
++		let (mut core, behavior) = create();
++		core.set_standard_value(ATTACK_INPUT, -1, NodeValue::Float(1.0));
++		core.set_standard_value(RELEASE_INPUT, -1, NodeValue::Float(20.0));
++
++		let frames = 24_000;
++		let music = test_planar(1, frames, &vec![0.5; frames]);
++
++		// Missing sidechain bypasses untouched (matching master-bus behavior in eval/audio.rs).
++		let inputs =
++			NodeValueRow::from([(SAMPLES_INPUT.to_string(), NodeValue::Samples(music.clone()))]);
++		let mut table = NodeValueTable::default();
++		behavior.value(&core, &inputs, Rational::new(0, 1), &mut table);
++		let out = match table.get(ValueType::Samples).unwrap() {
++			NodeValue::Samples(s) => s,
++			_ => panic!("samples"),
++		};
++		assert_eq!(out.sample_value(0, frames / 4), 0.5);
++
++		// Dialogue in the first half ducks the music, then music recovers in the second half.
++		let mut sc_vals = vec![0.0; frames];
++		for v in &mut sc_vals[..frames / 2] {
++			*v = 0.5;
++		}
++		let sc = test_planar(1, frames, &sc_vals);
++		let inputs = NodeValueRow::from([
++			(SAMPLES_INPUT.to_string(), NodeValue::Samples(music.clone())),
++			(SIDECHAIN_INPUT.to_string(), NodeValue::Samples(sc)),
++		]);
++		let mut table = NodeValueTable::default();
++		behavior.value(&core, &inputs, Rational::new(0, 1), &mut table);
++		let out = match table.get(ValueType::Samples).unwrap() {
++			NodeValue::Samples(s) => s,
++			_ => panic!("samples"),
++		};
++		assert!(out.sample_value(0, frames / 4) < 0.2);
++		assert!(out.sample_value(0, frames - 1) > 0.45);
++		assert_eq!(music.sample_value(0, frames / 4), 0.5);
++	}
++
++	#[test]
++	fn value_dynamic_param_pushes_through() {
++		let (mut core, behavior) = create();
++		core.keyframe_track_mut(AMOUNT_INPUT, -1)
++			.set_key(crate::keyframe::Keyframe {
++				time: Rational::new(0, 1),
++				value: NodeValue::Float(-24.0),
++				interpolation: crate::keyframe::Interpolation::Linear,
++				bezier_in: (0.0, 0.0),
++				bezier_out: (0.0, 0.0),
++			});
++		let music = test_planar(1, 256, &[0.5; 256]);
++		let sc = test_planar(1, 256, &[0.5; 256]);
++		let inputs = NodeValueRow::from([
++			(SAMPLES_INPUT.to_string(), NodeValue::Samples(music)),
++			(SIDECHAIN_INPUT.to_string(), NodeValue::Samples(sc)),
++		]);
++		let mut table = NodeValueTable::default();
++		behavior.value(&core, &inputs, Rational::new(0, 1), &mut table);
++		let out = match table.get(ValueType::Samples).unwrap() {
++			NodeValue::Samples(s) => s,
++			_ => panic!("samples"),
++		};
++		assert_eq!(out.sample_value(0, 255), 0.5);
++	}
++
++	#[test]
++	fn process_samples_sidechain_channel_mismatch_and_nan_params() {
++		let (core, behavior) = create();
++		let frames = 4800;
++		let range = TimeRange::new(Rational::new(0, 1), Rational::new(1, 10));
++
++		// Mono music ducked by a stereo sidechain whose activity is only on channel 1.
++		let music = test_planar(1, frames, &vec![0.5; frames]);
++		let mut sc_vals = vec![0.0; frames * 2];
++		for i in 0..frames {
++			sc_vals[frames + i] = 0.5;
++		}
++		let sc = test_planar(2, frames, &sc_vals);
++		let inputs = NodeValueRow::from([
++			(SAMPLES_INPUT.to_string(), NodeValue::Samples(music)),
++			(SIDECHAIN_INPUT.to_string(), NodeValue::Samples(sc)),
++			(THRESHOLD_INPUT.to_string(), NodeValue::Float(-30.0)),
++			(AMOUNT_INPUT.to_string(), NodeValue::Float(-12.0)),
++			(ATTACK_INPUT.to_string(), NodeValue::Float(1.0)),
++			(RELEASE_INPUT.to_string(), NodeValue::Float(f64::NAN)),
++		]);
++		let mut out = test_planar(1, frames, &vec![0.0; frames]);
++		behavior.process_samples(&core, &inputs, range, &mut out);
++		assert!(out.sample_value(0, frames - 1) < 0.2);
++
++		// Without sidechain, process_samples copies input untouched.
++		let music = test_planar(2, 64, &[0.5; 128]);
++		let inputs = NodeValueRow::from([(SAMPLES_INPUT.to_string(), NodeValue::Samples(music))]);
++		let mut out = test_planar(2, 64, &[0.0; 128]);
++		behavior.process_samples(&core, &inputs, range, &mut out);
++		assert_eq!(out.sample_value(0, 63), 0.5);
++		assert_eq!(out.sample_value(1, 63), 0.5);
++	}
++
++	#[test]
++	fn duplicate_clones() {
++		let (core, behavior) = create();
++		let dup = behavior.duplicate(&core).unwrap();
++		assert_eq!(dup.name(), "Ducking");
++		assert_eq!(dup.type_id(), AUDIO_EFFECT_DUCKING_TYPE_ID);
++	}
++}
+diff --git a/crates/quercus-node/src/nodes/eq.rs b/crates/quercus-node/src/nodes/eq.rs
+new file mode 100644
+index 0000000..4431b07
+--- /dev/null
++++ b/crates/quercus-node/src/nodes/eq.rs
+@@ -0,0 +1,324 @@
++// Quercus Video Editor - Non-Linear Video Editor
++// Copyright (C) 2026 Quercus Team
++//
++// This program is free software: you can redistribute it and/or modify
++// it under the terms of the GNU General Public License as published by
++// the Free Software Foundation, either version 3 of the License, or
++// (at your option) any later version.
++//
++// This program is distributed in the hope that it will be useful,
++// but WITHOUT ANY WARRANTY; without even the implied warranty of
++// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++// GNU General Public License for more details.
++//
++// You should have received a copy of the GNU General Public License
++// along with this program.  If not, see <http://www.gnu.org/licenses/>.
++
++//! Three-band EQ audio effect (`org.olivevideoeditor.Olive.eq`).
++
++use crate::block::{
++	AUDIO_EFFECT_EQ_TYPE_ID, AUDIO_EQ_HIGH_GAIN_INPUT, AUDIO_EQ_LOW_GAIN_INPUT,
++	AUDIO_EQ_MID_GAIN_INPUT,
++};
++use crate::factory::NodeMeta;
++use crate::node::{Category, NodeBehavior, NodeCore};
++use crate::value::{NodeValue, NodeValueRow, NodeValueTable, SampleBuffer, ValueType};
++
++use super::audio_dsp::{self, EqParams, DEFAULT_SAMPLE_RATE, EQ_GAIN_MAX_DB, EQ_GAIN_MIN_DB};
++
++/// Samples input id. Type: samples; flags: not-keyframable; effect input.
++pub const SAMPLES_INPUT: &str = audio_dsp::SAMPLES_INPUT;
++
++/// Low-band gain input id (`low_gain_db`). Type: float; default `0.0`;
++/// range `[-24.0, 24.0]` dB.
++pub const LOW_GAIN_INPUT: &str = AUDIO_EQ_LOW_GAIN_INPUT;
++
++/// Mid-band gain input id (`mid_gain_db`). Type: float; default `0.0`;
++/// range `[-24.0, 24.0]` dB.
++pub const MID_GAIN_INPUT: &str = AUDIO_EQ_MID_GAIN_INPUT;
++
++/// High-band gain input id (`high_gain_db`). Type: float; default `0.0`;
++/// range `[-24.0, 24.0]` dB.
++pub const HIGH_GAIN_INPUT: &str = AUDIO_EQ_HIGH_GAIN_INPUT;
++
++/// Three-band audio equalizer node.
++pub struct EqNode;
++
++impl EqNode {
++	fn read_params(
++		core: &NodeCore,
++		inputs: &NodeValueRow,
++		time: quercus_core::Rational,
++	) -> EqParams {
++		EqParams {
++			low_gain_db: audio_dsp::read_param(core, inputs, LOW_GAIN_INPUT, time, 0.0),
++			mid_gain_db: audio_dsp::read_param(core, inputs, MID_GAIN_INPUT, time, 0.0),
++			high_gain_db: audio_dsp::read_param(core, inputs, HIGH_GAIN_INPUT, time, 0.0),
++		}
++	}
++}
++
++impl NodeBehavior for EqNode {
++	fn name(&self) -> &str {
++		"EQ"
++	}
++
++	fn type_id(&self) -> &str {
++		AUDIO_EFFECT_EQ_TYPE_ID
++	}
++
++	fn categories(&self) -> &[Category] {
++		&[Category::Filter]
++	}
++
++	fn description(&self) -> &str {
++		"Three-band audio equalizer with low, mid, and high dB gain controls."
++	}
++
++	fn input_name<'a>(&self, id: &'a str) -> &'a str {
++		match id {
++			SAMPLES_INPUT => "Samples",
++			LOW_GAIN_INPUT => "Low Gain (dB)",
++			MID_GAIN_INPUT => "Mid Gain (dB)",
++			HIGH_GAIN_INPUT => "High Gain (dB)",
++			_ => id,
++		}
++	}
++
++	fn value(
++		&self,
++		core: &NodeCore,
++		inputs: &NodeValueRow,
++		time: quercus_core::Rational,
++		table: &mut NodeValueTable,
++	) {
++		let mut buffer = match inputs.get(SAMPLES_INPUT) {
++			Some(NodeValue::Samples(b)) if b.is_allocated() => b.clone(),
++			_ => return,
++		};
++
++		let all_static = core.is_input_static(inputs, LOW_GAIN_INPUT, -1)
++			&& core.is_input_static(inputs, MID_GAIN_INPUT, -1)
++			&& core.is_input_static(inputs, HIGH_GAIN_INPUT, -1);
++		if all_static {
++			let params = Self::read_params(core, inputs, time);
++			// shortcut: SampleBuffer carries no sample rate, so value() uses 48 kHz; upgrade when SampleBuffer stores AudioParams.
++			audio_dsp::run_on_sample_buffer(
++				&mut buffer,
++				DEFAULT_SAMPLE_RATE,
++				|buf, frames, ch, r| {
++					audio_dsp::process_eq_interleaved(buf, frames, ch, r, params);
++				},
++			);
++		}
++		table.push(ValueType::Samples, NodeValue::Samples(buffer), None);
++	}
++
++	fn process_samples(
++		&self,
++		core: &NodeCore,
++		inputs: &NodeValueRow,
++		range: quercus_core::TimeRange,
++		output: &mut SampleBuffer,
++	) {
++		let input = match inputs.get(SAMPLES_INPUT) {
++			Some(NodeValue::Samples(b)) => b,
++			_ => return,
++		};
++		let params = Self::read_params(core, inputs, range.in_());
++		audio_dsp::process_samples_with(input, output, range, |buf, frames, ch, rate| {
++			audio_dsp::process_eq_interleaved(buf, frames, ch, rate, params);
++		});
++	}
++
++	fn duplicate(&self, _core: &NodeCore) -> Option<Box<dyn NodeBehavior>> {
++		Some(Box::new(EqNode))
++	}
++}
++
++/// Construct an [`EqNode`] with `samples_in` and low/mid/high dB gain inputs.
++pub fn create() -> (NodeCore, Box<dyn NodeBehavior>) {
++	let mut core = audio_dsp::init_audio_effect_core();
++	audio_dsp::add_float_input(
++		&mut core,
++		LOW_GAIN_INPUT,
++		0.0,
++		EQ_GAIN_MIN_DB,
++		EQ_GAIN_MAX_DB,
++	);
++	audio_dsp::add_float_input(
++		&mut core,
++		MID_GAIN_INPUT,
++		0.0,
++		EQ_GAIN_MIN_DB,
++		EQ_GAIN_MAX_DB,
++	);
++	audio_dsp::add_float_input(
++		&mut core,
++		HIGH_GAIN_INPUT,
++		0.0,
++		EQ_GAIN_MIN_DB,
++		EQ_GAIN_MAX_DB,
++	);
++	(core, Box::new(EqNode))
++}
++
++/// Append the EQ node type to the built-in factory table.
++pub fn register(meta: &mut Vec<NodeMeta>) {
++	meta.push(NodeMeta {
++		type_id: AUDIO_EFFECT_EQ_TYPE_ID,
++		name: "EQ",
++		categories: &[Category::Filter],
++		create,
++	});
++}
++
++#[cfg(test)]
++mod tests {
++	use super::*;
++	use crate::nodes::audio_dsp::test_planar;
++	use quercus_core::{Rational, TimeRange};
++
++	#[test]
++	fn input_names() {
++		let n = EqNode;
++		assert_eq!(n.input_name(SAMPLES_INPUT), "Samples");
++		assert_eq!(n.input_name(LOW_GAIN_INPUT), "Low Gain (dB)");
++		assert_eq!(n.input_name(MID_GAIN_INPUT), "Mid Gain (dB)");
++		assert_eq!(n.input_name(HIGH_GAIN_INPUT), "High Gain (dB)");
++		assert_eq!(n.input_name("other"), "other");
++	}
++
++	#[test]
++	fn create_wires_inputs_and_flags() {
++		let (core, behavior) = create();
++		assert_eq!(behavior.name(), "EQ");
++		assert_eq!(behavior.type_id(), AUDIO_EFFECT_EQ_TYPE_ID);
++		assert_eq!(behavior.categories(), &[Category::Filter]);
++		assert!(!behavior.description().is_empty());
++		assert_eq!(core.effect_input, SAMPLES_INPUT);
++		assert_ne!(core.flags & crate::node::flags::AUDIO_EFFECT, 0);
++		assert_eq!(
++			core.get_input(SAMPLES_INPUT).unwrap().flags & crate::input::flags::NOT_KEYFRAMABLE,
++			crate::input::flags::NOT_KEYFRAMABLE
++		);
++		for id in [LOW_GAIN_INPUT, MID_GAIN_INPUT, HIGH_GAIN_INPUT] {
++			let inp = core.get_input(id).unwrap();
++			assert_eq!(inp.default, NodeValue::Float(0.0));
++			assert!(inp
++				.properties
++				.contains(&("min".to_string(), NodeValue::Float(-24.0))));
++			assert!(inp
++				.properties
++				.contains(&("max".to_string(), NodeValue::Float(24.0))));
++		}
++	}
++
++	#[test]
++	fn value_unallocated_pushes_nothing() {
++		let (core, behavior) = create();
++		let mut table = NodeValueTable::default();
++		behavior.value(&core, &NodeValueRow::new(), Rational::new(0, 1), &mut table);
++		assert!(table.is_empty());
++	}
++
++	#[test]
++	fn value_static_neutral_and_low_boost() {
++		let (mut core, behavior) = create();
++		let buf = test_planar(1, 2400, &vec![0.25; 2400]);
++		let inputs =
++			NodeValueRow::from([(SAMPLES_INPUT.to_string(), NodeValue::Samples(buf.clone()))]);
++
++		// Neutral 0 dB passes through unchanged.
++		let mut table = NodeValueTable::default();
++		behavior.value(&core, &inputs, Rational::new(0, 1), &mut table);
++		let out = match table.get(ValueType::Samples).unwrap() {
++			NodeValue::Samples(s) => s,
++			_ => panic!("samples"),
++		};
++		assert_eq!(out.sample_value(0, 2399), 0.25);
++
++		// +12 dB low boost raises DC/low-frequency level without mutating input.
++		core.set_standard_value(LOW_GAIN_INPUT, -1, NodeValue::Float(12.0));
++		let mut table = NodeValueTable::default();
++		behavior.value(&core, &inputs, Rational::new(0, 1), &mut table);
++		let out = match table.get(ValueType::Samples).unwrap() {
++			NodeValue::Samples(s) => s,
++			_ => panic!("samples"),
++		};
++		assert!(out.sample_value(0, 2399) > 0.75);
++		assert_eq!(buf.sample_value(0, 2399), 0.25);
++	}
++
++	#[test]
++	fn value_dynamic_param_pushes_through() {
++		let (mut core, behavior) = create();
++		core.keyframe_track_mut(LOW_GAIN_INPUT, -1)
++			.set_key(crate::keyframe::Keyframe {
++				time: Rational::new(0, 1),
++				value: NodeValue::Float(12.0),
++				interpolation: crate::keyframe::Interpolation::Linear,
++				bezier_in: (0.0, 0.0),
++				bezier_out: (0.0, 0.0),
++			});
++		let buf = test_planar(1, 16, &[0.5; 16]);
++		let inputs = NodeValueRow::from([(SAMPLES_INPUT.to_string(), NodeValue::Samples(buf))]);
++		let mut table = NodeValueTable::default();
++		behavior.value(&core, &inputs, Rational::new(0, 1), &mut table);
++		let out = match table.get(ValueType::Samples).unwrap() {
++			NodeValue::Samples(s) => s,
++			_ => panic!("samples"),
++		};
++		assert_eq!(out.sample_value(0, 15), 0.5);
++	}
++
++	#[test]
++	fn process_samples_stereo_silence_and_nan_clamping() {
++		let (core, behavior) = create();
++		let frames = 4800;
++		let range = TimeRange::new(Rational::new(0, 1), Rational::new(1, 10));
++
++		// Stereo DC with extreme boost clamps to +24 dB (~15.85x) and NaN falls back to 0 dB.
++		let mut values = vec![0.1; frames * 2];
++		for i in 0..frames {
++			values[frames + i] = -0.1;
++		}
++		let input = test_planar(2, frames, &values);
++		let inputs = NodeValueRow::from([
++			(SAMPLES_INPUT.to_string(), NodeValue::Samples(input)),
++			(LOW_GAIN_INPUT.to_string(), NodeValue::Float(100.0)),
++			(MID_GAIN_INPUT.to_string(), NodeValue::Float(f64::NAN)),
++			(HIGH_GAIN_INPUT.to_string(), NodeValue::Float(f64::INFINITY)),
++		]);
++		let mut out = test_planar(2, frames, &vec![0.0; frames * 2]);
++		behavior.process_samples(&core, &inputs, range, &mut out);
++		let l = out.sample_value(0, frames - 1);
++		let r = out.sample_value(1, frames - 1);
++		assert!(
++			l.is_finite() && l > 1.0 && l < 1.7,
++			"clamped +24 dB left={l}"
++		);
++		assert!(
++			(r + l).abs() < 1e-4,
++			"stereo channels symmetric: l={l}, r={r}"
++		);
++
++		// Silence stays silent.
++		let silence = test_planar(1, 128, &[0.0; 128]);
++		let inputs = NodeValueRow::from([
++			(SAMPLES_INPUT.to_string(), NodeValue::Samples(silence)),
++			(LOW_GAIN_INPUT.to_string(), NodeValue::Float(12.0)),
++		]);
++		let mut out = test_planar(1, 128, &[1.0; 128]);
++		behavior.process_samples(&core, &inputs, range, &mut out);
++		assert_eq!(out.sample_value(0, 127), 0.0);
++	}
++
++	#[test]
++	fn duplicate_clones() {
++		let (core, behavior) = create();
++		let dup = behavior.duplicate(&core).unwrap();
++		assert_eq!(dup.name(), "EQ");
++		assert_eq!(dup.type_id(), AUDIO_EFFECT_EQ_TYPE_ID);
++	}
++}
+diff --git a/crates/quercus-node/src/nodes/gate.rs b/crates/quercus-node/src/nodes/gate.rs
+new file mode 100644
+index 0000000..fdb194d
+--- /dev/null
++++ b/crates/quercus-node/src/nodes/gate.rs
+@@ -0,0 +1,351 @@
++// Quercus Video Editor - Non-Linear Video Editor
++// Copyright (C) 2026 Quercus Team
++//
++// This program is free software: you can redistribute it and/or modify
++// it under the terms of the GNU General Public License as published by
++// the Free Software Foundation, either version 3 of the License, or
++// (at your option) any later version.
++//
++// This program is distributed in the hope that it will be useful,
++// but WITHOUT ANY WARRANTY; without even the implied warranty of
++// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++// GNU General Public License for more details.
++//
++// You should have received a copy of the GNU General Public License
++// along with this program.  If not, see <http://www.gnu.org/licenses/>.
++
++//! Sample-peak noise gate audio effect (`org.olivevideoeditor.Olive.gate`).
++
++use crate::block::{
++	AUDIO_EFFECT_GATE_TYPE_ID, AUDIO_GATE_ATTACK_INPUT, AUDIO_GATE_HOLD_INPUT,
++	AUDIO_GATE_RELEASE_INPUT, AUDIO_GATE_THRESHOLD_INPUT,
++};
++use crate::factory::NodeMeta;
++use crate::node::{Category, NodeBehavior, NodeCore};
++use crate::value::{NodeValue, NodeValueRow, NodeValueTable, SampleBuffer, ValueType};
++
++use super::audio_dsp::{
++	self, GateParams, DEFAULT_SAMPLE_RATE, GATE_ATTACK_DEFAULT_MS, GATE_ATTACK_MAX_MS,
++	GATE_ATTACK_MIN_MS, GATE_HOLD_DEFAULT_MS, GATE_HOLD_MAX_MS, GATE_HOLD_MIN_MS,
++	GATE_RELEASE_DEFAULT_MS, GATE_RELEASE_MAX_MS, GATE_RELEASE_MIN_MS, GATE_THRESHOLD_DEFAULT_DB,
++	GATE_THRESHOLD_MAX_DB, GATE_THRESHOLD_MIN_DB,
++};
++
++/// Samples input id. Type: samples; flags: not-keyframable; effect input.
++pub const SAMPLES_INPUT: &str = audio_dsp::SAMPLES_INPUT;
++
++/// Threshold input id (`threshold_db`). Default `-40.0`, range `[-100.0, 0.0]` dBFS.
++pub const THRESHOLD_INPUT: &str = AUDIO_GATE_THRESHOLD_INPUT;
++
++/// Attack input id (`attack_ms`). Default `5.0`, range `[0.1, 1000.0]` ms.
++pub const ATTACK_INPUT: &str = AUDIO_GATE_ATTACK_INPUT;
++
++/// Release input id (`release_ms`). Default `100.0`, range `[1.0, 5000.0]` ms.
++pub const RELEASE_INPUT: &str = AUDIO_GATE_RELEASE_INPUT;
++
++/// Hold input id (`hold_ms`). Default `20.0`, range `[0.0, 5000.0]` ms.
++pub const HOLD_INPUT: &str = AUDIO_GATE_HOLD_INPUT;
++
++/// Sample-peak noise gate node.
++pub struct GateNode;
++
++impl GateNode {
++	fn read_params(
++		core: &NodeCore,
++		inputs: &NodeValueRow,
++		time: quercus_core::Rational,
++	) -> GateParams {
++		GateParams {
++			threshold_db: audio_dsp::read_param(
++				core,
++				inputs,
++				THRESHOLD_INPUT,
++				time,
++				GATE_THRESHOLD_DEFAULT_DB,
++			),
++			attack_ms: audio_dsp::read_param(
++				core,
++				inputs,
++				ATTACK_INPUT,
++				time,
++				GATE_ATTACK_DEFAULT_MS,
++			),
++			release_ms: audio_dsp::read_param(
++				core,
++				inputs,
++				RELEASE_INPUT,
++				time,
++				GATE_RELEASE_DEFAULT_MS,
++			),
++			hold_ms: audio_dsp::read_param(core, inputs, HOLD_INPUT, time, GATE_HOLD_DEFAULT_MS),
++		}
++	}
++}
++
++impl NodeBehavior for GateNode {
++	fn name(&self) -> &str {
++		"Gate"
++	}
++
++	fn type_id(&self) -> &str {
++		AUDIO_EFFECT_GATE_TYPE_ID
++	}
++
++	fn categories(&self) -> &[Category] {
++		&[Category::Filter]
++	}
++
++	fn description(&self) -> &str {
++		"Noise gate that attenuates audio below a threshold with attack, hold, and release."
++	}
++
++	fn input_name<'a>(&self, id: &'a str) -> &'a str {
++		match id {
++			SAMPLES_INPUT => "Samples",
++			THRESHOLD_INPUT => "Threshold (dB)",
++			ATTACK_INPUT => "Attack (ms)",
++			RELEASE_INPUT => "Release (ms)",
++			HOLD_INPUT => "Hold (ms)",
++			_ => id,
++		}
++	}
++
++	fn value(
++		&self,
++		core: &NodeCore,
++		inputs: &NodeValueRow,
++		time: quercus_core::Rational,
++		table: &mut NodeValueTable,
++	) {
++		let mut buffer = match inputs.get(SAMPLES_INPUT) {
++			Some(NodeValue::Samples(b)) if b.is_allocated() => b.clone(),
++			_ => return,
++		};
++
++		let all_static = core.is_input_static(inputs, THRESHOLD_INPUT, -1)
++			&& core.is_input_static(inputs, ATTACK_INPUT, -1)
++			&& core.is_input_static(inputs, RELEASE_INPUT, -1)
++			&& core.is_input_static(inputs, HOLD_INPUT, -1);
++		if all_static {
++			let params = Self::read_params(core, inputs, time);
++			// shortcut: SampleBuffer carries no sample rate, so value() uses 48 kHz; upgrade when SampleBuffer stores AudioParams.
++			audio_dsp::run_on_sample_buffer(
++				&mut buffer,
++				DEFAULT_SAMPLE_RATE,
++				|buf, frames, ch, r| {
++					audio_dsp::process_gate_interleaved(buf, frames, ch, r, params);
++				},
++			);
++		}
++		table.push(ValueType::Samples, NodeValue::Samples(buffer), None);
++	}
++
++	fn process_samples(
++		&self,
++		core: &NodeCore,
++		inputs: &NodeValueRow,
++		range: quercus_core::TimeRange,
++		output: &mut SampleBuffer,
++	) {
++		let input = match inputs.get(SAMPLES_INPUT) {
++			Some(NodeValue::Samples(b)) => b,
++			_ => return,
++		};
++		let params = Self::read_params(core, inputs, range.in_());
++		audio_dsp::process_samples_with(input, output, range, |buf, frames, ch, rate| {
++			audio_dsp::process_gate_interleaved(buf, frames, ch, rate, params);
++		});
++	}
++
++	fn duplicate(&self, _core: &NodeCore) -> Option<Box<dyn NodeBehavior>> {
++		Some(Box::new(GateNode))
++	}
++}
++
++/// Construct a [`GateNode`] with `samples_in` and threshold/attack/release/hold.
++pub fn create() -> (NodeCore, Box<dyn NodeBehavior>) {
++	let mut core = audio_dsp::init_audio_effect_core();
++	audio_dsp::add_float_input(
++		&mut core,
++		THRESHOLD_INPUT,
++		GATE_THRESHOLD_DEFAULT_DB,
++		GATE_THRESHOLD_MIN_DB,
++		GATE_THRESHOLD_MAX_DB,
++	);
++	audio_dsp::add_float_input(
++		&mut core,
++		ATTACK_INPUT,
++		GATE_ATTACK_DEFAULT_MS,
++		GATE_ATTACK_MIN_MS,
++		GATE_ATTACK_MAX_MS,
++	);
++	audio_dsp::add_float_input(
++		&mut core,
++		RELEASE_INPUT,
++		GATE_RELEASE_DEFAULT_MS,
++		GATE_RELEASE_MIN_MS,
++		GATE_RELEASE_MAX_MS,
++	);
++	audio_dsp::add_float_input(
++		&mut core,
++		HOLD_INPUT,
++		GATE_HOLD_DEFAULT_MS,
++		GATE_HOLD_MIN_MS,
++		GATE_HOLD_MAX_MS,
++	);
++	(core, Box::new(GateNode))
++}
++
++/// Append the Gate node type to the built-in factory table.
++pub fn register(meta: &mut Vec<NodeMeta>) {
++	meta.push(NodeMeta {
++		type_id: AUDIO_EFFECT_GATE_TYPE_ID,
++		name: "Gate",
++		categories: &[Category::Filter],
++		create,
++	});
++}
++
++#[cfg(test)]
++mod tests {
++	use super::*;
++	use crate::nodes::audio_dsp::test_planar;
++	use quercus_core::{Rational, TimeRange};
++
++	#[test]
++	fn input_names() {
++		let n = GateNode;
++		assert_eq!(n.input_name(SAMPLES_INPUT), "Samples");
++		assert_eq!(n.input_name(THRESHOLD_INPUT), "Threshold (dB)");
++		assert_eq!(n.input_name(ATTACK_INPUT), "Attack (ms)");
++		assert_eq!(n.input_name(RELEASE_INPUT), "Release (ms)");
++		assert_eq!(n.input_name(HOLD_INPUT), "Hold (ms)");
++		assert_eq!(n.input_name("other"), "other");
++	}
++
++	#[test]
++	fn create_wires_inputs_and_flags() {
++		let (core, behavior) = create();
++		assert_eq!(behavior.name(), "Gate");
++		assert_eq!(behavior.type_id(), AUDIO_EFFECT_GATE_TYPE_ID);
++		assert_eq!(behavior.categories(), &[Category::Filter]);
++		assert!(!behavior.description().is_empty());
++		assert_eq!(core.effect_input, SAMPLES_INPUT);
++		assert_ne!(core.flags & crate::node::flags::AUDIO_EFFECT, 0);
++		assert_eq!(
++			core.get_input(THRESHOLD_INPUT).unwrap().default,
++			NodeValue::Float(-40.0)
++		);
++		assert_eq!(
++			core.get_input(ATTACK_INPUT).unwrap().default,
++			NodeValue::Float(5.0)
++		);
++		assert_eq!(
++			core.get_input(RELEASE_INPUT).unwrap().default,
++			NodeValue::Float(100.0)
++		);
++		assert_eq!(
++			core.get_input(HOLD_INPUT).unwrap().default,
++			NodeValue::Float(20.0)
++		);
++	}
++
++	#[test]
++	fn value_unallocated_pushes_nothing() {
++		let (core, behavior) = create();
++		let mut table = NodeValueTable::default();
++		behavior.value(&core, &NodeValueRow::new(), Rational::new(0, 1), &mut table);
++		assert!(table.is_empty());
++	}
++
++	#[test]
++	fn value_static_suppresses_quiet_and_passes_loud() {
++		let (mut core, behavior) = create();
++		core.set_standard_value(RELEASE_INPUT, -1, NodeValue::Float(10.0));
++		core.set_standard_value(HOLD_INPUT, -1, NodeValue::Float(0.0));
++
++		let quiet = test_planar(1, 4800, &[0.001; 4800]);
++		let inputs =
++			NodeValueRow::from([(SAMPLES_INPUT.to_string(), NodeValue::Samples(quiet.clone()))]);
++		let mut table = NodeValueTable::default();
++		behavior.value(&core, &inputs, Rational::new(0, 1), &mut table);
++		let out = match table.get(ValueType::Samples).unwrap() {
++			NodeValue::Samples(s) => s,
++			_ => panic!("samples"),
++		};
++		assert!(out.sample_value(0, 4799) < 1e-4);
++		assert!((quiet.sample_value(0, 4799) - 0.001).abs() < 1e-6);
++
++		let loud = test_planar(1, 4800, &[0.5; 4800]);
++		let inputs = NodeValueRow::from([(SAMPLES_INPUT.to_string(), NodeValue::Samples(loud))]);
++		let mut table = NodeValueTable::default();
++		behavior.value(&core, &inputs, Rational::new(0, 1), &mut table);
++		let out = match table.get(ValueType::Samples).unwrap() {
++			NodeValue::Samples(s) => s,
++			_ => panic!("samples"),
++		};
++		assert!((out.sample_value(0, 4799) - 0.5).abs() < 1e-5);
++	}
++
++	#[test]
++	fn value_dynamic_param_pushes_through() {
++		let (mut core, behavior) = create();
++		core.keyframe_track_mut(THRESHOLD_INPUT, -1)
++			.set_key(crate::keyframe::Keyframe {
++				time: Rational::new(0, 1),
++				value: NodeValue::Float(-20.0),
++				interpolation: crate::keyframe::Interpolation::Linear,
++				bezier_in: (0.0, 0.0),
++				bezier_out: (0.0, 0.0),
++			});
++		let buf = test_planar(1, 64, &[0.001; 64]);
++		let inputs = NodeValueRow::from([(SAMPLES_INPUT.to_string(), NodeValue::Samples(buf))]);
++		let mut table = NodeValueTable::default();
++		behavior.value(&core, &inputs, Rational::new(0, 1), &mut table);
++		let out = match table.get(ValueType::Samples).unwrap() {
++			NodeValue::Samples(s) => s,
++			_ => panic!("samples"),
++		};
++		assert!((out.sample_value(0, 63) - 0.001).abs() < 1e-6);
++	}
++
++	#[test]
++	fn process_samples_stereo_hold_and_nan_params() {
++		let (core, behavior) = create();
++		let frames = 4800;
++		let range = TimeRange::new(Rational::new(0, 1), Rational::new(1, 10));
++
++		// Stereo linked: loud left opens gate for quiet right too.
++		let mut values = vec![0.0; frames * 2];
++		for i in 0..frames {
++			values[i] = 0.5;
++			values[frames + i] = 0.001;
++		}
++		let input = test_planar(2, frames, &values);
++		let inputs = NodeValueRow::from([
++			(SAMPLES_INPUT.to_string(), NodeValue::Samples(input)),
++			(THRESHOLD_INPUT.to_string(), NodeValue::Float(-40.0)),
++			(ATTACK_INPUT.to_string(), NodeValue::Float(f64::NAN)),
++			(RELEASE_INPUT.to_string(), NodeValue::Float(10.0)),
++			(HOLD_INPUT.to_string(), NodeValue::Float(-10.0)),
++		]);
++		let mut out = test_planar(2, frames, &vec![0.0; frames * 2]);
++		behavior.process_samples(&core, &inputs, range, &mut out);
++		assert!((out.sample_value(1, frames - 1) - 0.001).abs() < 1e-6);
++
++		// Silence stays silent.
++		let silence = test_planar(1, 64, &[0.0; 64]);
++		let inputs = NodeValueRow::from([(SAMPLES_INPUT.to_string(), NodeValue::Samples(silence))]);
++		let mut out = test_planar(1, 64, &[1.0; 64]);
++		behavior.process_samples(&core, &inputs, range, &mut out);
++		assert_eq!(out.sample_value(0, 63), 0.0);
++	}
++
++	#[test]
++	fn duplicate_clones() {
++		let (core, behavior) = create();
++		let dup = behavior.duplicate(&core).unwrap();
++		assert_eq!(dup.name(), "Gate");
++		assert_eq!(dup.type_id(), AUDIO_EFFECT_GATE_TYPE_ID);
++	}
++}
+diff --git a/crates/quercus-node/src/nodes/limiter.rs b/crates/quercus-node/src/nodes/limiter.rs
+new file mode 100644
+index 0000000..e46fffb
+--- /dev/null
++++ b/crates/quercus-node/src/nodes/limiter.rs
+@@ -0,0 +1,307 @@
++// Quercus Video Editor - Non-Linear Video Editor
++// Copyright (C) 2026 Quercus Team
++//
++// This program is free software: you can redistribute it and/or modify
++// it under the terms of the GNU General Public License as published by
++// the Free Software Foundation, either version 3 of the License, or
++// (at your option) any later version.
++//
++// This program is distributed in the hope that it will be useful,
++// but WITHOUT ANY WARRANTY; without even the implied warranty of
++// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++// GNU General Public License for more details.
++//
++// You should have received a copy of the GNU General Public License
++// along with this program.  If not, see <http://www.gnu.org/licenses/>.
++
++//! Brick-wall peak limiter audio effect (`org.olivevideoeditor.Olive.limiter`).
++
++use crate::block::{
++	AUDIO_EFFECT_LIMITER_TYPE_ID, AUDIO_LIMITER_CEILING_INPUT, AUDIO_LIMITER_RELEASE_INPUT,
++};
++use crate::factory::NodeMeta;
++use crate::node::{Category, NodeBehavior, NodeCore};
++use crate::value::{NodeValue, NodeValueRow, NodeValueTable, SampleBuffer, ValueType};
++
++use super::audio_dsp::{
++	self, LimiterParams, DEFAULT_SAMPLE_RATE, LIMITER_CEILING_DEFAULT_DB, LIMITER_CEILING_MAX_DB,
++	LIMITER_CEILING_MIN_DB, LIMITER_RELEASE_DEFAULT_MS, LIMITER_RELEASE_MAX_MS,
++	LIMITER_RELEASE_MIN_MS,
++};
++
++/// Samples input id. Type: samples; flags: not-keyframable; effect input.
++pub const SAMPLES_INPUT: &str = audio_dsp::SAMPLES_INPUT;
++
++/// Ceiling input id (`ceiling_db`). Default `-1.0`, range `[-60.0, 0.0]` dBFS.
++pub const CEILING_INPUT: &str = AUDIO_LIMITER_CEILING_INPUT;
++
++/// Release input id (`release_ms`). Default `50.0`, range `[1.0, 5000.0]` ms.
++pub const RELEASE_INPUT: &str = AUDIO_LIMITER_RELEASE_INPUT;
++
++/// Brick-wall peak limiter node.
++pub struct LimiterNode;
++
++impl LimiterNode {
++	fn read_params(
++		core: &NodeCore,
++		inputs: &NodeValueRow,
++		time: quercus_core::Rational,
++	) -> LimiterParams {
++		LimiterParams {
++			ceiling_db: audio_dsp::read_param(
++				core,
++				inputs,
++				CEILING_INPUT,
++				time,
++				LIMITER_CEILING_DEFAULT_DB,
++			),
++			release_ms: audio_dsp::read_param(
++				core,
++				inputs,
++				RELEASE_INPUT,
++				time,
++				LIMITER_RELEASE_DEFAULT_MS,
++			),
++		}
++	}
++}
++
++impl NodeBehavior for LimiterNode {
++	fn name(&self) -> &str {
++		"Limiter"
++	}
++
++	fn type_id(&self) -> &str {
++		AUDIO_EFFECT_LIMITER_TYPE_ID
++	}
++
++	fn categories(&self) -> &[Category] {
++		&[Category::Filter]
++	}
++
++	fn description(&self) -> &str {
++		"Brick-wall peak limiter that keeps audio samples at or below a ceiling."
++	}
++
++	fn input_name<'a>(&self, id: &'a str) -> &'a str {
++		match id {
++			SAMPLES_INPUT => "Samples",
++			CEILING_INPUT => "Ceiling (dB)",
++			RELEASE_INPUT => "Release (ms)",
++			_ => id,
++		}
++	}
++
++	fn value(
++		&self,
++		core: &NodeCore,
++		inputs: &NodeValueRow,
++		time: quercus_core::Rational,
++		table: &mut NodeValueTable,
++	) {
++		let mut buffer = match inputs.get(SAMPLES_INPUT) {
++			Some(NodeValue::Samples(b)) if b.is_allocated() => b.clone(),
++			_ => return,
++		};
++
++		let all_static = core.is_input_static(inputs, CEILING_INPUT, -1)
++			&& core.is_input_static(inputs, RELEASE_INPUT, -1);
++		if all_static {
++			let params = Self::read_params(core, inputs, time);
++			// shortcut: SampleBuffer carries no sample rate, so value() uses 48 kHz; upgrade when SampleBuffer stores AudioParams.
++			audio_dsp::run_on_sample_buffer(
++				&mut buffer,
++				DEFAULT_SAMPLE_RATE,
++				|buf, frames, ch, r| {
++					audio_dsp::process_limiter_interleaved(buf, frames, ch, r, params);
++				},
++			);
++		}
++		table.push(ValueType::Samples, NodeValue::Samples(buffer), None);
++	}
++
++	fn process_samples(
++		&self,
++		core: &NodeCore,
++		inputs: &NodeValueRow,
++		range: quercus_core::TimeRange,
++		output: &mut SampleBuffer,
++	) {
++		let input = match inputs.get(SAMPLES_INPUT) {
++			Some(NodeValue::Samples(b)) => b,
++			_ => return,
++		};
++		let params = Self::read_params(core, inputs, range.in_());
++		audio_dsp::process_samples_with(input, output, range, |buf, frames, ch, rate| {
++			audio_dsp::process_limiter_interleaved(buf, frames, ch, rate, params);
++		});
++	}
++
++	fn duplicate(&self, _core: &NodeCore) -> Option<Box<dyn NodeBehavior>> {
++		Some(Box::new(LimiterNode))
++	}
++}
++
++/// Construct a [`LimiterNode`] with `samples_in`, `ceiling_db`, and `release_ms`.
++pub fn create() -> (NodeCore, Box<dyn NodeBehavior>) {
++	let mut core = audio_dsp::init_audio_effect_core();
++	audio_dsp::add_float_input(
++		&mut core,
++		CEILING_INPUT,
++		LIMITER_CEILING_DEFAULT_DB,
++		LIMITER_CEILING_MIN_DB,
++		LIMITER_CEILING_MAX_DB,
++	);
++	audio_dsp::add_float_input(
++		&mut core,
++		RELEASE_INPUT,
++		LIMITER_RELEASE_DEFAULT_MS,
++		LIMITER_RELEASE_MIN_MS,
++		LIMITER_RELEASE_MAX_MS,
++	);
++	(core, Box::new(LimiterNode))
++}
++
++/// Append the Limiter node type to the built-in factory table.
++pub fn register(meta: &mut Vec<NodeMeta>) {
++	meta.push(NodeMeta {
++		type_id: AUDIO_EFFECT_LIMITER_TYPE_ID,
++		name: "Limiter",
++		categories: &[Category::Filter],
++		create,
++	});
++}
++
++#[cfg(test)]
++mod tests {
++	use super::*;
++	use crate::nodes::audio_dsp::test_planar;
++	use quercus_core::{Rational, TimeRange};
++
++	#[test]
++	fn input_names() {
++		let n = LimiterNode;
++		assert_eq!(n.input_name(SAMPLES_INPUT), "Samples");
++		assert_eq!(n.input_name(CEILING_INPUT), "Ceiling (dB)");
++		assert_eq!(n.input_name(RELEASE_INPUT), "Release (ms)");
++		assert_eq!(n.input_name("other"), "other");
++	}
++
++	#[test]
++	fn create_wires_inputs_and_flags() {
++		let (core, behavior) = create();
++		assert_eq!(behavior.name(), "Limiter");
++		assert_eq!(behavior.type_id(), AUDIO_EFFECT_LIMITER_TYPE_ID);
++		assert_eq!(behavior.categories(), &[Category::Filter]);
++		assert!(!behavior.description().is_empty());
++		assert_eq!(core.effect_input, SAMPLES_INPUT);
++		assert_ne!(core.flags & crate::node::flags::AUDIO_EFFECT, 0);
++		assert_eq!(
++			core.get_input(CEILING_INPUT).unwrap().default,
++			NodeValue::Float(-1.0)
++		);
++		assert_eq!(
++			core.get_input(RELEASE_INPUT).unwrap().default,
++			NodeValue::Float(50.0)
++		);
++	}
++
++	#[test]
++	fn value_unallocated_pushes_nothing() {
++		let (core, behavior) = create();
++		let mut table = NodeValueTable::default();
++		behavior.value(&core, &NodeValueRow::new(), Rational::new(0, 1), &mut table);
++		assert!(table.is_empty());
++	}
++
++	#[test]
++	fn value_static_caps_peak_and_leaves_quiet_untouched() {
++		let (core, behavior) = create();
++		let ceiling = 10f64.powf(-1.0 / 20.0);
++
++		let loud = test_planar(1, 256, &[1.5; 256]);
++		let inputs =
++			NodeValueRow::from([(SAMPLES_INPUT.to_string(), NodeValue::Samples(loud.clone()))]);
++		let mut table = NodeValueTable::default();
++		behavior.value(&core, &inputs, Rational::new(0, 1), &mut table);
++		let out = match table.get(ValueType::Samples).unwrap() {
++			NodeValue::Samples(s) => s,
++			_ => panic!("samples"),
++		};
++		for i in 0..256 {
++			assert!(out.sample_value(0, i).abs() <= ceiling + 1e-5);
++		}
++		assert_eq!(loud.sample_value(0, 0), 1.5);
++
++		let quiet = test_planar(1, 64, &[0.25; 64]);
++		let inputs = NodeValueRow::from([(SAMPLES_INPUT.to_string(), NodeValue::Samples(quiet))]);
++		let mut table = NodeValueTable::default();
++		behavior.value(&core, &inputs, Rational::new(0, 1), &mut table);
++		let out = match table.get(ValueType::Samples).unwrap() {
++			NodeValue::Samples(s) => s,
++			_ => panic!("samples"),
++		};
++		assert!((out.sample_value(0, 63) - 0.25).abs() < 1e-6);
++	}
++
++	#[test]
++	fn value_dynamic_param_pushes_through() {
++		let (mut core, behavior) = create();
++		core.keyframe_track_mut(CEILING_INPUT, -1)
++			.set_key(crate::keyframe::Keyframe {
++				time: Rational::new(0, 1),
++				value: NodeValue::Float(-6.0),
++				interpolation: crate::keyframe::Interpolation::Linear,
++				bezier_in: (0.0, 0.0),
++				bezier_out: (0.0, 0.0),
++			});
++		let buf = test_planar(1, 16, &[1.5; 16]);
++		let inputs = NodeValueRow::from([(SAMPLES_INPUT.to_string(), NodeValue::Samples(buf))]);
++		let mut table = NodeValueTable::default();
++		behavior.value(&core, &inputs, Rational::new(0, 1), &mut table);
++		let out = match table.get(ValueType::Samples).unwrap() {
++			NodeValue::Samples(s) => s,
++			_ => panic!("samples"),
++		};
++		assert_eq!(out.sample_value(0, 0), 1.5);
++	}
++
++	#[test]
++	fn process_samples_stereo_nan_and_silence() {
++		let (core, behavior) = create();
++		let frames = 1024;
++		let range = TimeRange::new(Rational::new(0, 1), Rational::new(frames as i64, 48_000));
++
++		// Positive extreme ceiling clamps to 0 dBFS (1.0); NaN release falls back to default 50 ms.
++		let mut values = vec![0.0; frames * 2];
++		for i in 0..frames {
++			values[i] = 2.0;
++			values[frames + i] = -0.5;
++		}
++		let input = test_planar(2, frames, &values);
++		let inputs = NodeValueRow::from([
++			(SAMPLES_INPUT.to_string(), NodeValue::Samples(input)),
++			(CEILING_INPUT.to_string(), NodeValue::Float(12.0)),
++			(RELEASE_INPUT.to_string(), NodeValue::Float(f64::NAN)),
++		]);
++		let mut out = test_planar(2, frames, &vec![0.0; frames * 2]);
++		behavior.process_samples(&core, &inputs, range, &mut out);
++		assert!((out.sample_value(0, 0) - 1.0).abs() < 1e-5);
++		assert!((out.sample_value(1, 0) - (-0.25)).abs() < 1e-5);
++
++		// Silence stays silent.
++		let silence = test_planar(1, 64, &[0.0; 64]);
++		let inputs = NodeValueRow::from([(SAMPLES_INPUT.to_string(), NodeValue::Samples(silence))]);
++		let mut out = test_planar(1, 64, &[1.0; 64]);
++		behavior.process_samples(&core, &inputs, range, &mut out);
++		assert_eq!(out.sample_value(0, 63), 0.0);
++	}
++
++	#[test]
++	fn duplicate_clones() {
++		let (core, behavior) = create();
++		let dup = behavior.duplicate(&core).unwrap();
++		assert_eq!(dup.name(), "Limiter");
++		assert_eq!(dup.type_id(), AUDIO_EFFECT_LIMITER_TYPE_ID);
++	}
++}
+diff --git a/crates/quercus-node/src/nodes/mod.rs b/crates/quercus-node/src/nodes/mod.rs
+index 06c7b1a..25ac961 100644
+--- a/crates/quercus-node/src/nodes/mod.rs
++++ b/crates/quercus-node/src/nodes/mod.rs
+@@ -20,6 +20,7 @@
+ //! [`register_all`].
+ 
+ use crate::factory;
++pub mod audio_dsp;
+ pub mod blur;
+ mod checkerboard;
+ mod chromakey;
+@@ -29,6 +30,7 @@ mod colorcorrect;
+ mod colordifferencekey;
+ mod colormatrix;
+ pub mod compositesource;
++mod compressor;
+ mod cornerpindistortnode;
+ mod cropdistortnode;
+ mod despill;
+@@ -37,16 +39,20 @@ mod dirblur;
+ mod displaytransform;
+ mod dissolve;
+ mod dropshadowfilter;
++mod ducking;
+ mod edgedetect;
++mod eq;
+ mod erode;
+ mod flipdistortnode;
+ mod gamma;
++mod gate;
+ mod generatorwithmerge;
+ mod grade;
+ pub mod graphendpoints;
+ pub mod group;
+ mod invert;
+ mod keymix;
++mod limiter;
+ mod mask;
+ mod math;
+ mod mathbase;
+@@ -192,6 +198,15 @@ pub fn register_all() {
+ 	ramp::register(&mut meta);
+ 	multicamnode::register(&mut meta);
+ 
++	// Built-in Quercus audio effect nodes beyond Olive's Volume/Pan,
++	// registered after the C++ menu order and before the hidden virtual
++	// graph endpoints.
++	eq::register(&mut meta);
++	compressor::register(&mut meta);
++	limiter::register(&mut meta);
++	gate::register(&mut meta);
++	ducking::register(&mut meta);
++
+ 	// Quercus-only virtual graph endpoints (see
+ 	// [`graphendpoints`](crate::nodes::graphendpoints)). No C++ menu
+ 	// entry exists; they are appended after the C++ order ends and are
+diff --git a/crates/quercus-node/tests/factory_smoke_test.rs b/crates/quercus-node/tests/factory_smoke_test.rs
+index 8e96a53..cb43a53 100644
+--- a/crates/quercus-node/tests/factory_smoke_test.rs
++++ b/crates/quercus-node/tests/factory_smoke_test.rs
+@@ -97,6 +97,12 @@ const EXPECTED_ORDER: &[&str] = &[
+ 	"org.olivevideoeditor.Olive.colorbars",
+ 	"org.olivevideoeditor.Olive.ramp",
+ 	"org.olivevideoeditor.Olive.multicam",
++	// Built-in Quercus audio effect nodes beyond Olive's Volume/Pan.
++	"org.olivevideoeditor.Olive.eq",
++	"org.olivevideoeditor.Olive.compressor",
++	"org.olivevideoeditor.Olive.limiter",
++	"org.olivevideoeditor.Olive.gate",
++	"org.olivevideoeditor.Olive.ducking",
+ 	// Quercus-only virtual graph endpoints (no C++ counterpart; appended
+ 	// after the C++ menu order by `nodes::register_all`, hidden from
+ 	// every create menu).
+@@ -143,3 +149,36 @@ fn find_pan_entry() {
+ 	assert_eq!(meta.name, "Pan");
+ 	assert_eq!(meta.categories, &[Category::Filter]);
+ }
++
++/// All seven built-in audio effect nodes resolve in the factory and construct
++/// with `AUDIO_EFFECT` set and `samples_in` as their effect input.
++#[test]
++fn find_and_create_audio_effect_nodes() {
++	let factory = Factory::global();
++	let expected = [
++		(quercus_node::block::AUDIO_EFFECT_VOLUME_TYPE_ID, "Volume"),
++		(quercus_node::block::AUDIO_EFFECT_PAN_TYPE_ID, "Pan"),
++		(quercus_node::block::AUDIO_EFFECT_EQ_TYPE_ID, "EQ"),
++		(
++			quercus_node::block::AUDIO_EFFECT_COMPRESSOR_TYPE_ID,
++			"Compressor",
++		),
++		(quercus_node::block::AUDIO_EFFECT_LIMITER_TYPE_ID, "Limiter"),
++		(quercus_node::block::AUDIO_EFFECT_GATE_TYPE_ID, "Gate"),
++		(quercus_node::block::AUDIO_EFFECT_DUCKING_TYPE_ID, "Ducking"),
++	];
++	for (type_id, name) in expected {
++		let meta = factory
++			.find(type_id)
++			.unwrap_or_else(|| panic!("{type_id} must be registered"));
++		assert_eq!(meta.name, name);
++		assert_eq!(meta.categories, &[Category::Filter]);
++		let (core, behavior) = factory
++			.create_any(type_id)
++			.unwrap_or_else(|| panic!("{type_id} must construct"));
++		assert_eq!(behavior.type_id(), type_id);
++		assert_eq!(behavior.name(), name);
++		assert_ne!(core.flags & quercus_node::node::flags::AUDIO_EFFECT, 0);
++		assert_eq!(core.effect_input, "samples_in");
++	}
++}
+diff --git a/crates/quercus-render/src/eval/audio.rs b/crates/quercus-render/src/eval/audio.rs
+index a175f32..7ee44f8 100644
+--- a/crates/quercus-render/src/eval/audio.rs
++++ b/crates/quercus-render/src/eval/audio.rs
+@@ -163,14 +163,7 @@ fn effect_param(effect: &crate::ticket::MontageAudioEffect, input: &str, default
+ 		.unwrap_or(default)
+ }
+ 
+-/// Three-band EQ: one-pole low/high split with per-band dB gains.
+-///
+-/// `buf` holds `frames * channels` interleaved F32 samples and is modified
+-/// in place; `rate` is the sample rate in Hz (clamped to at least 1). The
+-/// low band is a one-pole low-pass at 200 Hz, the high band is the residual
+-/// above a 4 kHz low-pass, and the mid band is what remains. `effect`
+-/// supplies the low/mid/high gains in dB, each clamped to `[-24, 24]` and
+-/// defaulting to 0.
++/// Three-band EQ: delegates to [`quercus_node::nodes::audio_dsp::process_eq_interleaved`].
+ fn apply_eq(
+ 	buf: &mut [f32],
+ 	frames: usize,
+@@ -178,40 +171,17 @@ fn apply_eq(
+ 	effect: &crate::ticket::MontageAudioEffect,
+ 	rate: f64,
+ ) {
+-	let rate = rate.max(1.0);
+-	let gain =
+-		|input: &str| 10f64.powf(effect_param(effect, input, 0.0).clamp(-24.0, 24.0) / 20.0) as f32;
+-	let low_gain = gain(quercus_node::block::AUDIO_EQ_LOW_GAIN_INPUT);
+-	let mid_gain = gain(quercus_node::block::AUDIO_EQ_MID_GAIN_INPUT);
+-	let high_gain = gain(quercus_node::block::AUDIO_EQ_HIGH_GAIN_INPUT);
+-	let low_alpha = (1.0 - (-std::f64::consts::TAU * 200.0 / rate).exp()) as f32;
+-	let high_alpha = (1.0 - (-std::f64::consts::TAU * 4_000.0 / rate).exp()) as f32;
+-	let mut low = vec![0.0f32; channels];
+-	let mut high_lp = vec![0.0f32; channels];
+-	for frame in 0..frames {
+-		for channel in 0..channels {
+-			let x = buf[frame * channels + channel];
+-			low[channel] += low_alpha * (x - low[channel]);
+-			high_lp[channel] += high_alpha * (x - high_lp[channel]);
+-			let low_band = low[channel];
+-			let high_band = x - high_lp[channel];
+-			let mid_band = x - low_band - high_band;
+-			buf[frame * channels + channel] =
+-				low_band * low_gain + mid_band * mid_gain + high_band * high_gain;
+-		}
+-	}
++	use quercus_node::nodes::audio_dsp::{self, EqParams};
++	let params = EqParams {
++		low_gain_db: effect_param(effect, quercus_node::block::AUDIO_EQ_LOW_GAIN_INPUT, 0.0),
++		mid_gain_db: effect_param(effect, quercus_node::block::AUDIO_EQ_MID_GAIN_INPUT, 0.0),
++		high_gain_db: effect_param(effect, quercus_node::block::AUDIO_EQ_HIGH_GAIN_INPUT, 0.0),
++	};
++	audio_dsp::process_eq_interleaved(buf, frames, channels, rate, params);
+ }
+ 
+-/// Feed-forward compressor with a sample-peak detector and exponential
+-/// attack/release smoothing.
+-///
+-/// `buf` holds `frames * channels` interleaved F32 samples and is modified
+-/// in place; `rate` is the sample rate in Hz (clamped to at least 1); the
+-/// detector peak is linked across channels. `effect` supplies threshold
+-/// (dB, clamped to `[-80, 0]`, default -24), ratio (clamped to `[1, 40]`,
+-/// default 4), attack (ms, clamped to `[0.1, 1000]`, default 10), release
+-/// (ms, clamped to `[1, 5000]`, default 100) and makeup gain (dB, clamped
+-/// to `[-24, 24]`, default 0), applied after the envelope.
++/// Feed-forward compressor: delegates to
++/// [`quercus_node::nodes::audio_dsp::process_compressor_interleaved`].
+ fn apply_compressor(
+ 	buf: &mut [f32],
+ 	frames: usize,
+@@ -219,58 +189,40 @@ fn apply_compressor(
+ 	effect: &crate::ticket::MontageAudioEffect,
+ 	rate: f64,
+ ) {
+-	let rate = rate.max(1.0);
+-	let threshold = effect_param(
+-		effect,
+-		quercus_node::block::AUDIO_COMP_THRESHOLD_INPUT,
+-		-24.0,
+-	)
+-	.clamp(-80.0, 0.0);
+-	let ratio =
+-		effect_param(effect, quercus_node::block::AUDIO_COMP_RATIO_INPUT, 4.0).clamp(1.0, 40.0);
+-	let attack_ms = effect_param(effect, quercus_node::block::AUDIO_COMP_ATTACK_INPUT, 10.0)
+-		.clamp(0.1, 1_000.0);
+-	let release_ms = effect_param(effect, quercus_node::block::AUDIO_COMP_RELEASE_INPUT, 100.0)
+-		.clamp(1.0, 5_000.0);
+-	let makeup = 10f64.powf(
+-		effect_param(effect, quercus_node::block::AUDIO_COMP_MAKEUP_INPUT, 0.0).clamp(-24.0, 24.0)
+-			/ 20.0,
+-	) as f32;
+-	let attack = (-1.0f64 / (rate * attack_ms / 1_000.0)).exp() as f32;
+-	let release = (-1.0f64 / (rate * release_ms / 1_000.0)).exp() as f32;
+-	let mut envelope = 1.0f32;
+-	for frame in 0..frames {
+-		let mut peak = 0.0f32;
+-		for channel in 0..channels {
+-			peak = peak.max(buf[frame * channels + channel].abs());
+-		}
+-		let peak_db = 20.0 * (peak.max(1e-9) as f64).log10();
+-		let target_db = if peak_db > threshold {
+-			threshold + (peak_db - threshold) / ratio
+-		} else {
+-			peak_db
+-		};
+-		let target = 10f32.powf(((target_db - peak_db) / 20.0) as f32);
+-		let coeff = if target < envelope { attack } else { release };
+-		envelope = coeff * envelope + (1.0 - coeff) * target;
+-		let gain = envelope * makeup;
+-		for channel in 0..channels {
+-			buf[frame * channels + channel] *= gain;
+-		}
+-	}
++	use quercus_node::nodes::audio_dsp::{self, CompressorParams};
++	let defaults = CompressorParams::default();
++	let params = CompressorParams {
++		threshold_db: effect_param(
++			effect,
++			quercus_node::block::AUDIO_COMP_THRESHOLD_INPUT,
++			defaults.threshold_db,
++		),
++		ratio: effect_param(
++			effect,
++			quercus_node::block::AUDIO_COMP_RATIO_INPUT,
++			defaults.ratio,
++		),
++		attack_ms: effect_param(
++			effect,
++			quercus_node::block::AUDIO_COMP_ATTACK_INPUT,
++			defaults.attack_ms,
++		),
++		release_ms: effect_param(
++			effect,
++			quercus_node::block::AUDIO_COMP_RELEASE_INPUT,
++			defaults.release_ms,
++		),
++		makeup_db: effect_param(
++			effect,
++			quercus_node::block::AUDIO_COMP_MAKEUP_INPUT,
++			defaults.makeup_db,
++		),
++	};
++	audio_dsp::process_compressor_interleaved(buf, frames, channels, rate, params);
+ }
+ 
+-/// Brick-wall peak limiter with an instantaneous attack and an
+-/// exponential release. The envelope gain is the minimum of the gain
+-/// needed to put the current sample frame under the ceiling and the
+-/// released previous gain, so the output never exceeds `ceiling_db`
+-/// (a final sample clamp guarantees the bound even after f32 rounding).
+-///
+-/// `buf` holds `frames * channels` interleaved F32 samples and is modified
+-/// in place; `rate` is the sample rate in Hz (clamped to at least 1). The
+-/// detector is linked across channels. `effect` supplies `ceiling` (dB,
+-/// clamped to `[-60, 0]`, default -1) and `release` (ms, clamped to
+-/// `[1, 5000]`, default 50).
++/// Brick-wall peak limiter: delegates to
++/// [`quercus_node::nodes::audio_dsp::process_limiter_interleaved`].
+ fn apply_limiter(
+ 	buf: &mut [f32],
+ 	frames: usize,
+@@ -278,48 +230,25 @@ fn apply_limiter(
+ 	effect: &crate::ticket::MontageAudioEffect,
+ 	rate: f64,
+ ) {
+-	let rate = rate.max(1.0);
+-	let ceiling_db = effect_param(
+-		effect,
+-		quercus_node::block::AUDIO_LIMITER_CEILING_INPUT,
+-		-1.0,
+-	)
+-	.clamp(-60.0, 0.0);
+-	let release_ms = effect_param(
+-		effect,
+-		quercus_node::block::AUDIO_LIMITER_RELEASE_INPUT,
+-		50.0,
+-	)
+-	.clamp(1.0, 5_000.0);
+-	let ceiling = 10f64.powf(ceiling_db / 20.0) as f32;
+-	let release = (-1.0f64 / (rate * release_ms / 1_000.0)).exp() as f32;
+-	let mut envelope = 1.0f32;
+-	for frame in 0..frames {
+-		let mut peak = 0.0f32;
+-		for channel in 0..channels {
+-			peak = peak.max(buf[frame * channels + channel].abs());
+-		}
+-		let required = if peak > ceiling { ceiling / peak } else { 1.0 };
+-		if required < envelope {
+-			// Instant attack: reduce the gain on this sample.
+-			envelope = required;
+-		} else {
+-			envelope = release * envelope + (1.0 - release) * 1.0;
+-		}
+-		for channel in 0..channels {
+-			let index = frame * channels + channel;
+-			buf[index] = (buf[index] * envelope).clamp(-ceiling, ceiling);
+-		}
+-	}
++	use quercus_node::nodes::audio_dsp::{self, LimiterParams};
++	let defaults = LimiterParams::default();
++	let params = LimiterParams {
++		ceiling_db: effect_param(
++			effect,
++			quercus_node::block::AUDIO_LIMITER_CEILING_INPUT,
++			defaults.ceiling_db,
++		),
++		release_ms: effect_param(
++			effect,
++			quercus_node::block::AUDIO_LIMITER_RELEASE_INPUT,
++			defaults.release_ms,
++		),
++	};
++	audio_dsp::process_limiter_interleaved(buf, frames, channels, rate, params);
+ }
+ 
+-/// Sample-peak noise gate with attack/release smoothing and a hold time.
+-///
+-/// The detector is linked across channels (the frame peak). A frame at or
+-/// above `threshold_db` opens the gate and resets the hold counter; frames
+-/// below threshold stay open until the hold expires, then the gain
+-/// releases toward silence. The gate starts open so the first transient is
+-/// not swallowed.
++/// Sample-peak noise gate: delegates to
++/// [`quercus_node::nodes::audio_dsp::process_gate_interleaved`].
+ fn apply_gate(
+ 	buf: &mut [f32],
+ 	frames: usize,
+@@ -327,50 +256,35 @@ fn apply_gate(
+ 	effect: &crate::ticket::MontageAudioEffect,
+ 	rate: f64,
+ ) {
+-	let rate = rate.max(1.0);
+-	let threshold_db = effect_param(
+-		effect,
+-		quercus_node::block::AUDIO_GATE_THRESHOLD_INPUT,
+-		-40.0,
+-	)
+-	.clamp(-100.0, 0.0);
+-	let attack_ms =
+-		effect_param(effect, quercus_node::block::AUDIO_GATE_ATTACK_INPUT, 5.0).clamp(0.1, 1_000.0);
+-	let release_ms = effect_param(effect, quercus_node::block::AUDIO_GATE_RELEASE_INPUT, 100.0)
+-		.clamp(1.0, 5_000.0);
+-	let hold_ms =
+-		effect_param(effect, quercus_node::block::AUDIO_GATE_HOLD_INPUT, 20.0).clamp(0.0, 5_000.0);
+-	let threshold = 10f64.powf(threshold_db / 20.0) as f32;
+-	let attack = (-1.0f64 / (rate * attack_ms / 1_000.0)).exp() as f32;
+-	let release = (-1.0f64 / (rate * release_ms / 1_000.0)).exp() as f32;
+-	let hold_frames = (rate * hold_ms / 1_000.0).round() as usize;
+-	let mut hold = 0usize;
+-	let mut gain = 1.0f32;
+-	for frame in 0..frames {
+-		let mut peak = 0.0f32;
+-		for channel in 0..channels {
+-			peak = peak.max(buf[frame * channels + channel].abs());
+-		}
+-		let target = if peak >= threshold {
+-			hold = hold_frames;
+-			1.0
+-		} else if hold > 0 {
+-			hold -= 1;
+-			1.0
+-		} else {
+-			0.0
+-		};
+-		let coeff = if target > gain { attack } else { release };
+-		gain = coeff * gain + (1.0 - coeff) * target;
+-		for channel in 0..channels {
+-			buf[frame * channels + channel] *= gain;
+-		}
+-	}
++	use quercus_node::nodes::audio_dsp::{self, GateParams};
++	let defaults = GateParams::default();
++	let params = GateParams {
++		threshold_db: effect_param(
++			effect,
++			quercus_node::block::AUDIO_GATE_THRESHOLD_INPUT,
++			defaults.threshold_db,
++		),
++		attack_ms: effect_param(
++			effect,
++			quercus_node::block::AUDIO_GATE_ATTACK_INPUT,
++			defaults.attack_ms,
++		),
++		release_ms: effect_param(
++			effect,
++			quercus_node::block::AUDIO_GATE_RELEASE_INPUT,
++			defaults.release_ms,
++		),
++		hold_ms: effect_param(
++			effect,
++			quercus_node::block::AUDIO_GATE_HOLD_INPUT,
++			defaults.hold_ms,
++		),
++	};
++	audio_dsp::process_gate_interleaved(buf, frames, channels, rate, params);
+ }
+ 
+-/// Sidechain ducker: when the detector (the already-mixed sequence
+-/// accumulator) is at or above `threshold_db`, the clip is attenuated by
+-/// `amount_db` with attack/release smoothing.
++/// Sidechain ducker: delegates to
++/// [`quercus_node::nodes::audio_dsp::process_ducking_interleaved`].
+ ///
+ /// The sidechain is the montage accumulator at the clip's position, not
+ /// the clip's own signal and not a future clip. It is therefore only
+@@ -391,60 +305,42 @@ fn apply_ducking(
+ 		);
+ 		return;
+ 	};
+-	let rate = rate.max(1.0);
+-	let threshold_db = effect_param(
+-		effect,
+-		quercus_node::block::AUDIO_DUCKING_THRESHOLD_INPUT,
+-		-30.0,
+-	)
+-	.clamp(-100.0, 0.0);
+-	let amount_db = effect_param(
+-		effect,
+-		quercus_node::block::AUDIO_DUCKING_AMOUNT_INPUT,
+-		-12.0,
+-	)
+-	.clamp(-60.0, 0.0);
+-	let attack_ms = effect_param(
+-		effect,
+-		quercus_node::block::AUDIO_DUCKING_ATTACK_INPUT,
+-		50.0,
+-	)
+-	.clamp(0.1, 5_000.0);
+-	let release_ms = effect_param(
+-		effect,
+-		quercus_node::block::AUDIO_DUCKING_RELEASE_INPUT,
+-		300.0,
+-	)
+-	.clamp(1.0, 10_000.0);
+-	let threshold = 10f64.powf(threshold_db / 20.0) as f32;
+-	let amount = 10f64.powf(amount_db / 20.0) as f32;
+-	let attack = (-1.0f64 / (rate * attack_ms / 1_000.0)).exp() as f32;
+-	let release = (-1.0f64 / (rate * release_ms / 1_000.0)).exp() as f32;
+-	let mut envelope = 1.0f32;
+-	for frame in 0..frames {
+-		let mut detector = 0.0f32;
+-		for channel in 0..channels {
+-			if let Some(value) = sidechain.get(frame * channels + channel) {
+-				detector = detector.max(value.abs());
+-			}
+-		}
+-		let target = if detector >= threshold { amount } else { 1.0 };
+-		let coeff = if target < envelope { attack } else { release };
+-		envelope = coeff * envelope + (1.0 - coeff) * target;
+-		for channel in 0..channels {
+-			buf[frame * channels + channel] *= envelope;
+-		}
+-	}
++	use quercus_node::nodes::audio_dsp::{self, DuckingParams};
++	let defaults = DuckingParams::default();
++	let params = DuckingParams {
++		threshold_db: effect_param(
++			effect,
++			quercus_node::block::AUDIO_DUCKING_THRESHOLD_INPUT,
++			defaults.threshold_db,
++		),
++		amount_db: effect_param(
++			effect,
++			quercus_node::block::AUDIO_DUCKING_AMOUNT_INPUT,
++			defaults.amount_db,
++		),
++		attack_ms: effect_param(
++			effect,
++			quercus_node::block::AUDIO_DUCKING_ATTACK_INPUT,
++			defaults.attack_ms,
++		),
++		release_ms: effect_param(
++			effect,
++			quercus_node::block::AUDIO_DUCKING_RELEASE_INPUT,
++			defaults.release_ms,
++		),
++	};
++	audio_dsp::process_ducking_interleaved(buf, frames, channels, rate, params, sidechain);
+ }
+ 
+ /// Apply one built-in audio effect to an interleaved chunk in place.
+ ///
+ /// Dispatch is by `effect.type_id`: `EQ`, `Compressor`, `Limiter`, `Gate`
+-/// and `Ducking` have dedicated kernels; `Volume`/`Pan` drive the existing
+-/// node behavior through the factory, so the mixer reuses the node graph's
+-/// `process_samples` kernels instead of duplicating them. A disabled
+-/// effect is bypassed, and an unknown type id passes the chunk through
+-/// with a one-shot warning ([`warn_unsupported_once`]).
++/// and `Ducking` call the shared DSP kernels in
++/// [`quercus_node::nodes::audio_dsp`]; `Volume`/`Pan` drive their node
++/// behavior through the factory, so the mixer and node graph share one
++/// implementation for every built-in audio effect. A disabled effect is
++/// bypassed, and an unknown type id passes the chunk through with a
++/// one-shot warning ([`warn_unsupported_once`]).
+ ///
+ /// `buf` holds `frames * channels` interleaved F32 samples and is modified
+ /// in place; `frames` is a frame count (not a sample count); `rate` is the
+diff --git a/docs/zh/engine-capabilities.md b/docs/zh/engine-capabilities.md
+index 13edd06..40e34d9 100644
+--- a/docs/zh/engine-capabilities.md
++++ b/docs/zh/engine-capabilities.md
+@@ -4,13 +4,13 @@
+ 所以本文不把“没有镜头检测工具”算作引擎缺口。这里只评估引擎作为 NLE 的
+ **效果与后期能力**，不重复列出正在修复的导出 bug，也不讨论 MCP 工具暴露。
+ 
+-## 1. 内置效果清单（68 个）
++## 1. 内置效果清单（73 个）
+ 
+ | 类别 | 数量 | 节点 |
+ |---|---:|---|
+ | Color | 13 | Display Transform、OCIO Color Grading (Linear/Log)、White Balance、OCIO LUT、Three-Way Color、Color Matrix、Color Correct、Gamma、Saturation、Invert、Clamp、Grade |
+ | Distort | 11 | Transform、Crop、Flip、Corner Pin、Mask、Wave、Tile、Swirl、Ripple、Position、Mirror |
+-| Filter | 12 | Volume、Pan、Blur、Stroke、Mosaic、Opacity、Drop Shadow、Dilate、Edge Detect、Erode、Directional Blur、Sharpen |
++| Filter | 17 | Volume、Pan、EQ、Compressor、Limiter、Gate、Ducking、Blur、Stroke、Mosaic、Opacity、Drop Shadow、Dilate、Edge Detect、Erode、Directional Blur、Sharpen |
+ | Generator | 13 | Polygon、Orthographic Matrix、Solid、Text (Legacy ×2)、Text、Value、Shape、Noise、Time Format、Checkerboard、Color Bars、Ramp |
+ | Keying | 3 | Color Difference Key、Despill、Chroma Key |
+ | Math | 7 | Math、Trigonometry、Merge、Dissolve、KeyMix、Premultiply、Unpremultiply |
+@@ -82,7 +82,7 @@
+    `encode_subtitle` 的 0/0 时间占位路径。
+ 
+ **P1**
+-3. 音频后期：高级效果节点化、显式 sidechain、响度归一化、轨道级效果；
++3. 音频后期：显式 sidechain、响度归一化、轨道级效果；
+    字幕独立块、OTIO/FCPXML 映射与容器字幕流。
+ 4. 调色：Curves、HSL qualifier/二级校色；视频示波器（histogram/waveform/vectorscope）
+    或至少直方图/饱和度统计 API；LUT 资产/输入色彩空间识别。
+@@ -96,7 +96,7 @@
+ 
+ ## 6. 结论
+ 
+-- 68 个内置效果覆盖了 **剪辑、一级调色、变换、键控、生成器、文字、基础滤镜**，
++- 73 个内置效果覆盖了 **剪辑、一级调色、变换、键控、生成器、文字、基础滤镜**，
+   对一个纪录片式短片（原片主要靠硬切 + 一级调色 + 字幕 + 音乐）来说，
+   **调色和标题够用**。
+ - 基础音频后期和 SRT 烧录工作流已经可用；剩余关键是 **音频自动化/solo**、
+diff --git a/docs/zh/plan/engine-audio-subtitle-spec.md b/docs/zh/plan/engine-audio-subtitle-spec.md
+index 098d442..4d37000 100644
+--- a/docs/zh/plan/engine-audio-subtitle-spec.md
++++ b/docs/zh/plan/engine-audio-subtitle-spec.md
+@@ -5,11 +5,11 @@
+ 
+ > **实施状态（2026-11-25，workspace 0.7.2）**
+ >
+-> - 音频已完成：片段 gain/pan/fade、可撤销的静态效果链、Volume/Pan 接入混音、
+->   EQ/Compressor/Limiter/Gate/Ducking 内核、mute、主总线效果、LUFS/峰值测量、
++> - 音频已完成：片段 gain/pan/fade、可撤销的静态效果链、Volume/Pan/EQ/Compressor/Limiter/Gate/Ducking
++>   节点注册与共享混音内核、mute、主总线效果、LUFS/峰值测量、
+ >   `.ove` 序列化及 Wire/worker 传递。
+ > - 音频未完成：参数关键帧/包络、solo、响度归一化、轨道级效果、子混音/路由、
+->   环绕声、音频 OFX，以及完整的端到端验收。EQ 等高级效果尚未注册为独立节点。
++>   环绕声、音频 OFX，以及完整的端到端验收。
+ > - 字幕已采用替代路线落地：SRT 导入为视频轨 Text3 片段，因此预览/烧录、撤销和
+ >   `.ove` 持久化复用现有文字路径；支持 SRT 导出和部分样式。
+ > - 字幕未完成：独立字幕块/字幕轨语义、完整样式（边距/行距/水平对齐）、安全区、
+diff --git a/docs/zh/quercus-capabilities.md b/docs/zh/quercus-capabilities.md
+index 264526e..4fb272d 100644
+--- a/docs/zh/quercus-capabilities.md
++++ b/docs/zh/quercus-capabilities.md
+@@ -20,7 +20,7 @@ Oak 是参考实现，其他前端可以用同一套引擎构建自己的编辑
+ | 公开 Rust SDK 模块 | 26 |
+ | C ABI 导出符号（`quercus_engine.h`） | 748 |
+ | 语义编辑命令（`EditCommand`） | 74 |
+-| 内置效果节点 | 68 |
++| 内置效果节点 | 73 |
+ | 转场类型 | 4（Cross Dissolve / Fade / Wipe / Slide） |
+ | 导出容器格式 / 编码器 / 像素格式 | 15 / 19 / 5 |
+ | 渲染后端 / GPU 后端 | 4 / 4 |
+@@ -61,7 +61,7 @@ Oak 是参考实现，其他前端可以用同一套引擎构建自己的编辑
+ | 媒体 | 多机位 | `SetMulticamEnabled/SwitchMulticam/CreateMulticamSequence`、`EditorSession::multicam_*` | 角度/源/向导 |
+ | 媒体 | 自定义媒体 I/O | `mediaio::register_media_io` | 替换解码/探测实现 |
+ | 媒体 | 缩略图 / 波形 | `task::render_thumbnail`、`extract_waveform`、`Thumbnail`、`Waveform` | 异步任务 |
+-| 效果 | 68 个内置效果节点 | `effect::{factory_entries,factory_name,dynamic_factory_entries}` | 13 调色 / 11 变形 / 12 滤镜 / 13 生成器 / 3 键控 / 7 数学 / 转场 / 时间 / Group |
++| 效果 | 73 个内置效果节点 | `effect::{factory_entries,factory_name,dynamic_factory_entries}` | 13 调色 / 11 变形 / 17 滤镜 / 13 生成器 / 3 键控 / 7 数学 / 转场 / 时间 / Group |
+ | 效果 | 效果链 | `Project::{effect_chain,effect_chain_insert,effect_chain_remove,effect_chain_move,effect_set_enabled,effect_is_enabled,effect_input_id,plugin_instance_handle}` | closest-to-source 顺序 |
+ | 效果 | 参数 / 关键帧 | `SetNodeStandardValue`、`UpsertNodeKeyframe`、`RemoveNodeKeyframe`、`SetNodeValueAtTime`、`SetNodeTextValue`、`PushNodeButton` | 支持 Hold/Linear/Bezier |
+ | 调色 | 一级/风格化节点 | `Color Correct`、`Grade`、`Three-Way Color`、`White Balance`、`Saturation`、`Gamma`、`Color Matrix`、`Invert`、`Clamp` | 饱和度/对比/增益/黑点白点/色温/三通道 |
+@@ -77,7 +77,7 @@ Oak 是参考实现，其他前端可以用同一套引擎构建自己的编辑
+ | 音频 | 设备输出 | `audio::{create_instance,destroy_instance,output_device_names,set_output_device,output_levels,seconds,push_to_output,...}` | 电平/时钟/缓冲/underflow |
+ | 音频 | 音频渲染 | `task::render_audio`、`AudioBlock`、`LevelStats` | 48k/立体声等 |
+ | 音频 | 波形分析 | `extract_waveform`、`Waveform::{peaks,point}`、`audio_analysis::{place_by_source_time,place_by_waveform_offset,estimate_envelope_offset,estimate_stretch_offset}` | 对齐/包络/拉伸估计 |
+-| 音频 | 音量/声像 | `Volume`、`Pan` 节点与混音内核 | 已接入预览、离线和 worker 混音 |
++| 音频 | 音频效果节点 | `Volume`、`Pan`、`EQ`、`Compressor`、`Limiter`、`Gate`、`Ducking` 节点与共享混音内核 | 已注册节点工厂并接入预览、离线和 worker 混音 |
+ | 音频 | 片段效果链 | `add_clip_audio_effect`、`remove_clip_audio_effect`、`set_clip_audio_effect_{enabled,param}` | Volume/Pan/EQ/Compressor/Limiter/Gate/Ducking；静态参数、有序执行、可撤销 |
+ | 音频 | 主总线效果 | `audio_bus_effects`、`add_audio_bus_effect`、`remove_audio_bus_effect`、`set_audio_bus_effect_{enabled,param}` | 总线 Volume/Pan/EQ/Compressor/Limiter/Gate；随工程设置保存 |
+ | 音频 | 响度测量 | `EditorSession::measure_loudness` | 近似 EBU R128 integrated LUFS 与 4x 插值峰值；不包含自动归一化 |
+@@ -154,7 +154,7 @@ export.wait();
+ - 调色缺 **Curves / HSL 二级校色 / qualifier**；一级调色与 OCIO/LUT 完整。
+ - 字幕目前以 **Text3 片段**实现，不是独立字幕块；样式部分字段受限。
+ - 音频效果参数目前为静态值；音量/效果关键帧包络、轨道 solo、响度归一化、轨道级效果、
+-  子混音/路由、环绕声和音频 OFX 尚未提供。EQ 等高级效果是混音内核，尚未注册为独立节点。
++  子混音/路由、环绕声和音频 OFX 尚未提供。
+ - `render_frame_f32` 返回工作色彩空间像素，调用方需做显示变换（`utils::working_to_display_target`）。
+ - 撤销栈是进程级全局的。
+ 

@@ -1,0 +1,5297 @@
+From b3549cf2567be10a4d3d63eb414d9e7adf840529 Mon Sep 17 00:00:00 2001
+From: liangsheng12333 <liangshengsheng06@gmail.com>
+Date: Tue, 15 Dec 2026 19:45:33 +0800
+Subject: [PATCH 1/2] feat(audio): add track-level audio effect chains (#49)
+
+- Persist TrackBehavior::audio_effects (reusing ClipAudioEffect) in .ove XML with empty-chain omission and duplicate() preservation.
+- Add AudioTrackBus on AudioTicketParams/AudioTicketSpec and HelloCapsMsg::track_audio_effects worker capability negotiation with inline fallback for legacy workers.
+- Mix audio clips per track before applying track-level effect chains and summing into the sequence accumulator ahead of master-bus effects, sanitizing non-finite samples.
+- Wire preview_audio, RenderTask/ExportTask, loudness measurement/normalization, and WorkerSession to carry track_buses consistently.
+- Add undoable track audio effect commands, 7 C ABI entry points (reusing QuercusClipAudioEffectInfo), Rust SDK wrappers, regenerated C header/docs (751 -> 758 functions), and unit/IPC/E2E tests.
+
+Signed-off-by: liangsheng12333 <liangshengsheng06@gmail.com>
+---
+ crates/quercus-engine-rs/src/editor.rs        | 141 ++++
+ crates/quercus-engine-rs/src/editor/audio.rs  | 290 +++++--
+ crates/quercus-engine-rs/tests/audio_e2e.rs   | 200 +++++
+ .../quercus-engine/include/quercus_engine.h   |   9 +-
+ crates/quercus-engine/src/editor/audio.rs     | 714 ++++++++++++++++++
+ crates/quercus-engine/src/editor_commands.rs  |   2 +
+ .../src/editor_commands/tests/tracks.rs       | 222 ++++++
+ .../src/editor_commands/track_audio.rs        | 216 ++++++
+ crates/quercus-engine/src/preview_audio.rs    | 161 +++-
+ crates/quercus-engine/src/worker/mod.rs       |  13 +
+ .../src/worker/procpool_integration.rs        | 153 +++-
+ crates/quercus-engine/src/worker/tests.rs     | 153 ++++
+ crates/quercus-node/src/block.rs              |  58 +-
+ crates/quercus-node/src/track.rs              |  53 +-
+ crates/quercus-node/tests/serializer_test.rs  | 118 +++
+ crates/quercus-render/src/eval/audio.rs       | 251 ++++--
+ crates/quercus-render/src/eval/tests.rs       | 476 ++++++++++++
+ crates/quercus-render/src/ipc.rs              |  37 +
+ crates/quercus-render/src/ipc/tests.rs        |  55 ++
+ crates/quercus-render/src/procpool.rs         |  52 +-
+ crates/quercus-render/src/procpool/tests.rs   | 208 +++++
+ crates/quercus-render/src/ticket.rs           |  60 ++
+ crates/quercus-task/src/render.rs             |  30 +-
+ crates/quercus-task/src/render/tests.rs       | 104 ++-
+ docs/c-api/reference.md                       |  44 +-
+ docs/zh/engine-capabilities.md                |  11 +-
+ docs/zh/plan/engine-audio-subtitle-spec.md    |   8 +-
+ docs/zh/quercus-capabilities.md               |   3 +-
+ tooling/gen_c_api_docs.py                     |   2 +-
+ 29 files changed, 3625 insertions(+), 219 deletions(-)
+ create mode 100644 crates/quercus-engine/src/editor_commands/track_audio.rs
+
+diff --git a/crates/quercus-engine-rs/src/editor.rs b/crates/quercus-engine-rs/src/editor.rs
+index 26fdc83..e710d86 100644
+--- a/crates/quercus-engine-rs/src/editor.rs
++++ b/crates/quercus-engine-rs/src/editor.rs
+@@ -1101,4 +1101,145 @@ mod clip_audio_post_tests {
+ 		assert!(!session.set_audio_bus_effect_param(9, "ceiling_db", -1.0));
+ 		assert!(!session.set_audio_bus_effect_param(0, "ceiling_db", f64::NAN));
+ 	}
++
++	/// Track audio effect CRUD, undo/redo, validation, and `.ove` save/open
++	/// persistence cross the C ABI cleanly.
++	#[test]
++	fn track_audio_effects_crud_undo_redo_and_save_roundtrip() {
++		let _guard = crate::node::UNDO_SERIAL
++			.lock()
++			.unwrap_or_else(|e| e.into_inner());
++		crate::node::undo_clear();
++		let session = EditorSession::new().expect("session");
++		let _sequence = session.create_sequence("Track FX").expect("sequence");
++		let snapshot = session.snapshot();
++		let seq_snap = snapshot.sequences.first().expect("created sequence");
++		let audio_track = seq_snap
++			.tracks
++			.iter()
++			.find(|t| t.kind == Some(TrackKind::Audio))
++			.expect("default audio track")
++			.id;
++		let video_track = seq_snap
++			.tracks
++			.iter()
++			.find(|t| t.kind == Some(TrackKind::Video))
++			.expect("default video track")
++			.id;
++
++		// Initially empty on audio track; video track rejected.
++		assert!(session.track_audio_effects(audio_track).is_empty());
++		assert!(!session.add_track_audio_effect(
++			video_track,
++			"org.olivevideoeditor.Olive.volume",
++			0
++		));
++
++		assert!(session.add_track_audio_effect(
++			audio_track,
++			"org.olivevideoeditor.Olive.volume",
++			0
++		));
++		assert!(session.set_track_audio_effect_param(audio_track, 0, "volume_in", 0.5));
++		assert!(session.add_track_audio_effect(
++			audio_track,
++			"org.olivevideoeditor.Olive.limiter",
++			99
++		));
++		assert!(session.set_track_audio_effect_param(audio_track, 1, "ceiling_db", -2.0));
++
++		let effects = session.track_audio_effects(audio_track);
++		assert_eq!(effects.len(), 2);
++		assert_eq!(effects[0].type_id, "org.olivevideoeditor.Olive.volume");
++		assert!(effects[0].enabled);
++		assert!(
++			effects[0]
++				.params
++				.iter()
++				.any(|(k, v)| k == "volume_in" && (*v - 0.5).abs() < 1e-9)
++		);
++		assert_eq!(effects[1].type_id, "org.olivevideoeditor.Olive.limiter");
++		assert!(
++			effects[1]
++				.params
++				.iter()
++				.any(|(k, v)| k == "ceiling_db" && (*v + 2.0).abs() < 1e-9)
++		);
++
++		// Save and reopen `.ove`: track audio effects persist on the track node.
++		let path = std::env::temp_dir()
++			.join(format!(
++				"quercus_sdk_track_audio_roundtrip_{}.ove",
++				std::process::id()
++			))
++			.to_string_lossy()
++			.into_owned();
++		session.save(&path).expect("save");
++		let opened = EditorSession::open(&path).expect("open");
++		let reopened_track = opened
++			.snapshot()
++			.sequences
++			.first()
++			.expect("reopened sequence")
++			.tracks
++			.iter()
++			.find(|t| t.kind == Some(TrackKind::Audio))
++			.expect("reopened audio track")
++			.id;
++		let persisted = opened.track_audio_effects(reopened_track);
++		assert_eq!(persisted, effects);
++
++		// Tampered `.ove` with an overlong (>= 128-byte) effect type_id at index 0:
++		// SDK preserves 1:1 engine index alignment via a placeholder entry so
++		// index 1 still refers to the limiter and `remove_track_audio_effect(1)`
++		// removes the right entry.
++		let xml = std::fs::read_to_string(&path).expect("read saved ove");
++		let overlong = "z".repeat(130);
++		let tampered = xml.replacen("org.olivevideoeditor.Olive.volume", &overlong, 1);
++		assert_ne!(tampered, xml, "expected volume effect type_id in saved xml");
++		std::fs::write(&path, tampered).expect("write tampered ove");
++		let reopened_tampered = EditorSession::open(&path).expect("open tampered");
++		let tampered_track = reopened_tampered
++			.snapshot()
++			.sequences
++			.first()
++			.expect("tampered sequence")
++			.tracks
++			.iter()
++			.find(|t| t.kind == Some(TrackKind::Audio))
++			.expect("tampered audio track")
++			.id;
++		let aligned = reopened_tampered.track_audio_effects(tampered_track);
++		assert_eq!(aligned.len(), 2);
++		assert_eq!(aligned[0].type_id, "");
++		assert!(!aligned[0].enabled);
++		assert!(aligned[0].params.is_empty());
++		assert_eq!(aligned[1].type_id, "org.olivevideoeditor.Olive.limiter");
++		assert!(reopened_tampered.remove_track_audio_effect(tampered_track, 1));
++		let after_remove = reopened_tampered.track_audio_effects(tampered_track);
++		assert_eq!(after_remove.len(), 1);
++		assert_eq!(after_remove[0].type_id, "");
++		let _ = std::fs::remove_file(&path);
++
++		// Disable + remove + undo + redo.
++		assert!(session.set_track_audio_effect_enabled(audio_track, 0, false));
++		assert!(!session.track_audio_effects(audio_track)[0].enabled);
++		assert!(session.remove_track_audio_effect(audio_track, 1));
++		assert_eq!(session.track_audio_effects(audio_track).len(), 1);
++
++		assert!(crate::node::undo());
++		assert_eq!(session.track_audio_effects(audio_track).len(), 2);
++		assert!(!session.track_audio_effects(audio_track)[0].enabled);
++		assert!(crate::node::undo());
++		assert!(session.track_audio_effects(audio_track)[0].enabled);
++		assert!(crate::node::redo());
++		assert!(!session.track_audio_effects(audio_track)[0].enabled);
++
++		// Invalid inputs return false without panicking.
++		assert!(!session.add_track_audio_effect(audio_track, "", 0));
++		assert!(!session.remove_track_audio_effect(audio_track, 9));
++		assert!(!session.set_track_audio_effect_enabled(audio_track, 9, false));
++		assert!(!session.set_track_audio_effect_param(audio_track, 9, "volume_in", 1.0));
++		assert!(!session.set_track_audio_effect_param(audio_track, 0, "volume_in", f64::NAN));
++	}
+ }
+diff --git a/crates/quercus-engine-rs/src/editor/audio.rs b/crates/quercus-engine-rs/src/editor/audio.rs
+index 8930295..178adc6 100644
+--- a/crates/quercus-engine-rs/src/editor/audio.rs
++++ b/crates/quercus-engine-rs/src/editor/audio.rs
+@@ -70,6 +70,9 @@ pub struct AudioBusEffect {
+ 	pub params: Vec<(String, f64)>,
+ }
+ 
++/// One entry of an audio track's effect chain.
++pub type TrackAudioEffect = AudioBusEffect;
++
+ /// Per-clip audio mix state.
+ #[derive(Clone, Debug, PartialEq, Default)]
+ pub struct ClipAudioState {
+@@ -199,6 +202,95 @@ unsafe extern "C" {
+ 		input_id_len: usize,
+ 		value: f64,
+ 	) -> bool;
++	fn quercus_editor_track_audio_effect_count(session: *const c_void, track: u64) -> i32;
++	fn quercus_editor_track_audio_effect_info(
++		session: *const c_void,
++		track: u64,
++		index: i32,
++		out: *mut QuercusClipAudioEffectInfo,
++	) -> bool;
++	fn quercus_editor_track_audio_effect_param(
++		session: *const c_void,
++		track: u64,
++		index: i32,
++		input: *const u8,
++		input_len: usize,
++		out: *mut f64,
++	) -> bool;
++	fn quercus_editor_add_track_audio_effect(
++		session: *const c_void,
++		track: u64,
++		type_id: *const u8,
++		type_id_len: usize,
++		index: i32,
++	) -> bool;
++	fn quercus_editor_remove_track_audio_effect(
++		session: *const c_void,
++		track: u64,
++		index: i32,
++	) -> bool;
++	fn quercus_editor_set_track_audio_effect_enabled(
++		session: *const c_void,
++		track: u64,
++		index: i32,
++		enabled: bool,
++	) -> bool;
++	fn quercus_editor_set_track_audio_effect_param(
++		session: *const c_void,
++		track: u64,
++		index: i32,
++		input_id: *const u8,
++		input_id_len: usize,
++		value: f64,
++	) -> bool;
++}
++
++/// Known static parameter input ids for each built-in audio effect type.
++fn audio_effect_param_inputs(type_id: &str) -> &'static [&'static str] {
++	match type_id {
++		"org.olivevideoeditor.Olive.volume" => &["volume_in"],
++		"org.olivevideoeditor.Olive.pan" => &["panning_in"],
++		"org.olivevideoeditor.Olive.eq" => &["low_gain_db", "mid_gain_db", "high_gain_db"],
++		"org.olivevideoeditor.Olive.compressor" => &[
++			"threshold_db",
++			"ratio",
++			"attack_ms",
++			"release_ms",
++			"makeup_db",
++		],
++		"org.olivevideoeditor.Olive.limiter" => &["ceiling_db", "release_ms"],
++		"org.olivevideoeditor.Olive.gate" => {
++			&["threshold_db", "attack_ms", "release_ms", "hold_ms"]
++		}
++		"org.olivevideoeditor.Olive.ducking" => {
++			&["threshold_db", "amount_db", "attack_ms", "release_ms"]
++		}
++		_ => &[],
++	}
++}
++
++/// Query all whitelisted static scalar parameters of an audio effect entry.
++fn read_audio_effect_params(
++	type_id: &str,
++	mut get: impl FnMut(&str) -> Option<f64>,
++) -> Vec<(String, f64)> {
++	let mut params = Vec::new();
++	for input in audio_effect_param_inputs(type_id) {
++		if let Some(value) = get(input) {
++			params.push(((*input).to_string(), value));
++		}
++	}
++	params
++}
++
++/// Decode a NUL-terminated type id out of [`QuercusClipAudioEffectInfo`].
++fn decode_effect_type_id(info: &QuercusClipAudioEffectInfo) -> String {
++	let end = info
++		.type_id
++		.iter()
++		.position(|&byte| byte == 0)
++		.unwrap_or(info.type_id.len());
++	String::from_utf8_lossy(&info.type_id[..end]).into_owned()
+ }
+ 
+ impl EditorSession {
+@@ -229,13 +321,8 @@ impl EditorSession {
+ 			} {
+ 				continue;
+ 			}
+-			let end = info
+-				.type_id
+-				.iter()
+-				.position(|&byte| byte == 0)
+-				.unwrap_or(info.type_id.len());
+-			let type_id = String::from_utf8_lossy(&info.type_id[..end]).into_owned();
+-			let get = |input: &str| {
++			let type_id = decode_effect_type_id(&info);
++			let params = read_audio_effect_params(&type_id, |input| {
+ 				let mut value = 0.0f64;
+ 				unsafe {
+ 					quercus_editor_clip_audio_effect_param(
+@@ -248,33 +335,7 @@ impl EditorSession {
+ 					)
+ 				}
+ 				.then_some(value)
+-			};
+-			let inputs: &[&str] = match type_id.as_str() {
+-				"org.olivevideoeditor.Olive.volume" => &["volume_in"],
+-				"org.olivevideoeditor.Olive.pan" => &["panning_in"],
+-				"org.olivevideoeditor.Olive.eq" => &["low_gain_db", "mid_gain_db", "high_gain_db"],
+-				"org.olivevideoeditor.Olive.compressor" => &[
+-					"threshold_db",
+-					"ratio",
+-					"attack_ms",
+-					"release_ms",
+-					"makeup_db",
+-				],
+-				"org.olivevideoeditor.Olive.limiter" => &["ceiling_db", "release_ms"],
+-				"org.olivevideoeditor.Olive.gate" => {
+-					&["threshold_db", "attack_ms", "release_ms", "hold_ms"]
+-				}
+-				"org.olivevideoeditor.Olive.ducking" => {
+-					&["threshold_db", "amount_db", "attack_ms", "release_ms"]
+-				}
+-				_ => &[],
+-			};
+-			let mut params = Vec::new();
+-			for input in inputs {
+-				if let Some(value) = get(input) {
+-					params.push((input.to_string(), value));
+-				}
+-			}
++			});
+ 			let volume = params
+ 				.iter()
+ 				.find(|(input, _)| input == "volume_in")
+@@ -405,13 +466,8 @@ impl EditorSession {
+ 			if !unsafe { quercus_editor_audio_bus_effect_info(self.ptr, index, &mut info) } {
+ 				continue;
+ 			}
+-			let end = info
+-				.type_id
+-				.iter()
+-				.position(|&byte| byte == 0)
+-				.unwrap_or(info.type_id.len());
+-			let type_id = String::from_utf8_lossy(&info.type_id[..end]).into_owned();
+-			let get = |input: &str| {
++			let type_id = decode_effect_type_id(&info);
++			let params = read_audio_effect_params(&type_id, |input| {
+ 				let mut value = 0.0f64;
+ 				unsafe {
+ 					quercus_editor_audio_bus_effect_param(
+@@ -423,33 +479,7 @@ impl EditorSession {
+ 					)
+ 				}
+ 				.then_some(value)
+-			};
+-			let inputs: &[&str] = match type_id.as_str() {
+-				"org.olivevideoeditor.Olive.volume" => &["volume_in"],
+-				"org.olivevideoeditor.Olive.pan" => &["panning_in"],
+-				"org.olivevideoeditor.Olive.eq" => &["low_gain_db", "mid_gain_db", "high_gain_db"],
+-				"org.olivevideoeditor.Olive.compressor" => &[
+-					"threshold_db",
+-					"ratio",
+-					"attack_ms",
+-					"release_ms",
+-					"makeup_db",
+-				],
+-				"org.olivevideoeditor.Olive.limiter" => &["ceiling_db", "release_ms"],
+-				"org.olivevideoeditor.Olive.gate" => {
+-					&["threshold_db", "attack_ms", "release_ms", "hold_ms"]
+-				}
+-				"org.olivevideoeditor.Olive.ducking" => {
+-					&["threshold_db", "amount_db", "attack_ms", "release_ms"]
+-				}
+-				_ => &[],
+-			};
+-			let mut params = Vec::new();
+-			for input in inputs {
+-				if let Some(value) = get(input) {
+-					params.push((input.to_string(), value));
+-				}
+-			}
++			});
+ 			effects.push(AudioBusEffect {
+ 				type_id,
+ 				enabled: info.enabled,
+@@ -531,4 +561,128 @@ impl EditorSession {
+ 			)
+ 		}
+ 	}
++
++	/// Read an audio track's effect chain.
++	///
++	/// Returns one [`TrackAudioEffect`] per chain entry in chain order, or an
++	/// empty vector when `track` is invalid, not an audio track, or has no
++	/// track-level effects. Each entry carries its built-in effect type id,
++	/// `enabled` flag, and whitelisted static scalar parameters (identical to
++	/// [`Self::audio_bus_effects`]).
++	pub fn track_audio_effects(&self, track: NodeId) -> Vec<TrackAudioEffect> {
++		let count =
++			unsafe { quercus_editor_track_audio_effect_count(self.ptr, track.raw()) }.max(0);
++		let mut effects = Vec::new();
++		for index in 0..count {
++			let mut info = QuercusClipAudioEffectInfo::default();
++			if !unsafe {
++				quercus_editor_track_audio_effect_info(self.ptr, track.raw(), index, &mut info)
++			} {
++				effects.push(TrackAudioEffect {
++					type_id: String::new(),
++					enabled: false,
++					params: Vec::new(),
++				});
++				continue;
++			}
++			let type_id = decode_effect_type_id(&info);
++			let params = read_audio_effect_params(&type_id, |input| {
++				let mut value = 0.0f64;
++				unsafe {
++					quercus_editor_track_audio_effect_param(
++						self.ptr,
++						track.raw(),
++						index,
++						input.as_ptr(),
++						input.len(),
++						&mut value,
++					)
++				}
++				.then_some(value)
++			});
++			effects.push(TrackAudioEffect {
++				type_id,
++				enabled: info.enabled,
++				params,
++			});
++		}
++		effects
++	}
++
++	/// Appends an effect to an audio track's effect chain at `index` (clamped
++	/// to the chain length) as one undo entry.
++	///
++	/// Returns `false` when `index` does not fit in `i32`, `track` is not an
++	/// audio track, or `type_id` is empty.
++	pub fn add_track_audio_effect(&self, track: NodeId, type_id: &str, index: usize) -> bool {
++		let Ok(index) = i32::try_from(index) else {
++			return false;
++		};
++		unsafe {
++			quercus_editor_add_track_audio_effect(
++				self.ptr,
++				track.raw(),
++				type_id.as_ptr(),
++				type_id.len(),
++				index,
++			)
++		}
++	}
++
++	/// Removes one entry of an audio track's effect chain as one undo entry.
++	///
++	/// Returns `false` when `index` does not fit in `i32`, `track` is not an
++	/// audio track, or `index` is out of range.
++	pub fn remove_track_audio_effect(&self, track: NodeId, index: usize) -> bool {
++		let Ok(index) = i32::try_from(index) else {
++			return false;
++		};
++		unsafe { quercus_editor_remove_track_audio_effect(self.ptr, track.raw(), index) }
++	}
++
++	/// Enables or disables one entry of an audio track's effect chain as one
++	/// undo entry. Writing the already stored state is a no-op that pushes no
++	/// undo entry and returns `true`.
++	pub fn set_track_audio_effect_enabled(
++		&self,
++		track: NodeId,
++		index: usize,
++		enabled: bool,
++	) -> bool {
++		let Ok(index) = i32::try_from(index) else {
++			return false;
++		};
++		unsafe {
++			quercus_editor_set_track_audio_effect_enabled(self.ptr, track.raw(), index, enabled)
++		}
++	}
++
++	/// Sets one static scalar parameter of an audio track's effect entry as
++	/// one undo entry. Writing the already stored value is a no-op that pushes
++	/// no undo entry and returns `true`.
++	///
++	/// Returns `false` when `index` does not fit in `i32`, `track` is not an
++	/// audio track, `index` is out of range, `input_id` is empty, or `value`
++	/// is not finite.
++	pub fn set_track_audio_effect_param(
++		&self,
++		track: NodeId,
++		index: usize,
++		input_id: &str,
++		value: f64,
++	) -> bool {
++		let Ok(index) = i32::try_from(index) else {
++			return false;
++		};
++		unsafe {
++			quercus_editor_set_track_audio_effect_param(
++				self.ptr,
++				track.raw(),
++				index,
++				input_id.as_ptr(),
++				input_id.len(),
++				value,
++			)
++		}
++	}
+ }
+diff --git a/crates/quercus-engine-rs/tests/audio_e2e.rs b/crates/quercus-engine-rs/tests/audio_e2e.rs
+index 2d7b8be..f987237 100644
+--- a/crates/quercus-engine-rs/tests/audio_e2e.rs
++++ b/crates/quercus-engine-rs/tests/audio_e2e.rs
+@@ -883,3 +883,203 @@ fn loudness_normalization_regression_overloaded_mix_nonlinear_effects_and_noop()
+ 		.expect("disabled limiter allows clip normalization");
+ 	assert!(enabled_after_disable.applied);
+ }
++
++#[test]
++fn track_audio_effects_parity_isolation_ordering_and_mute_solo() {
++	let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
++	init_render();
++
++	// --- 1. Preview / Export / Loudness parity with track-level effects ---
++	let tone = write_wav_fixture("track_fx_tone", 48_000, 0x3, 1_000.0, 0.4);
++	let (session, sequence, _clip0) = setup_audio_sequence("TrackFxParity", &tone.0);
++	let track0 = session
++		.snapshot()
++		.sequences
++		.first()
++		.expect("sequence")
++		.tracks
++		.iter()
++		.find(|t| t.kind == Some(TrackKind::Audio))
++		.expect("audio track 0")
++		.id;
++
++	let dry_loudness = session.measure_loudness(one_sec()).expect("dry loudness");
++
++	assert!(session.add_track_audio_effect(track0, AUDIO_VOLUME_ID, 0));
++	assert!(session.set_track_audio_effect_param(track0, 0, "volume_in", 0.5));
++
++	let preview = render_sequence_block(&session.project(), sequence, 48_000, 0x3);
++	let exported =
++		export_and_decode_wav(&session.project(), sequence, "track_fx_parity", 48_000, 0x3);
++	let wet_loudness = session.measure_loudness(one_sec()).expect("wet loudness");
++
++	let (s_start, s_end) = frame_range(48_000, 0.1, 0.9);
++	let preview_rms = channel_rms(&preview.samples(), 2, 0, s_start, s_end);
++	let export_rms = channel_rms(&exported.samples(), 2, 0, s_start, s_end);
++	assert!(
++		(preview_rms - export_rms).abs() < 1e-3,
++		"preview/export RMS mismatch with track effect: preview={preview_rms}, export={export_rms}"
++	);
++	let expected_rms = 0.2 * std::f32::consts::FRAC_1_SQRT_2;
++	assert!(
++		(preview_rms - expected_rms).abs() < 0.01,
++		"expected halved track RMS ~{expected_rms}, got {preview_rms}"
++	);
++	// Halving linear gain lowers loudness by ~6.02 dB.
++	assert!(
++		((dry_loudness.integrated_lufs - wet_loudness.integrated_lufs) - 6.02).abs() < 0.3,
++		"expected ~6 dB loudness drop, dry={} wet={}",
++		dry_loudness.integrated_lufs,
++		wet_loudness.integrated_lufs
++	);
++
++	// Loudness normalization accounts for active track effects and stays consistent with export.
++	let norm = session
++		.normalize_loudness(one_sec(), -14.0, Some(-1.0))
++		.expect("normalize with track effects");
++	assert!(norm.applied);
++	let post_norm = session
++		.measure_loudness(one_sec())
++		.expect("post-norm loudness");
++	assert!(
++		(post_norm.integrated_lufs - (-14.0)).abs() < 0.5,
++		"expected ~-14 LUFS after normalization, got {}",
++		post_norm.integrated_lufs
++	);
++	let norm_preview = render_sequence_block(&session.project(), sequence, 48_000, 0x3);
++	let norm_export = export_and_decode_wav(
++		&session.project(),
++		sequence,
++		"track_fx_norm_parity",
++		48_000,
++		0x3,
++	);
++	let norm_prev_rms = channel_rms(&norm_preview.samples(), 2, 0, s_start, s_end);
++	let norm_exp_rms = channel_rms(&norm_export.samples(), 2, 0, s_start, s_end);
++	assert!(
++		(norm_prev_rms - norm_exp_rms).abs() < 1e-3,
++		"post-norm preview/export mismatch: preview={norm_prev_rms} export={norm_exp_rms}"
++	);
++
++	// --- 2. Track isolation & Clip -> Track -> Master-Bus ordering ---
++	let iso_tone = write_wav_fixture("track_fx_iso", 48_000, 0x3, 1_000.0, 0.4);
++	let (iso, iso_seq, iso_clip0) = setup_audio_sequence("TrackFxIsolation", &iso_tone.0);
++	let fps = iso
++		.snapshot()
++		.sequences
++		.first()
++		.map(|s| s.frame_rate)
++		.unwrap_or(Rational::new(25, 1));
++	let one_sec_ticks = (fps.num as f64 / fps.den.max(1) as f64).round().max(1.0) as i64;
++	let footage1 = iso
++		.project()
++		.import_footage(iso_tone.0.to_str().expect("utf-8 iso path"))
++		.expect("import second track footage");
++	let iso_clip1 = iso
++		.execute(EditCommand::PlaceFootageClip {
++			footage: footage1,
++			kind: TrackKind::Audio,
++			track_index: 1,
++			in_ts: 0,
++			out_ts: one_sec_ticks,
++			media_in_ts: 0,
++		})
++		.expect("place track 1 clip")
++		.primary
++		.expect("track 1 clip id");
++
++	let audio_tracks: Vec<NodeId> = iso
++		.snapshot()
++		.sequences
++		.first()
++		.expect("iso sequence")
++		.tracks
++		.iter()
++		.filter(|t| t.kind == Some(TrackKind::Audio))
++		.map(|t| t.id)
++		.collect();
++	assert!(audio_tracks.len() >= 2);
++	let t0 = audio_tracks[0];
++	let t1 = audio_tracks[1];
++
++	// Route clip 0 hard-left (L only) and clip 1 hard-right (R only) so each
++	// track's signal is independently observable in stereo channels.
++	assert!(iso.set_clip_pan(iso_clip0, -1.0));
++	assert!(iso.set_clip_pan(iso_clip1, 1.0));
++
++	// Non-commutative Clip -> Track -> Master-Bus chain on track 0:
++	// Clip 0: 0.4 * clip Volume(2.5) = 1.0 on L (0 on R).
++	// Track 0: Limiter ceiling_db = -6.0 (~0.501 linear) caps L to ~0.501 without affecting R!
++	// Master Bus: Volume(0.5) halves both L (~0.25) and R (0.4 * 0.5 = 0.20).
++	assert!(iso.add_clip_audio_effect(iso_clip0, AUDIO_VOLUME_ID, 0));
++	assert!(iso.set_clip_audio_effect_param(iso_clip0, 0, "volume_in", 2.5));
++	assert!(iso.add_track_audio_effect(t0, AUDIO_LIMITER_ID, 0));
++	assert!(iso.set_track_audio_effect_param(t0, 0, "ceiling_db", -6.0));
++	assert!(iso.add_audio_bus_effect(AUDIO_VOLUME_ID, 0));
++	assert!(iso.set_audio_bus_effect_param(0, "volume_in", 0.5));
++
++	let ordered = render_sequence_block(&iso.project(), iso_seq, 48_000, 0x3);
++	let samples = ordered.samples();
++	let peak_l = channel_peak(&samples, 2, 0, s_start, s_end);
++	let peak_r = channel_peak(&samples, 2, 1, s_start, s_end);
++	// L: clip(1.0) -> track limiter(~0.501) -> master volume(0.5) => ~0.251.
++	// (If master volume ran before track limiter, L would be ~0.50 instead!)
++	assert!(
++		(peak_l - 0.251).abs() < 0.03,
++		"expected L peak ~0.251 from Clip->Track->Master order, got {peak_l}"
++	);
++	// R: track 1 has no track limiter -> 0.4 * master volume(0.5) = 0.20.
++	assert!(
++		(peak_r - 0.20).abs() < 0.02,
++		"expected R peak ~0.20 unaffected by track 0 limiter, got {peak_r}"
++	);
++
++	// --- 3. Muted / non-solo track with track effects contributes zero output ---
++	iso.execute(EditCommand::SetTrackMuted {
++		track: t0,
++		muted: true,
++	})
++	.expect("mute track 0");
++	let muted_block = render_sequence_block(&iso.project(), iso_seq, 48_000, 0x3);
++	assert!(
++		channel_peak(&muted_block.samples(), 2, 0, s_start, s_end) < 1e-6,
++		"muted track with track effects must contribute zero on L"
++	);
++	assert!(
++		(channel_peak(&muted_block.samples(), 2, 1, s_start, s_end) - 0.20).abs() < 0.02,
++		"unmuted track 1 must remain audible"
++	);
++
++	// Unmute track 0, solo track 1: non-solo track 0 with track effects must contribute zero.
++	iso.execute(EditCommand::SetTrackMuted {
++		track: t0,
++		muted: false,
++	})
++	.expect("unmute track 0");
++	iso.execute(EditCommand::SetTrackSolo {
++		track: t1,
++		solo: true,
++	})
++	.expect("solo track 1");
++	let solo_block = render_sequence_block(&iso.project(), iso_seq, 48_000, 0x3);
++	assert!(
++		channel_peak(&solo_block.samples(), 2, 0, s_start, s_end) < 1e-6,
++		"non-solo track with track effects must contribute zero on L"
++	);
++	assert!(
++		(channel_peak(&solo_block.samples(), 2, 1, s_start, s_end) - 0.20).abs() < 0.02,
++		"soloed track 1 must remain audible"
++	);
++
++	// Muting soloed track 1 leaves no audible track at all: exact silence.
++	iso.execute(EditCommand::SetTrackMuted {
++		track: t1,
++		muted: true,
++	})
++	.expect("mute soloed track 1");
++	let silent_block = render_sequence_block(&iso.project(), iso_seq, 48_000, 0x3);
++	assert!(
++		silent_block.samples().iter().all(|&s| s == 0.0),
++		"when no track is audible, output must be exact 0.0 silence"
++	);
++}
+diff --git a/crates/quercus-engine/include/quercus_engine.h b/crates/quercus-engine/include/quercus_engine.h
+index 3a4c53c..6a47810 100644
+--- a/crates/quercus-engine/include/quercus_engine.h
++++ b/crates/quercus-engine/include/quercus_engine.h
+@@ -11,7 +11,7 @@
+ extern "C" {
+ #endif
+ 
+-/* 62 POD structs, 15 enums, 751 functions. */
++/* 62 POD structs, 15 enums, 758 functions. */
+ 
+ /* 3x3 color matrix returned by the colormath helpers. */
+ typedef struct QuercusMat3 { float v[3][3]; } QuercusMat3;
+@@ -1110,6 +1110,7 @@ bool quercus_core_videoparams_is_valid(const VideoParams* params);
+ bool quercus_editor_add_audio_bus_effect(const void* session, const uint8_t* type_id, size_t type_id_len, int32_t index);
+ bool quercus_editor_add_clip_audio_effect(const void* session, uint64_t clip, const uint8_t* type_id, size_t type_id_len, int32_t index);
+ void quercus_editor_add_ref(const void* session);
++bool quercus_editor_add_track_audio_effect(const void* session, uint64_t track, const uint8_t* type_id, size_t type_id_len, int32_t index);
+ void* quercus_editor_adopt_storage_project_handle(StorageProjectHandle project);
+ int32_t quercus_editor_audio_bus_effect_count(const void* session);
+ bool quercus_editor_audio_bus_effect_info(const void* session, int32_t index, QuercusClipAudioEffectInfo* out);
+@@ -1190,6 +1191,7 @@ bool quercus_editor_proxy_status(const void* session, uint64_t footage, RawProxy
+ void quercus_editor_release(const void* session);
+ bool quercus_editor_remove_audio_bus_effect(const void* session, int32_t index);
+ bool quercus_editor_remove_clip_audio_effect(const void* session, uint64_t clip, int32_t index);
++bool quercus_editor_remove_track_audio_effect(const void* session, uint64_t track, int32_t index);
+ int32_t quercus_editor_save(const void* session, const uint8_t* path, size_t path_len, uint32_t options);
+ bool quercus_editor_set_audio_bus_effect_enabled(const void* session, int32_t index, bool enabled);
+ bool quercus_editor_set_audio_bus_effect_param(const void* session, int32_t index, const uint8_t* input_id, size_t input_id_len, double value);
+@@ -1200,10 +1202,15 @@ bool quercus_editor_set_clip_gain(const void* session, uint64_t clip, double gai
+ bool quercus_editor_set_clip_pan(const void* session, uint64_t clip, double pan);
+ bool quercus_editor_set_current_sequence(void* session, uint64_t id);
+ bool quercus_editor_set_subtitle_style(const void* session, uint64_t clip, const QuercusSubtitleStyle* style);
++bool quercus_editor_set_track_audio_effect_enabled(const void* session, uint64_t track, int32_t index, bool enabled);
++bool quercus_editor_set_track_audio_effect_param(const void* session, uint64_t track, int32_t index, const uint8_t* input_id, size_t input_id_len, double value);
+ bool quercus_editor_storage_bound(const void* session);
+ int32_t quercus_editor_storage_last_error(const void* session, uint8_t* buf, size_t buf_len);
+ bool quercus_editor_subtitle_style(const void* session, uint64_t clip, QuercusSubtitleStyle* out);
+ QuercusSubtitleStyle quercus_editor_subtitle_style_default(void);
++int32_t quercus_editor_track_audio_effect_count(const void* session, uint64_t track);
++bool quercus_editor_track_audio_effect_info(const void* session, uint64_t track, int32_t index, QuercusClipAudioEffectInfo* out);
++bool quercus_editor_track_audio_effect_param(const void* session, uint64_t track, int32_t index, const uint8_t* input, size_t input_len, double* out);
+ bool quercus_editor_unbind(void* session);
+ bool quercus_editor_workarea(const void* session, TimeRange* out);
+ uint64_t quercus_effect_chain_at(const void* project, uint64_t host, int32_t index);
+diff --git a/crates/quercus-engine/src/editor/audio.rs b/crates/quercus-engine/src/editor/audio.rs
+index eea89da..86e7a6d 100644
+--- a/crates/quercus-engine/src/editor/audio.rs
++++ b/crates/quercus-engine/src/editor/audio.rs
+@@ -836,6 +836,291 @@ pub unsafe extern "C" fn quercus_editor_set_audio_bus_effect_param(
+ 	.is_ok()
+ }
+ 
++/// Number of entries in an audio track's effect chain.
++///
++/// Returns 0 for a null session, a `0`/malformed track identity, or a node
++/// that is not an audio track.
++///
++/// # Safety
++///
++/// `session` must be null or a live handle from this ABI; it is dereferenced
++/// only for the duration of the call.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn quercus_editor_track_audio_effect_count(
++	session: *const EditorSessionHandle,
++	track: u64,
++) -> i32 {
++	let Some(session) = (unsafe { session.as_ref() }) else {
++		return 0;
++	};
++	let Some(track) = NodeId::from_identity(track) else {
++		return 0;
++	};
++	crate::editor_commands::track_audio_effects(&session.project(), track)
++		.map(|effects| i32::try_from(effects.len()).unwrap_or(i32::MAX))
++		.unwrap_or(0)
++}
++
++/// Reads one audio-track effect entry's type id and enabled flag into `out`.
++///
++/// `index` is the zero-based position in `track`'s audio effect chain. On
++/// success `out.type_id` is NUL-filled and then holds the NUL-terminated type
++/// id, and `out.enabled` mirrors the chain entry.
++///
++/// # Returns
++///
++/// `false` for a null/invalid session, a non-audio or invalid `track`, a
++/// negative or out-of-range `index`, a null `out`, or a type id that contains
++/// an interior NUL or does not fit the 128-byte `type_id` buffer (leaving room
++/// for the NUL).
++///
++/// # Safety
++///
++/// `session` must be null or a live handle from this ABI, and `out` must be
++/// null or point to one writable [`QuercusClipAudioEffectInfo`].
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn quercus_editor_track_audio_effect_info(
++	session: *const EditorSessionHandle,
++	track: u64,
++	index: i32,
++	out: *mut QuercusClipAudioEffectInfo,
++) -> bool {
++	let Some(session) = (unsafe { session.as_ref() }) else {
++		return false;
++	};
++	if out.is_null() {
++		return false;
++	}
++	let Ok(index) = usize::try_from(index) else {
++		return false;
++	};
++	let Some(track) = NodeId::from_identity(track) else {
++		return false;
++	};
++	let Ok(effects) = crate::editor_commands::track_audio_effects(&session.project(), track) else {
++		return false;
++	};
++	let Some(effect) = effects.get(index) else {
++		return false;
++	};
++	let bytes = effect.type_id.as_bytes();
++	let mut info = QuercusClipAudioEffectInfo::default();
++	if bytes.len() >= info.type_id.len() || bytes.contains(&0) {
++		return false;
++	}
++	info.type_id[..bytes.len()].copy_from_slice(bytes);
++	info.enabled = effect.enabled;
++	unsafe { out.write(info) };
++	true
++}
++
++/// Reads one static scalar parameter of an audio-track effect entry into `out`.
++///
++/// `index` is the zero-based position in `track`'s audio effect chain and
++/// `input` names the parameter; the stored node value is converted to `f64`
++/// the same way the mixer converts it.
++///
++/// # Returns
++///
++/// `false` for a null/invalid session, a non-audio or invalid `track`, a
++/// negative or out-of-range `index`, a null/non-UTF-8 `input`, a parameter
++/// that is not stored on the effect, or a null `out` (nothing is written).
++///
++/// # Safety
++///
++/// `session` must be null or a live handle from this ABI, `input` must be
++/// null or point to `input_len` readable bytes of valid UTF-8, and `out` must
++/// be null or point to one writable `f64`.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn quercus_editor_track_audio_effect_param(
++	session: *const EditorSessionHandle,
++	track: u64,
++	index: i32,
++	input: *const u8,
++	input_len: usize,
++	out: *mut f64,
++) -> bool {
++	let (Some(session), Some(input)) = (unsafe { session.as_ref() }, unsafe {
++		str_arg(input, input_len)
++	}) else {
++		return false;
++	};
++	if out.is_null() {
++		return false;
++	}
++	let Ok(index) = usize::try_from(index) else {
++		return false;
++	};
++	let Some(track) = NodeId::from_identity(track) else {
++		return false;
++	};
++	let Some(value) =
++		crate::editor_commands::track_audio_effect_param(&session.project(), track, index, input)
++	else {
++		return false;
++	};
++	unsafe { out.write(value) };
++	true
++}
++
++/// Appends an effect to an audio track's effect chain at `index` (clamped to
++/// the chain length) as one undo entry.
++///
++/// `index` is the zero-based insertion position; values past the end append.
++/// The type id is trimmed and stored even when the renderer does not know it
++/// yet (unknown entries are bypassed with a warning). The new entry starts
++/// enabled with no parameters.
++///
++/// # Returns
++///
++/// `false` for a null/invalid session, a non-audio or invalid `track`, a
++/// null/non-UTF-8 `type_id`, an empty (or whitespace-only) type id, or a
++/// negative `index`.
++///
++/// # Safety
++///
++/// `session` must be null or a live handle from this ABI, and `type_id` must
++/// be null or point to `type_id_len` readable bytes of valid UTF-8. The
++/// session must not be used concurrently from another thread during the call.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn quercus_editor_add_track_audio_effect(
++	session: *const EditorSessionHandle,
++	track: u64,
++	type_id: *const u8,
++	type_id_len: usize,
++	index: i32,
++) -> bool {
++	let Some(session) = (unsafe { session.as_ref() }) else {
++		return false;
++	};
++	let Some(type_id) = (unsafe { str_arg(type_id, type_id_len) }) else {
++		return false;
++	};
++	let Ok(index) = usize::try_from(index) else {
++		return false;
++	};
++	let Some(track) = NodeId::from_identity(track) else {
++		return false;
++	};
++	crate::editor_commands::add_track_audio_effect(&session.project(), track, type_id, index)
++		.is_ok()
++}
++
++/// Removes one entry of an audio track's effect chain as one undo entry.
++///
++/// `index` is the zero-based chain position and must be in `0..chain_len`.
++///
++/// # Returns
++///
++/// `false` for a null/invalid session, a non-audio or invalid `track`, a
++/// negative `index`, or an `index` at/after the chain length.
++///
++/// # Safety
++///
++/// `session` must be null or a live handle from this ABI, and it must not be
++/// used concurrently from another thread for the duration of the call.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn quercus_editor_remove_track_audio_effect(
++	session: *const EditorSessionHandle,
++	track: u64,
++	index: i32,
++) -> bool {
++	let Some(session) = (unsafe { session.as_ref() }) else {
++		return false;
++	};
++	let Ok(index) = usize::try_from(index) else {
++		return false;
++	};
++	let Some(track) = NodeId::from_identity(track) else {
++		return false;
++	};
++	crate::editor_commands::remove_track_audio_effect(&session.project(), track, index).is_ok()
++}
++
++/// Enables or disables one entry of an audio track's effect chain as one undo
++/// entry. Writing the state already stored is a no-op and records no undo
++/// entry.
++///
++/// # Returns
++///
++/// `false` for a null/invalid session, a non-audio or invalid `track`, or a
++/// negative or out-of-range `index`.
++///
++/// # Safety
++///
++/// `session` must be null or a live handle from this ABI, and it must not be
++/// used concurrently from another thread for the duration of the call.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn quercus_editor_set_track_audio_effect_enabled(
++	session: *const EditorSessionHandle,
++	track: u64,
++	index: i32,
++	enabled: bool,
++) -> bool {
++	let Some(session) = (unsafe { session.as_ref() }) else {
++		return false;
++	};
++	let Ok(index) = usize::try_from(index) else {
++		return false;
++	};
++	let Some(track) = NodeId::from_identity(track) else {
++		return false;
++	};
++	crate::editor_commands::set_track_audio_effect_enabled(
++		&session.project(),
++		track,
++		index,
++		enabled,
++	)
++	.is_ok()
++}
++
++/// Sets one static float parameter of an audio-track effect entry as one undo
++/// entry. Writing the value already stored is a no-op and records no undo
++/// entry.
++///
++/// # Returns
++///
++/// `false` for a null/invalid session, a non-audio or invalid `track`, a
++/// negative or out-of-range `index`, a null/non-UTF-8 `input_id`, an empty
++/// input id, or a non-finite `value`.
++///
++/// # Safety
++///
++/// `session` must be null or a live handle from this ABI, and `input_id` must
++/// be null or point to `input_id_len` readable bytes of valid UTF-8. The
++/// session must not be used concurrently from another thread during the call.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn quercus_editor_set_track_audio_effect_param(
++	session: *const EditorSessionHandle,
++	track: u64,
++	index: i32,
++	input_id: *const u8,
++	input_id_len: usize,
++	value: f64,
++) -> bool {
++	let Some(session) = (unsafe { session.as_ref() }) else {
++		return false;
++	};
++	let Some(input_id) = (unsafe { str_arg(input_id, input_id_len) }) else {
++		return false;
++	};
++	let Ok(index) = usize::try_from(index) else {
++		return false;
++	};
++	let Some(track) = NodeId::from_identity(track) else {
++		return false;
++	};
++	crate::editor_commands::set_track_audio_effect_param(
++		&session.project(),
++		track,
++		index,
++		input_id,
++		value,
++	)
++	.is_ok()
++}
++
+ #[cfg(test)]
+ mod tests {
+ 	use super::*;
+@@ -1216,4 +1501,433 @@ mod tests {
+ 		// Normal gain stays finite and non-zero.
+ 		assert!(scaled_peak_representable_f32(-20.0, 2.0));
+ 	}
++
++	#[test]
++	fn track_audio_effect_ffi_boundary_and_roundtrip() {
++		let _undo_lock = crate::editor_commands::test_lock();
++		quercus_undo::global::clear().unwrap();
++
++		let vol = quercus_node::block::AUDIO_EFFECT_VOLUME_TYPE_ID;
++		let input = quercus_node::block::AUDIO_VOLUME_INPUT;
++		let bad_utf8: [u8; 2] = [0xFF, 0xFE];
++		let mut info = QuercusClipAudioEffectInfo::default();
++		let mut param_out = 99.0_f64;
++
++		// Null session / null out / invalid ids.
++		unsafe {
++			assert_eq!(
++				quercus_editor_track_audio_effect_count(std::ptr::null(), 1),
++				0
++			);
++			assert!(!quercus_editor_track_audio_effect_info(
++				std::ptr::null(),
++				1,
++				0,
++				&mut info
++			));
++			assert!(!quercus_editor_track_audio_effect_param(
++				std::ptr::null(),
++				1,
++				0,
++				input.as_ptr(),
++				input.len(),
++				&mut param_out
++			));
++			assert!(!quercus_editor_add_track_audio_effect(
++				std::ptr::null(),
++				1,
++				vol.as_ptr(),
++				vol.len(),
++				0
++			));
++			assert!(!quercus_editor_remove_track_audio_effect(
++				std::ptr::null(),
++				1,
++				0
++			));
++			assert!(!quercus_editor_set_track_audio_effect_enabled(
++				std::ptr::null(),
++				1,
++				0,
++				false
++			));
++			assert!(!quercus_editor_set_track_audio_effect_param(
++				std::ptr::null(),
++				1,
++				0,
++				input.as_ptr(),
++				input.len(),
++				0.5
++			));
++		}
++
++		let session_ptr = quercus_editor_new();
++		assert!(!session_ptr.is_null());
++		let session = unsafe { &*session_ptr };
++		let project = session.project();
++		let seq = crate::editor_commands::create_sequence(&project, "Track FFI");
++		let audio_idx = crate::editor_commands::add_track(&project, seq, TrackType::Audio).unwrap();
++		let video_idx = crate::editor_commands::add_track(&project, seq, TrackType::Video).unwrap();
++		let (audio_track, video_track) = {
++			let g = project.lock().unwrap_or_else(|e| e.into_inner());
++			(
++				crate::editor_commands::track_ids(&g.graph, seq, TrackType::Audio)[audio_idx],
++				crate::editor_commands::track_ids(&g.graph, seq, TrackType::Video)[video_idx],
++			)
++		};
++
++		unsafe {
++			// Invalid / non-audio track rejected.
++			assert_eq!(quercus_editor_track_audio_effect_count(session_ptr, 0), 0);
++			assert_eq!(
++				quercus_editor_track_audio_effect_count(session_ptr, video_track.identity()),
++				0
++			);
++			assert!(!quercus_editor_add_track_audio_effect(
++				session_ptr,
++				video_track.identity(),
++				vol.as_ptr(),
++				vol.len(),
++				0
++			));
++			assert!(!quercus_editor_add_track_audio_effect(
++				session_ptr,
++				0,
++				vol.as_ptr(),
++				vol.len(),
++				0
++			));
++
++			// Invalid UTF-8, empty type_id, negative index rejected.
++			assert!(!quercus_editor_add_track_audio_effect(
++				session_ptr,
++				audio_track.identity(),
++				bad_utf8.as_ptr(),
++				bad_utf8.len(),
++				0
++			));
++			assert!(!quercus_editor_add_track_audio_effect(
++				session_ptr,
++				audio_track.identity(),
++				b"   ".as_ptr(),
++				3,
++				0
++			));
++			assert!(!quercus_editor_add_track_audio_effect(
++				session_ptr,
++				audio_track.identity(),
++				vol.as_ptr(),
++				vol.len(),
++				-1
++			));
++
++			// Valid add + info + param + enable + remove.
++			assert!(quercus_editor_add_track_audio_effect(
++				session_ptr,
++				audio_track.identity(),
++				vol.as_ptr(),
++				vol.len(),
++				0
++			));
++			assert_eq!(
++				quercus_editor_track_audio_effect_count(session_ptr, audio_track.identity()),
++				1
++			);
++
++			// Null out, negative/oob index rejected.
++			assert!(!quercus_editor_track_audio_effect_info(
++				session_ptr,
++				audio_track.identity(),
++				0,
++				std::ptr::null_mut()
++			));
++			assert!(!quercus_editor_track_audio_effect_info(
++				session_ptr,
++				audio_track.identity(),
++				-1,
++				&mut info
++			));
++			assert!(!quercus_editor_track_audio_effect_info(
++				session_ptr,
++				audio_track.identity(),
++				2,
++				&mut info
++			));
++
++			assert!(quercus_editor_track_audio_effect_info(
++				session_ptr,
++				audio_track.identity(),
++				0,
++				&mut info
++			));
++			let end = info
++				.type_id
++				.iter()
++				.position(|&b| b == 0)
++				.unwrap_or(info.type_id.len());
++			assert_eq!(&info.type_id[..end], vol.as_bytes());
++			assert!(info.enabled);
++
++			// Invalid param writes (NaN, Inf, bad UTF-8, empty, negative/oob).
++			assert!(!quercus_editor_set_track_audio_effect_param(
++				session_ptr,
++				audio_track.identity(),
++				0,
++				input.as_ptr(),
++				input.len(),
++				f64::NAN
++			));
++			assert!(!quercus_editor_set_track_audio_effect_param(
++				session_ptr,
++				audio_track.identity(),
++				0,
++				input.as_ptr(),
++				input.len(),
++				f64::INFINITY
++			));
++			assert!(!quercus_editor_set_track_audio_effect_param(
++				session_ptr,
++				audio_track.identity(),
++				0,
++				bad_utf8.as_ptr(),
++				bad_utf8.len(),
++				0.5
++			));
++			assert!(!quercus_editor_set_track_audio_effect_param(
++				session_ptr,
++				audio_track.identity(),
++				0,
++				b"".as_ptr(),
++				0,
++				0.5
++			));
++			assert!(!quercus_editor_set_track_audio_effect_param(
++				session_ptr,
++				audio_track.identity(),
++				-1,
++				input.as_ptr(),
++				input.len(),
++				0.5
++			));
++			assert!(!quercus_editor_set_track_audio_effect_param(
++				session_ptr,
++				audio_track.identity(),
++				5,
++				input.as_ptr(),
++				input.len(),
++				0.5
++			));
++
++			// Valid param write + read + null out check.
++			assert!(quercus_editor_set_track_audio_effect_param(
++				session_ptr,
++				audio_track.identity(),
++				0,
++				input.as_ptr(),
++				input.len(),
++				0.4
++			));
++			assert!(!quercus_editor_track_audio_effect_param(
++				session_ptr,
++				audio_track.identity(),
++				0,
++				input.as_ptr(),
++				input.len(),
++				std::ptr::null_mut()
++			));
++			assert!(!quercus_editor_track_audio_effect_param(
++				session_ptr,
++				audio_track.identity(),
++				0,
++				bad_utf8.as_ptr(),
++				bad_utf8.len(),
++				&mut param_out
++			));
++			assert!(quercus_editor_track_audio_effect_param(
++				session_ptr,
++				audio_track.identity(),
++				0,
++				input.as_ptr(),
++				input.len(),
++				&mut param_out
++			));
++			assert!((param_out - 0.4).abs() < 1e-12);
++
++			// Toggle enabled + remove + oob checks.
++			assert!(!quercus_editor_set_track_audio_effect_enabled(
++				session_ptr,
++				audio_track.identity(),
++				-1,
++				false
++			));
++			assert!(quercus_editor_set_track_audio_effect_enabled(
++				session_ptr,
++				audio_track.identity(),
++				0,
++				false
++			));
++			assert!(quercus_editor_track_audio_effect_info(
++				session_ptr,
++				audio_track.identity(),
++				0,
++				&mut info
++			));
++			assert!(!info.enabled);
++
++			assert!(!quercus_editor_remove_track_audio_effect(
++				session_ptr,
++				audio_track.identity(),
++				-1
++			));
++			assert!(!quercus_editor_remove_track_audio_effect(
++				session_ptr,
++				audio_track.identity(),
++				5
++			));
++			assert!(quercus_editor_remove_track_audio_effect(
++				session_ptr,
++				audio_track.identity(),
++				0
++			));
++			assert_eq!(
++				quercus_editor_track_audio_effect_count(session_ptr, audio_track.identity()),
++				0
++			);
++
++			// Overlong (>= 128 bytes) and interior-NUL type_ids are rejected; 127 bytes succeeds.
++			let len_128 = "a".repeat(128);
++			assert!(!quercus_editor_add_track_audio_effect(
++				session_ptr,
++				audio_track.identity(),
++				len_128.as_ptr(),
++				len_128.len(),
++				0
++			));
++			let with_nul = b"org.olivevideoeditor.Olive.vol\0ume";
++			assert!(!quercus_editor_add_track_audio_effect(
++				session_ptr,
++				audio_track.identity(),
++				with_nul.as_ptr(),
++				with_nul.len(),
++				0
++			));
++			let len_127 = "b".repeat(127);
++			assert!(quercus_editor_add_track_audio_effect(
++				session_ptr,
++				audio_track.identity(),
++				len_127.as_ptr(),
++				len_127.len(),
++				0
++			));
++			assert!(quercus_editor_set_track_audio_effect_param(
++				session_ptr,
++				audio_track.identity(),
++				0,
++				input.as_ptr(),
++				input.len(),
++				0.75
++			));
++
++			// Uninitialized out-pointers filled with 0xAA (invalid bool bit-pattern)
++			// must stay untouched on failure and receive valid values on success without UB.
++			let mut uninit_info = std::mem::MaybeUninit::<QuercusClipAudioEffectInfo>::uninit();
++			std::ptr::write_bytes(uninit_info.as_mut_ptr(), 0xAA, 1);
++			assert!(!quercus_editor_track_audio_effect_info(
++				session_ptr,
++				audio_track.identity(),
++				99,
++				uninit_info.as_mut_ptr()
++			));
++			let raw_info_bytes = std::slice::from_raw_parts(
++				uninit_info.as_ptr().cast::<u8>(),
++				std::mem::size_of::<QuercusClipAudioEffectInfo>(),
++			);
++			assert!(
++				raw_info_bytes.iter().all(|&b| b == 0xAA),
++				"failed info query must leave out untouched"
++			);
++
++			assert!(quercus_editor_track_audio_effect_info(
++				session_ptr,
++				audio_track.identity(),
++				0,
++				uninit_info.as_mut_ptr()
++			));
++			let init_info = uninit_info.assume_init();
++			assert_eq!(&init_info.type_id[..127], len_127.as_bytes());
++			assert_eq!(init_info.type_id[127], 0);
++			assert!(init_info.enabled);
++
++			let mut uninit_param = std::mem::MaybeUninit::<f64>::uninit();
++			std::ptr::write_bytes(uninit_param.as_mut_ptr(), 0xAA, 1);
++			assert!(!quercus_editor_track_audio_effect_param(
++				session_ptr,
++				audio_track.identity(),
++				0,
++				b"missing".as_ptr(),
++				7,
++				uninit_param.as_mut_ptr()
++			));
++			let raw_param_bytes = std::slice::from_raw_parts(
++				uninit_param.as_ptr().cast::<u8>(),
++				std::mem::size_of::<f64>(),
++			);
++			assert!(
++				raw_param_bytes.iter().all(|&b| b == 0xAA),
++				"failed param query must leave out untouched"
++			);
++
++			assert!(quercus_editor_track_audio_effect_param(
++				session_ptr,
++				audio_track.identity(),
++				0,
++				input.as_ptr(),
++				input.len(),
++				uninit_param.as_mut_ptr()
++			));
++			assert!((uninit_param.assume_init() - 0.75).abs() < 1e-12);
++
++			// Legacy/tampered .ove entries with >= 128-byte or interior-NUL type_ids
++			// are rejected by quercus_editor_track_audio_effect_info without touching out.
++			{
++				let mut g = project.lock().unwrap_or_else(|e| e.into_inner());
++				let track = g
++					.graph
++					.get_mut(audio_track)
++					.unwrap()
++					.behavior
++					.as_any_mut()
++					.unwrap()
++					.downcast_mut::<quercus_node::track::TrackBehavior>()
++					.unwrap();
++				track
++					.audio_effects
++					.push(quercus_node::block::ClipAudioEffect::new(&len_128));
++				track
++					.audio_effects
++					.push(quercus_node::block::ClipAudioEffect::new("bad\0id"));
++			}
++			std::ptr::write_bytes(uninit_info.as_mut_ptr(), 0xAA, 1);
++			assert!(!quercus_editor_track_audio_effect_info(
++				session_ptr,
++				audio_track.identity(),
++				1,
++				uninit_info.as_mut_ptr()
++			));
++			assert!(!quercus_editor_track_audio_effect_info(
++				session_ptr,
++				audio_track.identity(),
++				2,
++				uninit_info.as_mut_ptr()
++			));
++			let raw_info_bytes = std::slice::from_raw_parts(
++				uninit_info.as_ptr().cast::<u8>(),
++				std::mem::size_of::<QuercusClipAudioEffectInfo>(),
++			);
++			assert!(raw_info_bytes.iter().all(|&b| b == 0xAA));
++
++			quercus_editor_release(session_ptr);
++		}
++		quercus_undo::global::clear().unwrap();
++	}
+ }
+diff --git a/crates/quercus-engine/src/editor_commands.rs b/crates/quercus-engine/src/editor_commands.rs
+index ab8628f..25abb4e 100644
+--- a/crates/quercus-engine/src/editor_commands.rs
++++ b/crates/quercus-engine/src/editor_commands.rs
+@@ -30,6 +30,8 @@ mod multicam;
+ pub use multicam::*;
+ mod audio_bus;
+ pub use audio_bus::*;
++mod track_audio;
++pub use track_audio::*;
+ mod multicam_wizard;
+ pub use multicam_wizard::*;
+ mod edit_menu;
+diff --git a/crates/quercus-engine/src/editor_commands/tests/tracks.rs b/crates/quercus-engine/src/editor_commands/tests/tracks.rs
+index fa06683..10adc78 100644
+--- a/crates/quercus-engine/src/editor_commands/tests/tracks.rs
++++ b/crates/quercus-engine/src/editor_commands/tests/tracks.rs
+@@ -447,3 +447,225 @@ pub(crate) fn deleting_one_of_a_linked_pair_clears_the_partner_link() {
+ 	quercus_undo::global::clear().unwrap();
+ 	let _ = std::fs::remove_file(&media);
+ }
++
++#[test]
++pub(crate) fn track_audio_effects_crud_undo_redo_noop_and_validation() {
++	let _g = test_lock();
++	quercus_undo::global::clear().unwrap();
++
++	let (project, seq, audio_track) = project_with_track(TrackType::Audio);
++	let video_idx = add_track(&project, seq, TrackType::Video).expect("add video track");
++	let subtitle_idx = add_track(&project, seq, TrackType::Subtitle).expect("add subtitle track");
++	let (video_track, subtitle_track) = {
++		let g = lock(&project);
++		(
++			track_ids(&g.graph, seq, TrackType::Video)[video_idx],
++			track_ids(&g.graph, seq, TrackType::Subtitle)[subtitle_idx],
++		)
++	};
++
++	// Empty initially on audio track; video, subtitle, and invalid ids rejected.
++	assert_eq!(track_audio_effects(&project, audio_track).unwrap(), vec![]);
++	assert!(track_audio_effects(&project, video_track).is_err());
++	assert!(track_audio_effects(&project, subtitle_track).is_err());
++	assert!(track_audio_effects(&project, NodeId::INVALID).is_err());
++	assert!(add_track_audio_effect(&project, video_track, VOLUME_AUDIO_EFFECT, 0).is_err());
++	assert!(add_track_audio_effect(&project, subtitle_track, VOLUME_AUDIO_EFFECT, 0).is_err());
++
++	// Add with clamped index, insert at 0, set param, toggle enabled.
++	add_track_audio_effect(&project, audio_track, VOLUME_AUDIO_EFFECT, 99).unwrap();
++	add_track_audio_effect(&project, audio_track, PAN_AUDIO_EFFECT, 0).unwrap();
++	let effects = track_audio_effects(&project, audio_track).unwrap();
++	assert_eq!(effects.len(), 2);
++	assert_eq!(effects[0].type_id, PAN_AUDIO_EFFECT);
++	assert_eq!(effects[1].type_id, VOLUME_AUDIO_EFFECT);
++	assert!(effects[1].enabled);
++
++	set_track_audio_effect_param(&project, audio_track, 1, VOLUME_AUDIO_EFFECT_INPUT, 0.5).unwrap();
++	assert_eq!(
++		track_audio_effect_param(&project, audio_track, 1, VOLUME_AUDIO_EFFECT_INPUT),
++		Some(0.5)
++	);
++	assert_eq!(
++		track_audio_effect_param(&project, audio_track, 1, "missing_input"),
++		None
++	);
++
++	// Unrelated TrackBehavior fields (solo/height) must survive effect undo/redo.
++	set_track_solo(&project, audio_track, true).unwrap();
++	set_track_height(&project, audio_track, 123.0);
++
++	// No-op calls must not push undo entries.
++	let count_before_noop = quercus_undo::global::count().unwrap();
++	set_track_audio_effect_enabled(&project, audio_track, 1, true).unwrap();
++	set_track_audio_effect_param(&project, audio_track, 1, VOLUME_AUDIO_EFFECT_INPUT, 0.5).unwrap();
++	assert_eq!(quercus_undo::global::count().unwrap(), count_before_noop);
++
++	// Real toggle and remove push undo entries.
++	set_track_audio_effect_enabled(&project, audio_track, 1, false).unwrap();
++	assert!(!track_audio_effects(&project, audio_track).unwrap()[1].enabled);
++	remove_track_audio_effect(&project, audio_track, 0).unwrap();
++	assert_eq!(track_audio_effects(&project, audio_track).unwrap().len(), 1);
++
++	// Undo remove -> undo disable; solo and height stay intact.
++	quercus_undo::global::undo().unwrap();
++	assert_eq!(track_audio_effects(&project, audio_track).unwrap().len(), 2);
++	assert!(!track_audio_effects(&project, audio_track).unwrap()[1].enabled);
++	quercus_undo::global::undo().unwrap();
++	assert!(track_audio_effects(&project, audio_track).unwrap()[1].enabled);
++	assert_eq!(track_solo(&project, audio_track), Some(true));
++	assert_eq!(track_height(&project, audio_track), Some(123.0));
++
++	// Redo disable and remove.
++	quercus_undo::global::redo().unwrap();
++	assert!(!track_audio_effects(&project, audio_track).unwrap()[1].enabled);
++	quercus_undo::global::redo().unwrap();
++	assert_eq!(track_audio_effects(&project, audio_track).unwrap().len(), 1);
++
++	// Validation: empty, overlong (>= 128 bytes), or NUL-containing type_id;
++	// empty input_id; non-finite value; out-of-range index.
++	assert!(add_track_audio_effect(&project, audio_track, "   ", 0).is_err());
++	let len_128 = "x".repeat(128);
++	assert!(add_track_audio_effect(&project, audio_track, &len_128, 0).is_err());
++	assert!(add_track_audio_effect(&project, audio_track, "bad\0id", 0).is_err());
++	assert!(remove_track_audio_effect(&project, audio_track, 5).is_err());
++	assert!(set_track_audio_effect_enabled(&project, audio_track, 5, true).is_err());
++	assert!(set_track_audio_effect_param(&project, audio_track, 5, "volume_in", 1.0).is_err());
++	assert!(set_track_audio_effect_param(&project, audio_track, 0, "  ", 1.0).is_err());
++	assert!(set_track_audio_effect_param(&project, audio_track, 0, "volume_in", f64::NAN).is_err());
++	assert!(
++		set_track_audio_effect_param(&project, audio_track, 0, "volume_in", f64::INFINITY).is_err()
++	);
++
++	// Trimmed input_id round-trip and 127-byte max type_id boundary.
++	let len_127 = "y".repeat(127);
++	add_track_audio_effect(&project, audio_track, &len_127, 0).unwrap();
++	set_track_audio_effect_param(&project, audio_track, 0, " volume_in ", 0.25).unwrap();
++	assert_eq!(
++		track_audio_effect_param(&project, audio_track, 0, " volume_in "),
++		Some(0.25)
++	);
++	assert_eq!(
++		track_audio_effect_param(&project, audio_track, 0, VOLUME_AUDIO_EFFECT_INPUT),
++		Some(0.25)
++	);
++	assert_eq!(
++		track_audio_effect_param(&project, audio_track, 0, "   "),
++		None
++	);
++
++	quercus_undo::global::clear().unwrap();
++}
++
++#[test]
++pub(crate) fn track_audio_effects_survive_track_remove_undo_redo_and_preserve_clean_modified() {
++	let _g = test_lock();
++	quercus_undo::global::clear().unwrap();
++
++	let (project, seq, audio_track) = project_with_track(TrackType::Audio);
++	let media = std::env::temp_dir().join(format!(
++		"quercus_track_fx_remove_undo_{}.mp4",
++		std::process::id()
++	));
++	quercus_codec::testmedia::write_test_clip(&media, 64, 64, 10, 10).expect("generate test media");
++	let footage = import_footage(&project, &media).expect("import footage");
++	let audio_track_idx = {
++		let g = lock(&project);
++		track_ids(&g.graph, seq, TrackType::Audio)
++			.iter()
++			.position(|&id| id == audio_track)
++			.expect("audio track index")
++	};
++	let clip = place_footage_clip(
++		&project,
++		seq,
++		footage,
++		TrackType::Audio,
++		audio_track_idx,
++		0,
++		10,
++		0,
++	)
++	.expect("place audio clip");
++
++	set_track_muted(&project, audio_track, true).unwrap();
++	set_track_locked(&project, audio_track, true).unwrap();
++	set_track_solo(&project, audio_track, true).unwrap();
++	set_track_height(&project, audio_track, 145.0);
++	add_track_audio_effect(&project, audio_track, VOLUME_AUDIO_EFFECT, 0).unwrap();
++	set_track_audio_effect_param(&project, audio_track, 0, VOLUME_AUDIO_EFFECT_INPUT, 0.75)
++		.unwrap();
++
++	// Mark project clean and verify no-op effect calls do not flip `modified`.
++	{
++		let mut g = lock(&project);
++		g.modified = false;
++	}
++	set_track_audio_effect_enabled(&project, audio_track, 0, true).unwrap();
++	set_track_audio_effect_param(&project, audio_track, 0, " volume_in ", 0.75).unwrap();
++	assert!(
++		!lock(&project).modified,
++		"no-op track effect mutations must not mark a clean project modified"
++	);
++
++	// Real effect edit marks modified, then remove_track deletes the track.
++	set_track_audio_effect_param(&project, audio_track, 0, VOLUME_AUDIO_EFFECT_INPUT, 0.35)
++		.unwrap();
++	assert!(lock(&project).modified);
++	let expected_blocks = {
++		let g = lock(&project);
++		track_behavior(&g.graph, audio_track)
++			.unwrap()
++			.blocks
++			.clone()
++	};
++	assert!(expected_blocks.contains(&clip));
++
++	remove_track(&project, audio_track).expect("remove audio track");
++	assert!(!lock(&project).graph.is_valid(audio_track));
++
++	// Undo track delete -> original NodeId, effects, blocks, and flags restored.
++	quercus_undo::global::undo().expect("undo remove track");
++	{
++		let g = lock(&project);
++		assert!(g.graph.is_valid(audio_track));
++		let ids = track_ids(&g.graph, seq, TrackType::Audio);
++		assert!(ids.contains(&audio_track));
++		let behavior = track_behavior(&g.graph, audio_track).expect("restored track behavior");
++		assert_eq!(behavior.blocks, expected_blocks);
++		assert!(behavior.muted);
++		assert!(behavior.locked);
++		assert!(behavior.solo);
++		assert_eq!(behavior.height, 145.0);
++		assert_eq!(behavior.audio_effects.len(), 1);
++		assert_eq!(behavior.audio_effects[0].type_id, VOLUME_AUDIO_EFFECT);
++	}
++	assert_eq!(
++		track_audio_effect_param(&project, audio_track, 0, VOLUME_AUDIO_EFFECT_INPUT),
++		Some(0.35)
++	);
++
++	// Undo effect param edit -> param reverts to 0.75 while flags/blocks stay intact.
++	quercus_undo::global::undo().expect("undo effect param edit");
++	assert_eq!(
++		track_audio_effect_param(&project, audio_track, 0, VOLUME_AUDIO_EFFECT_INPUT),
++		Some(0.75)
++	);
++	assert_eq!(track_muted(&project, audio_track), Some(true));
++	assert_eq!(track_locked(&project, audio_track), Some(true));
++	assert_eq!(track_solo(&project, audio_track), Some(true));
++	assert_eq!(track_height(&project, audio_track), Some(145.0));
++
++	// Redo effect edit -> param returns to 0.35; redo remove_track -> track deleted again.
++	quercus_undo::global::redo().expect("redo effect param edit");
++	assert_eq!(
++		track_audio_effect_param(&project, audio_track, 0, VOLUME_AUDIO_EFFECT_INPUT),
++		Some(0.35)
++	);
++	assert!(lock(&project).modified);
++	quercus_undo::global::redo().expect("redo remove track");
++	assert!(!lock(&project).graph.is_valid(audio_track));
++
++	quercus_undo::global::clear().unwrap();
++	let _ = std::fs::remove_file(&media);
++}
+diff --git a/crates/quercus-engine/src/editor_commands/track_audio.rs b/crates/quercus-engine/src/editor_commands/track_audio.rs
+new file mode 100644
+index 0000000..244d61b
+--- /dev/null
++++ b/crates/quercus-engine/src/editor_commands/track_audio.rs
+@@ -0,0 +1,216 @@
++// Quercus Video Editor - Non-Linear Video Editor
++// Copyright (C) 2026 Quercus Team
++//
++// This program is free software: you can redistribute it and/or modify
++// it under the terms of the GNU General Public License as published by
++// the Free Software Foundation, either version 3 of the License, or
++// (at your option) any later version.
++//
++// This program is distributed in the hope that it will be useful,
++// but WITHOUT ANY WARRANTY; without even the implied warranty of
++// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++// GNU General Public License for more details.
++//
++// You should have received a copy of the GNU General Public License
++// along with this program.  If not, see <http://www.gnu.org/licenses/>.
++
++//! Audio track effect-chain queries and undoable commands.
++//!
++//! Track audio effects live directly on [`TrackBehavior::audio_effects`] and
++//! persist in `.ove` project XML alongside the track's blocks and flags.
++//! Every undo closure snapshots only `Vec<ClipAudioEffect>`, leaving unrelated
++//! track fields (`blocks`, `height`, `solo`, `muted`, `locked`) untouched.
++
++use super::media::push_command;
++use super::prelude::*;
++use super::project::{lock, track_behavior};
++use quercus_node::block::ClipAudioEffect;
++use quercus_node::value::NodeValue;
++
++/// Validate `track` is an audio track and return a clone of its effect chain.
++fn audio_track_effects(graph: &Graph, track: NodeId) -> Result<Vec<ClipAudioEffect>, String> {
++	let behavior =
++		track_behavior(graph, track).ok_or_else(|| "the node is not a track".to_string())?;
++	if behavior.kind != TrackType::Audio {
++		return Err("track audio effects are only supported on audio tracks".to_string());
++	}
++	Ok(behavior.audio_effects.clone())
++}
++
++/// Replace only `TrackBehavior::audio_effects` on `track` and mark the project
++/// modified.
++fn set_track_audio_effects(project: &ProjectRef, track: NodeId, effects: &[ClipAudioEffect]) {
++	let mut guard = lock(project);
++	if let Some(behavior) = guard
++		.graph
++		.get_mut(track)
++		.and_then(|entry| entry.behavior.as_any_mut())
++		.and_then(|behavior| behavior.downcast_mut::<TrackBehavior>())
++	{
++		behavior.audio_effects = effects.to_vec();
++		guard.modified = true;
++	}
++}
++
++/// Apply `update` to a cloned track effect chain and push one undo row when
++/// anything changed.
++fn update_track_audio_effects(
++	project: &ProjectRef,
++	track: NodeId,
++	label: &'static str,
++	update: impl FnOnce(&mut Vec<ClipAudioEffect>) -> Result<bool, String>,
++) -> Result<(), String> {
++	let (old, new) = {
++		let guard = lock(project);
++		let old = audio_track_effects(&guard.graph, track)?;
++		let mut new = old.clone();
++		if !update(&mut new)? {
++			return Ok(());
++		}
++		(old, new)
++	};
++	if old == new {
++		return Ok(());
++	}
++	let redo_project = project.clone();
++	let undo_project = project.clone();
++	push_command(
++		quercus_undo::undocommand::UndoCommand::from_closures(
++			move || set_track_audio_effects(&redo_project, track, &new),
++			move || set_track_audio_effects(&undo_project, track, &old),
++		),
++		label,
++	)
++}
++
++/// Read an audio track's current effect chain.
++///
++/// # Errors
++///
++/// Returns `Err` when `track` is stale, not a track, or not an audio track.
++pub fn track_audio_effects(
++	project: &ProjectRef,
++	track: NodeId,
++) -> Result<Vec<ClipAudioEffect>, String> {
++	let guard = lock(project);
++	audio_track_effects(&guard.graph, track)
++}
++
++/// Read one static scalar parameter of an audio track effect entry.
++///
++/// Returns `None` when `track` is invalid or not an audio track, `index` is
++/// out of range, `input_id` is empty after trimming, or `input_id` is not
++/// stored on that effect.
++pub fn track_audio_effect_param(
++	project: &ProjectRef,
++	track: NodeId,
++	index: usize,
++	input_id: &str,
++) -> Option<f64> {
++	let input_id = input_id.trim();
++	if input_id.is_empty() {
++		return None;
++	}
++	track_audio_effects(project, track)
++		.ok()?
++		.get(index)?
++		.param(input_id)
++		.map(NodeValue::to_double)
++}
++
++/// Attach an audio effect to an audio track at `index` (clamped to the chain
++/// length) as one undo row.
++pub fn add_track_audio_effect(
++	project: &ProjectRef,
++	track: NodeId,
++	type_id: &str,
++	index: usize,
++) -> Result<(), String> {
++	let type_id = type_id.trim();
++	if type_id.is_empty() {
++		return Err("track audio effect type id must not be empty".into());
++	}
++	if type_id.len() >= 128 {
++		return Err("track audio effect type id must be shorter than 128 bytes".into());
++	}
++	if type_id.as_bytes().contains(&0) {
++		return Err("track audio effect type id must not contain NUL bytes".into());
++	}
++	let effect = ClipAudioEffect::new(type_id);
++	update_track_audio_effects(project, track, "Add Track Audio Effect", |effects| {
++		let index = index.min(effects.len());
++		effects.insert(index, effect);
++		Ok(true)
++	})
++}
++
++/// Remove one entry of an audio track's effect chain as one undo row.
++pub fn remove_track_audio_effect(
++	project: &ProjectRef,
++	track: NodeId,
++	index: usize,
++) -> Result<(), String> {
++	update_track_audio_effects(project, track, "Remove Track Audio Effect", |effects| {
++		if index >= effects.len() {
++			return Err("track audio effect index out of range".into());
++		}
++		effects.remove(index);
++		Ok(true)
++	})
++}
++
++/// Enable or disable one entry of an audio track's effect chain as one undo
++/// row. Setting the state the effect already has is a no-op and pushes no undo
++/// row.
++pub fn set_track_audio_effect_enabled(
++	project: &ProjectRef,
++	track: NodeId,
++	index: usize,
++	enabled: bool,
++) -> Result<(), String> {
++	update_track_audio_effects(
++		project,
++		track,
++		"Set Track Audio Effect Enabled",
++		|effects| {
++			let effect = effects
++				.get_mut(index)
++				.ok_or_else(|| "track audio effect index out of range".to_string())?;
++			if effect.enabled == enabled {
++				return Ok(false);
++			}
++			effect.enabled = enabled;
++			Ok(true)
++		},
++	)
++}
++
++/// Set one static float parameter of an audio track effect entry as one undo
++/// row. Writing the value the parameter already has is a no-op and pushes no
++/// undo row.
++pub fn set_track_audio_effect_param(
++	project: &ProjectRef,
++	track: NodeId,
++	index: usize,
++	input_id: &str,
++	value: f64,
++) -> Result<(), String> {
++	let input_id = input_id.trim();
++	if input_id.is_empty() {
++		return Err("track audio effect input id must not be empty".into());
++	}
++	if !value.is_finite() {
++		return Err("track audio effect parameter must be finite".into());
++	}
++	let input_id = input_id.to_string();
++	update_track_audio_effects(project, track, "Set Track Audio Effect Param", |effects| {
++		let effect = effects
++			.get_mut(index)
++			.ok_or_else(|| "track audio effect index out of range".to_string())?;
++		if effect.param(&input_id) == Some(&NodeValue::Float(value)) {
++			return Ok(false);
++		}
++		effect.set_param(&input_id, NodeValue::Float(value));
++		Ok(true)
++	})
++}
+diff --git a/crates/quercus-engine/src/preview_audio.rs b/crates/quercus-engine/src/preview_audio.rs
+index 1af7017..f96643c 100644
+--- a/crates/quercus-engine/src/preview_audio.rs
++++ b/crates/quercus-engine/src/preview_audio.rs
+@@ -13,7 +13,9 @@ use quercus_node::track::{TrackBehavior, TrackListBehavior, TrackType};
+ use quercus_render::audio;
+ use quercus_render::eval;
+ use quercus_render::manager::RenderManager;
+-use quercus_render::ticket::{AudioTicketParams, MontageAudio, MontageClip, TicketPayload};
++use quercus_render::ticket::{
++	AudioTicketParams, AudioTrackBus, MontageAudio, MontageClip, TicketPayload,
++};
+ use std::ptr;
+ use std::sync;
+ 
+@@ -233,19 +235,26 @@ fn footage_of(project: &Project, clip: NodeId) -> Option<&FootageBehavior> {
+ ///
+ /// # Returns
+ ///
+-/// One `MontageClip` per overlapping clip in track-list/track/block order,
+-/// ready for the mixer in [`render_audio`]; empty when nothing is audible.
+-fn audio_montage(project: &Project, sequence: NodeId, range: TimeRange) -> Vec<MontageClip> {
++/// `(clips, track_buses)` ready for the mixer in [`render_audio`]; empty when
++/// nothing is audible. A track bus is emitted only for audible tracks that
++/// contribute at least one overlapping clip and carry at least one enabled
++/// track-level audio effect.
++fn audio_montage(
++	project: &Project,
++	sequence: NodeId,
++	range: TimeRange,
++) -> (Vec<MontageClip>, Vec<AudioTrackBus>) {
+ 	let Some(sequence) = project
+ 		.graph
+ 		.get(sequence)
+ 		.and_then(|entry| entry.behavior.as_any())
+ 		.and_then(|behavior| behavior.downcast_ref::<SequenceBehavior>())
+ 	else {
+-		return Vec::new();
++		return (Vec::new(), Vec::new());
+ 	};
+ 	let any_solo = quercus_node::track::any_audio_track_solo(&project.graph, &sequence.track_lists);
+ 	let mut clips = Vec::new();
++	let mut track_buses = Vec::new();
+ 	for list_id in &sequence.track_lists {
+ 		let Some(list) = project
+ 			.graph
+@@ -270,6 +279,7 @@ fn audio_montage(project: &Project, sequence: NodeId, range: TimeRange) -> Vec<M
+ 			if !quercus_node::track::is_audio_track_audible(track.muted, track.solo, any_solo) {
+ 				continue;
+ 			}
++			let clip_start = clips.len();
+ 			for block_id in &track.blocks {
+ 				let Some(clip) = project
+ 					.graph
+@@ -305,9 +315,15 @@ fn audio_montage(project: &Project, sequence: NodeId, range: TimeRange) -> Vec<M
+ 					audio_effects: audio.effects,
+ 				});
+ 			}
++			let clip_end = clips.len();
++			if let Some(bus) =
++				AudioTrackBus::from_track_effects(clip_start, clip_end, &track.audio_effects)
++			{
++				track_buses.push(bus);
++			}
+ 		}
+ 	}
+-	clips
++	(clips, track_buses)
+ }
+ 
+ /// Mixes one sequence or footage range. Existing render managers keep their
+@@ -333,7 +349,7 @@ fn render_audio_with_clamp(
+ 	if range.out() <= range.in_() || sample_rate <= 0 || channel_layout == 0 {
+ 		return Err("invalid audio range or output layout".into());
+ 	}
+-	let (montage, bus_effects) = {
++	let (montage, track_buses, bus_effects) = {
+ 		let guard = project.lock().unwrap_or_else(|e| e.into_inner());
+ 		if guard
+ 			.graph
+@@ -342,8 +358,10 @@ fn render_audio_with_clamp(
+ 			.and_then(|behavior| behavior.downcast_ref::<SequenceBehavior>())
+ 			.is_some()
+ 		{
++			let (montage, track_buses) = audio_montage(&guard, viewer, range);
+ 			(
+-				audio_montage(&guard, viewer, range),
++				montage,
++				track_buses,
+ 				audio::load_bus_effects(&guard.settings, viewer.identity()),
+ 			)
+ 		} else {
+@@ -371,6 +389,7 @@ fn render_audio_with_clamp(
+ 						audio_effects: audio.effects,
+ 					}],
+ 					Vec::new(),
++					Vec::new(),
+ 				)
+ 			}
+ 		}
+@@ -381,6 +400,7 @@ fn render_audio_with_clamp(
+ 		sample_rate,
+ 		channel_layout,
+ 		montage,
++		track_buses,
+ 		bus_effects,
+ 		unclipped,
+ 	};
+@@ -547,6 +567,7 @@ pub(crate) fn render_clip_audio(
+ 			}],
+ 			bus_effects: Vec::new(),
+ 			unclipped: true,
++			..Default::default()
+ 		};
+ 		(params, effective_gain)
+ 	};
+@@ -701,6 +722,7 @@ mod tests {
+ 		let names = || -> Vec<String> {
+ 			let p = project_ref.lock().unwrap();
+ 			audio_montage(&p, sequence, range)
++				.0
+ 				.into_iter()
+ 				.map(|c| c.filename)
+ 				.collect()
+@@ -738,4 +760,127 @@ mod tests {
+ 		set_flags(track1, true, true);
+ 		assert!(names().is_empty());
+ 	}
++
++	#[test]
++	fn audio_montage_collects_track_buses_and_omits_inactive_tracks() {
++		use quercus_node::block::{
++			AUDIO_EFFECT_PAN_TYPE_ID, AUDIO_EFFECT_VOLUME_TYPE_ID, AUDIO_VOLUME_INPUT,
++			ClipAudioEffect,
++		};
++		use quercus_node::value::NodeValue;
++
++		let (project_ref, sequence, track1, track2) = setup_two_track_project();
++		let range = TimeRange::new(Rational::new(0, 1), Rational::new(2, 1));
++
++		let mut vol = ClipAudioEffect::new(AUDIO_EFFECT_VOLUME_TYPE_ID);
++		vol.set_param(AUDIO_VOLUME_INPUT, NodeValue::Float(0.5));
++		let mut disabled_pan = ClipAudioEffect::new(AUDIO_EFFECT_PAN_TYPE_ID);
++		disabled_pan.enabled = false;
++
++		{
++			let mut p = project_ref.lock().unwrap();
++			let t1 = p
++				.graph
++				.get_mut(track1)
++				.unwrap()
++				.behavior
++				.as_any_mut()
++				.unwrap()
++				.downcast_mut::<TrackBehavior>()
++				.unwrap();
++			t1.audio_effects = vec![vol.clone()];
++
++			let t2 = p
++				.graph
++				.get_mut(track2)
++				.unwrap()
++				.behavior
++				.as_any_mut()
++				.unwrap()
++				.downcast_mut::<TrackBehavior>()
++				.unwrap();
++			t2.audio_effects = vec![disabled_pan];
++		}
++
++		// Both tracks audible: track1 produces a bus covering clip 0..1;
++		// track2 has only a disabled effect so it is omitted from track_buses.
++		{
++			let p = project_ref.lock().unwrap();
++			let (clips, buses) = audio_montage(&p, sequence, range);
++			assert_eq!(clips.len(), 2);
++			assert_eq!(buses.len(), 1);
++			assert_eq!(buses[0].clip_start, 0);
++			assert_eq!(buses[0].clip_end, 1);
++			assert_eq!(buses[0].effects.len(), 1);
++			assert_eq!(buses[0].effects[0].type_id, AUDIO_EFFECT_VOLUME_TYPE_ID);
++			assert_eq!(
++				buses[0].effects[0].param(AUDIO_VOLUME_INPUT),
++				Some(&NodeValue::Float(0.5))
++			);
++		}
++
++		// Muting track1 drops both its clip and its track bus.
++		{
++			let mut p = project_ref.lock().unwrap();
++			p.graph
++				.get_mut(track1)
++				.unwrap()
++				.behavior
++				.as_any_mut()
++				.unwrap()
++				.downcast_mut::<TrackBehavior>()
++				.unwrap()
++				.muted = true;
++			let (clips, buses) = audio_montage(&p, sequence, range);
++			assert_eq!(clips.len(), 1);
++			assert_eq!(clips[0].filename, "track2.wav");
++			assert!(buses.is_empty());
++		}
++
++		// Unmute track1, solo track2: track1 is excluded by solo, track2 has
++		// disabled-only effect, so track_buses is empty.
++		{
++			let mut p = project_ref.lock().unwrap();
++			p.graph
++				.get_mut(track1)
++				.unwrap()
++				.behavior
++				.as_any_mut()
++				.unwrap()
++				.downcast_mut::<TrackBehavior>()
++				.unwrap()
++				.muted = false;
++			p.graph
++				.get_mut(track2)
++				.unwrap()
++				.behavior
++				.as_any_mut()
++				.unwrap()
++				.downcast_mut::<TrackBehavior>()
++				.unwrap()
++				.solo = true;
++			let (clips, buses) = audio_montage(&p, sequence, range);
++			assert_eq!(clips.len(), 1);
++			assert_eq!(clips[0].filename, "track2.wav");
++			assert!(buses.is_empty());
++		}
++
++		// Querying a range with no overlapping clips produces no track buses.
++		{
++			let mut p = project_ref.lock().unwrap();
++			p.graph
++				.get_mut(track2)
++				.unwrap()
++				.behavior
++				.as_any_mut()
++				.unwrap()
++				.downcast_mut::<TrackBehavior>()
++				.unwrap()
++				.solo = false;
++			let empty_range = TimeRange::new(Rational::new(10, 1), Rational::new(12, 1));
++			let (clips, buses) = audio_montage(&p, sequence, empty_range);
++			assert!(clips.is_empty());
++			assert!(buses.is_empty());
++		}
++	}
+ }
+diff --git a/crates/quercus-engine/src/worker/mod.rs b/crates/quercus-engine/src/worker/mod.rs
+index 03f5e2f..923ec38 100644
+--- a/crates/quercus-engine/src/worker/mod.rs
++++ b/crates/quercus-engine/src/worker/mod.rs
+@@ -617,6 +617,7 @@ impl WorkerSession {
+ 			"formats": [PixelFormat::F32 as i32, SLOT_FORMAT_BGRA8, SLOT_FORMAT_AUDIO_F32],
+ 			"max_slot_bytes": hs.slot_data_bytes,
+ 			"unclipped_audio": true,
++			"track_audio_effects": true,
+ 		}))
+ 	}
+ 
+@@ -1165,6 +1166,17 @@ impl WorkerSession {
+ 			.iter()
+ 			.map(crate::worker::ipc::montage_clip_from)
+ 			.collect();
++		let montage_len = montage.len();
++		let track_buses = spec
++			.track_buses
++			.iter()
++			.map(|wire| {
++				let mut bus = crate::worker::ipc::audio_track_bus_from(wire);
++				bus.clip_start = bus.clip_start.min(montage_len);
++				bus.clip_end = bus.clip_end.min(montage_len);
++				bus
++			})
++			.collect();
+ 		let bus_effects = spec
+ 			.bus_effects
+ 			.iter()
+@@ -1176,6 +1188,7 @@ impl WorkerSession {
+ 			sample_rate: spec.sample_rate,
+ 			channel_layout: spec.channel_layout,
+ 			montage,
++			track_buses,
+ 			bus_effects,
+ 			unclipped: spec.unclipped,
+ 		})
+diff --git a/crates/quercus-engine/src/worker/procpool_integration.rs b/crates/quercus-engine/src/worker/procpool_integration.rs
+index 2de506f..9001632 100644
+--- a/crates/quercus-engine/src/worker/procpool_integration.rs
++++ b/crates/quercus-engine/src/worker/procpool_integration.rs
+@@ -68,9 +68,10 @@ fn worker_bin() -> Option<path::PathBuf> {
+ 		return path.is_file().then_some(path);
+ 	}
+ 	let target = path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+-	["debug/quercus-worker", "release/quercus-worker"]
++	let name = format!("quercus-worker{}", env::consts::EXE_SUFFIX);
++	["debug", "release"]
+ 		.into_iter()
+-		.map(|relative| target.join(relative))
++		.map(|profile| target.join(profile).join(&name))
+ 		.find(|path| path.is_file())
+ }
+ 
+@@ -1283,3 +1284,151 @@ fn set_graph_snapshot_after_start_reroutes_tickets() {
+ 	let _ = fs::remove_file(&clip);
+ 	let _ = fs::remove_file(&snapshot);
+ }
++
++/// Out-of-process worker audio rendering with `track_buses` matches inline
++/// rendering bit-for-bit (within f32 tolerance).
++#[test]
++fn audio_tickets_with_track_buses_match_inline_rendering() {
++	use quercus_codec::encoder::create_from_params;
++	use quercus_codec::encodingparams::EncodingParams as CodecParams;
++	use quercus_node::block::{AUDIO_EFFECT_VOLUME_TYPE_ID, AUDIO_VOLUME_INPUT};
++	use quercus_render::eval;
++	use quercus_render::ticket::{AudioTrackBus, MontageAudioEffect, MontageClip};
++
++	if skip_without_worker() {
++		return;
++	}
++	let _guard = lock_test();
++
++	let wav_path =
++		env::temp_dir().join(format!("quercus-procpool-track-bus-{}.wav", process::id()));
++	let _ = fs::remove_file(&wav_path);
++	let path_str = wav_path.to_string_lossy().into_owned();
++	let mut filename = [0u8; 1024];
++	let bytes = path_str.as_bytes();
++	filename[..bytes.len()].copy_from_slice(bytes);
++	let enc_params = CodecParams {
++		filename,
++		format: quercus_codec::exportformat::Format::WAV as i32,
++		audio_enabled: 1,
++		audio_codec: quercus_codec::exportcodec::Codec::PCM as i32,
++		audio_sample_rate: 48_000,
++		audio_channel_layout: 0x3,
++		audio_sample_format: quercus_core::SampleFormat::F32,
++		..Default::default()
++	};
++	let enc = create_from_params(&enc_params).expect("wav encoder");
++	enc.open().expect("open wav");
++	let frames = 2400usize;
++	let mut pcm = Vec::with_capacity(frames * 2);
++	for i in 0..frames {
++		let v = (i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.5;
++		pcm.push(v);
++		pcm.push(v);
++	}
++	enc.write_audio(&pcm, frames as i32).expect("write wav");
++	let _ = enc.flush();
++	let _ = enc.close();
++
++	let audio_params = AudioTicketParams {
++		viewer: 1,
++		range: TimeRange::new(Rational::new(0, 1), Rational::new(1, 20)),
++		sample_rate: 48_000,
++		channel_layout: 0x3,
++		montage: vec![MontageClip {
++			filename: path_str,
++			stream_index: 0,
++			in_time: Rational::new(0, 1),
++			out_time: Rational::new(1, 20),
++			media_in: Rational::new(0, 1),
++			gain: 1.0,
++			pan: 0.0,
++			fade_in: Rational::new(0, 1),
++			fade_out: Rational::new(0, 1),
++			effects: Vec::new(),
++			audio_effects: Vec::new(),
++		}],
++		track_buses: vec![AudioTrackBus {
++			clip_start: 0,
++			clip_end: 1,
++			effects: vec![MontageAudioEffect {
++				type_id: AUDIO_EFFECT_VOLUME_TYPE_ID.to_string(),
++				enabled: true,
++				params: vec![(
++					AUDIO_VOLUME_INPUT.to_string(),
++					quercus_node::value::NodeValue::Float(0.25),
++				)],
++			}],
++		}],
++		bus_effects: Vec::new(),
++		unclipped: false,
++	};
++	let inline = match eval::render_audio_samples(&audio_params).expect("inline render") {
++		TicketPayload::Audio(s) => s.samples,
++		_ => panic!("expected Audio payload"),
++	};
++
++	let dispatcher = ProcessDispatcher::new(config(1, 4)).expect("dispatcher config");
++	dispatcher.start().expect("worker starts");
++	let results = Arc::new(Mutex::new(Vec::new()));
++	let results_cb = results.clone();
++	let job = Job {
++		node_identity: 1,
++		time: Rational::new(0, 1),
++		params: Arc::new(VideoTicketParams {
++			viewer: 1,
++			project: String::new(),
++			time: Rational::new(0, 1),
++			force_size: None,
++			force_format: None,
++			cache: None,
++			cache_dir: None,
++			cache_id: None,
++			cache_timebase: None,
++			footage: None,
++			montage: Vec::new(),
++			adjustments: Vec::new(),
++		}),
++		audio: Some(Arc::new(audio_params)),
++		produce: Arc::new(|_, _| {
++			Err(error::Error::Failed(
++				"process backend does not use the in-process producer".into(),
++			))
++		}),
++		done: Box::new(move |result| {
++			results_cb
++				.lock()
++				.unwrap_or_else(|e| e.into_inner())
++				.push(result);
++		}),
++		schedule: JobSchedule::seek(),
++		cancelled: None,
++	};
++	assert!(
++		dispatcher.post(job),
++		"worker must accept track_buses ticket"
++	);
++	pump_until(&dispatcher, &results, 1);
++
++	let result = results
++		.lock()
++		.unwrap_or_else(|e| e.into_inner())
++		.pop()
++		.unwrap()
++		.expect("worker audio ticket succeeded");
++	let TicketPayload::ShmAudio(shm) = result else {
++		panic!("expected ShmAudio payload");
++	};
++	let worker_samples = shm.samples().to_vec();
++	dispatcher.release_audio_frame(&shm);
++	dispatcher.shutdown();
++	let _ = fs::remove_file(&wav_path);
++
++	assert_eq!(worker_samples.len(), inline.len());
++	for (w, i) in worker_samples.iter().zip(inline.iter()) {
++		assert!(
++			(w - i).abs() < 1e-6,
++			"out-of-process worker/inline mismatch: worker={w} inline={i}"
++		);
++	}
++}
+diff --git a/crates/quercus-engine/src/worker/tests.rs b/crates/quercus-engine/src/worker/tests.rs
+index d3f05f7..11d3456 100644
+--- a/crates/quercus-engine/src/worker/tests.rs
++++ b/crates/quercus-engine/src/worker/tests.rs
+@@ -222,6 +222,7 @@ fn handshake_attaches_real_output_pool() {
+ 	assert_eq!(resp["type"], crate::worker::ipc::TYPE_HELLO_CAPS);
+ 	assert_eq!(resp["protocol_version"], PROTOCOL_VERSION);
+ 	assert_eq!(resp["unclipped_audio"], true);
++	assert_eq!(resp["track_audio_effects"], true);
+ 	let formats: Vec<i64> = resp["formats"]
+ 		.as_array()
+ 		.unwrap()
+@@ -1434,11 +1435,35 @@ fn audio_ticket_params_maps_montage_and_effects() {
+ 				}],
+ 			}],
+ 		}],
++		track_buses: vec![crate::worker::ipc::WireAudioTrackBus {
++			clip_start: 0,
++			clip_end: 5,
++			effects: vec![crate::worker::ipc::WireMontageAudioEffect {
++				type_id: "org.olivevideoeditor.Olive.volume".to_string(),
++				enabled: true,
++				params: vec![WireEffectParam {
++					input: "volume_in".to_string(),
++					value: WireNodeValue::Float(0.25),
++				}],
++			}],
++		}],
+ 		bus_effects: Vec::new(),
+ 		unclipped: true,
+ 	};
+ 	let params = s.audio_ticket_params(&spec).expect("valid geometry");
+ 	assert!(params.unclipped);
++	assert_eq!(params.track_buses.len(), 1);
++	assert_eq!(params.track_buses[0].clip_start, 0);
++	assert_eq!(params.track_buses[0].clip_end, 1);
++	assert_eq!(params.track_buses[0].effects.len(), 1);
++	assert_eq!(
++		params.track_buses[0].effects[0].type_id,
++		"org.olivevideoeditor.Olive.volume"
++	);
++	assert_eq!(
++		params.track_buses[0].effects[0].param("volume_in"),
++		Some(&quercus_node::value::NodeValue::Float(0.25))
++	);
+ 	assert_eq!(params.viewer, 0);
+ 	assert_eq!(params.range.in_(), Rational::new(3, 2));
+ 	assert_eq!(params.range.out(), Rational::new(7, 4));
+@@ -1905,3 +1930,131 @@ fn render_audio_ticket_to_slot_reports_shutdown() {
+ 		"no free shm slot (shutdown or timeout)"
+ 	);
+ }
++
++#[test]
++fn render_audio_ticket_to_slot_with_track_buses_matches_inline() {
++	use quercus_codec::encoder::create_from_params;
++	use quercus_codec::encodingparams::EncodingParams as CodecParams;
++	use quercus_node::block::{AUDIO_EFFECT_VOLUME_TYPE_ID, AUDIO_VOLUME_INPUT};
++	use quercus_render::ticket::{AudioTrackBus, MontageAudioEffect};
++
++	let wav_path = env::temp_dir().join(format!(
++		"quercus_worker_track_bus_test_{}.wav",
++		process::id()
++	));
++	let _ = fs::remove_file(&wav_path);
++	let path_str = wav_path.to_string_lossy().into_owned();
++	let mut filename = [0u8; 1024];
++	let bytes = path_str.as_bytes();
++	filename[..bytes.len()].copy_from_slice(bytes);
++	let enc_params = CodecParams {
++		filename,
++		format: quercus_codec::exportformat::Format::WAV as i32,
++		audio_enabled: 1,
++		audio_codec: quercus_codec::exportcodec::Codec::PCM as i32,
++		audio_sample_rate: 48_000,
++		audio_channel_layout: 0x3,
++		audio_sample_format: quercus_core::SampleFormat::F32,
++		..Default::default()
++	};
++	let enc = create_from_params(&enc_params).expect("wav encoder");
++	enc.open().expect("open wav");
++	let frames = 2400usize;
++	let mut pcm = Vec::with_capacity(frames * 2);
++	for i in 0..frames {
++		let v = (i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.5;
++		pcm.push(v);
++		pcm.push(v);
++	}
++	enc.write_audio(&pcm, frames as i32).expect("write wav");
++	let _ = enc.flush();
++	let _ = enc.close();
++
++	let params = AudioTicketParams {
++		viewer: 0,
++		range: TimeRange::new(Rational::new(0, 1), Rational::new(1, 20)),
++		sample_rate: 48_000,
++		channel_layout: 0x3,
++		montage: vec![MontageClip {
++			filename: path_str.clone(),
++			stream_index: 0,
++			in_time: Rational::new(0, 1),
++			out_time: Rational::new(1, 20),
++			media_in: Rational::new(0, 1),
++			gain: 1.0,
++			pan: 0.0,
++			fade_in: Rational::new(0, 1),
++			fade_out: Rational::new(0, 1),
++			effects: Vec::new(),
++			audio_effects: Vec::new(),
++		}],
++		track_buses: vec![AudioTrackBus {
++			clip_start: 0,
++			clip_end: 1,
++			effects: vec![MontageAudioEffect {
++				type_id: AUDIO_EFFECT_VOLUME_TYPE_ID.to_string(),
++				enabled: true,
++				params: vec![(
++					AUDIO_VOLUME_INPUT.to_string(),
++					quercus_node::value::NodeValue::Float(0.25),
++				)],
++			}],
++		}],
++		bus_effects: Vec::new(),
++		unclipped: false,
++	};
++	let inline = match eval::render_audio_samples(&params).expect("inline audio") {
++		quercus_render::ticket::TicketPayload::Audio(s) => s.samples,
++		_ => panic!("expected Audio payload"),
++	};
++
++	let slot_bytes = (inline.len() * std::mem::size_of::<f32>()) as i64;
++	let mut s = WorkerSession::create("none").unwrap();
++	let (hs, out_region, _in) = parent_side(1, slot_bytes, false);
++	assert!(s.handle_line(&hs.to_string()).is_some());
++	let spec = AudioTicketSpec {
++		ticket: 7,
++		slot: 0,
++		time_num: 0,
++		time_den: 1,
++		duration_num: 1,
++		duration_den: 20,
++		sample_rate: 48_000,
++		channel_layout: 0x3,
++		channels: 2,
++		montage: params
++			.montage
++			.iter()
++			.map(crate::worker::ipc::wire_montage_clip_from)
++			.collect(),
++		track_buses: params
++			.track_buses
++			.iter()
++			.map(crate::worker::ipc::wire_audio_track_bus_from)
++			.collect(),
++		bus_effects: Vec::new(),
++		unclipped: false,
++	};
++	let slot = s
++		.render_audio_ticket_to_slot(&spec)
++		.expect("worker audio slot render");
++	let pool = unsafe { FrameSlotPool::attach(out_region.data()) };
++	let worker_samples = unsafe {
++		let ptr = pool.slot_data(slot) as *const f32;
++		std::slice::from_raw_parts(ptr, inline.len()).to_vec()
++	};
++	let _ = fs::remove_file(&wav_path);
++
++	assert_eq!(worker_samples.len(), inline.len());
++	let peak: f32 = worker_samples.iter().map(|v| v.abs()).fold(0.0, f32::max);
++	assert!(
++		peak > 0.05 && peak < 0.2,
++		"expected scaled peak, got {peak}"
++	);
++	for (w, i) in worker_samples.iter().zip(inline.iter()) {
++		assert!(
++			(w - i).abs() < 1e-6,
++			"worker/inline sample mismatch: worker={w} inline={i}"
++		);
++	}
++}
+diff --git a/crates/quercus-node/src/block.rs b/crates/quercus-node/src/block.rs
+index 6d33ed2..b69c9fa 100644
+--- a/crates/quercus-node/src/block.rs
++++ b/crates/quercus-node/src/block.rs
+@@ -405,6 +405,34 @@ fn audio_param_from_text(kind: &str, text: &str) -> NodeValue {
+ 	}
+ }
+ 
++/// Writes an ordered audio-effect chain as `<audio_effects>...</audio_effects>`.
++/// Writes nothing when `effects` is empty so legacy / effect-free files stay
++/// clean and backward-compatible. Reader counterpart: [`load_audio_effects`].
++pub(crate) fn save_audio_effects(
++	writer: &mut dyn serializer::XmlWrite,
++	effects: &[ClipAudioEffect],
++) {
++	if effects.is_empty() {
++		return;
++	}
++	writer.start_element("audio_effects");
++	for effect in effects {
++		writer.start_element("audio_effect");
++		writer.attribute("type_id", &effect.type_id);
++		writer.attribute("enabled", if effect.enabled { "1" } else { "0" });
++		for (input, value) in &effect.params {
++			let (kind, text) = audio_param_to_text(value);
++			writer.start_element("param");
++			writer.attribute("input", input);
++			writer.attribute("type", kind);
++			writer.characters(&text);
++			writer.end_element(); // param
++		}
++		writer.end_element(); // audio_effect
++	}
++	writer.end_element(); // audio_effects
++}
++
+ /// Writes the shared [`BlockCore`] fields as the block's custom segment.
+ ///
+ /// `writer` must already be positioned inside the node's custom section (no
+@@ -434,24 +462,7 @@ fn save_block_core(writer: &mut dyn serializer::XmlWrite, core: &BlockCore) {
+ 	writer.text_element("audio_pan", &core.audio_pan.to_string());
+ 	writer.text_element("audio_fade_in", &core.audio_fade_in.to_display_string());
+ 	writer.text_element("audio_fade_out", &core.audio_fade_out.to_display_string());
+-	if !core.audio_effects.is_empty() {
+-		writer.start_element("audio_effects");
+-		for effect in &core.audio_effects {
+-			writer.start_element("audio_effect");
+-			writer.attribute("type_id", &effect.type_id);
+-			writer.attribute("enabled", if effect.enabled { "1" } else { "0" });
+-			for (input, value) in &effect.params {
+-				let (kind, text) = audio_param_to_text(value);
+-				writer.start_element("param");
+-				writer.attribute("input", input);
+-				writer.attribute("type", kind);
+-				writer.characters(&text);
+-				writer.end_element(); // param
+-			}
+-			writer.end_element(); // audio_effect
+-		}
+-		writer.end_element(); // audio_effects
+-	}
++	save_audio_effects(writer, &core.audio_effects);
+ 	if let Some(t) = core.track {
+ 		writer.text_element("track", &t.identity().to_string());
+ 	}
+@@ -460,8 +471,11 @@ fn save_block_core(writer: &mut dyn serializer::XmlWrite, core: &BlockCore) {
+ /// Parse one `<audio_effect>` child list (the reader is positioned at
+ /// `<audio_effects>`). Uses the same nested-element walk as the other
+ /// custom segments: unknown children are skipped, never fatal.
+-fn load_audio_effects(reader: &mut dyn serializer::XmlRead, core: &mut BlockCore) {
+-	core.audio_effects.clear();
++pub(crate) fn load_audio_effects(
++	reader: &mut dyn serializer::XmlRead,
++	effects: &mut Vec<ClipAudioEffect>,
++) {
++	effects.clear();
+ 	while reader.next_start_element() {
+ 		if reader.name() != "audio_effect" {
+ 			reader.skip_current_element();
+@@ -486,7 +500,7 @@ fn load_audio_effects(reader: &mut dyn serializer::XmlRead, core: &mut BlockCore
+ 					.push((input, audio_param_from_text(&kind, &text)));
+ 			}
+ 		}
+-		core.audio_effects.push(effect);
++		effects.push(effect);
+ 	}
+ }
+ 
+@@ -556,7 +570,7 @@ fn load_block_core(
+ 			"audio_fade_out" => {
+ 				core.audio_fade_out = Rational::from_string(&reader.read_element_text())
+ 			}
+-			"audio_effects" => load_audio_effects(reader, core),
++			"audio_effects" => load_audio_effects(reader, &mut core.audio_effects),
+ 			"track" => core.track = serializer::parse_node_ref(&reader.read_element_text()),
+ 			_ => {
+ 				if !extra(&name, reader) {
+diff --git a/crates/quercus-node/src/track.rs b/crates/quercus-node/src/track.rs
+index 23ec641..ce8189b 100644
+--- a/crates/quercus-node/src/track.rs
++++ b/crates/quercus-node/src/track.rs
+@@ -79,6 +79,9 @@ pub struct TrackBehavior {
+ 	pub index: i32,
+ 	/// Owning track list id (None when detached).
+ 	pub track_list: Option<NodeId>,
++	/// Ordered track-level audio effect chain (applied to the track's summed
++	/// clips before mixing into the master bus).
++	pub audio_effects: Vec<crate::block::ClipAudioEffect>,
+ }
+ 
+ /// Track list behavior (C++ `TrackList`): the per-type collection of
+@@ -141,6 +144,7 @@ impl TrackBehavior {
+ 			height: DEFAULT_HEIGHT_INTERNAL,
+ 			index: 0,
+ 			track_list: None,
++			audio_effects: Vec::new(),
+ 		}
+ 	}
+ 
+@@ -423,16 +427,7 @@ impl NodeBehavior for TrackBehavior {
+ 	}
+ 
+ 	fn duplicate(&self, _core: &NodeCore) -> Option<Box<dyn NodeBehavior>> {
+-		Some(Box::new(TrackBehavior {
+-			kind: self.kind,
+-			blocks: self.blocks.clone(),
+-			muted: self.muted,
+-			solo: self.solo,
+-			locked: self.locked,
+-			height: self.height,
+-			index: self.index,
+-			track_list: self.track_list,
+-		}))
++		Some(Box::new(self.clone()))
+ 	}
+ 
+ 	/// Custom project save (C++ `Track::SaveCustom` writes only the
+@@ -456,6 +451,7 @@ impl NodeBehavior for TrackBehavior {
+ 			}
+ 			writer.end_element(); // blocks
+ 		}
++		crate::block::save_audio_effects(writer, &self.audio_effects);
+ 	}
+ 
+ 	/// Custom project load. The block/track-list references are packed
+@@ -510,6 +506,9 @@ impl NodeBehavior for TrackBehavior {
+ 						}
+ 					}
+ 				}
++				"audio_effects" => {
++					crate::block::load_audio_effects(reader, &mut self.audio_effects)
++				}
+ 				_ => reader.skip_current_element(),
+ 			}
+ 		}
+@@ -662,7 +661,13 @@ pub fn is_audio_track_audible(muted: bool, solo: bool, any_solo: bool) -> bool {
+ 
+ #[cfg(test)]
+ mod tests {
+-	use super::is_audio_track_audible;
++	use super::{is_audio_track_audible, TrackBehavior, TrackType};
++	use crate::block::{
++		ClipAudioEffect, AUDIO_EFFECT_LIMITER_TYPE_ID, AUDIO_EFFECT_VOLUME_TYPE_ID,
++		AUDIO_LIMITER_CEILING_INPUT, AUDIO_VOLUME_INPUT,
++	};
++	use crate::node::{NodeBehavior, NodeCore};
++	use crate::value::NodeValue;
+ 
+ 	#[test]
+ 	fn audio_track_audibility_truth_table() {
+@@ -686,4 +691,30 @@ mod tests {
+ 			);
+ 		}
+ 	}
++
++	#[test]
++	fn new_audio_track_starts_with_empty_audio_effects() {
++		let track = TrackBehavior::new(TrackType::Audio);
++		assert!(track.audio_effects.is_empty());
++	}
++
++	#[test]
++	fn duplicate_preserves_audio_effects() {
++		let mut track = TrackBehavior::new(TrackType::Audio);
++		let mut vol = ClipAudioEffect::new(AUDIO_EFFECT_VOLUME_TYPE_ID);
++		vol.set_param(AUDIO_VOLUME_INPUT, NodeValue::Float(0.75));
++		let mut limiter = ClipAudioEffect::new(AUDIO_EFFECT_LIMITER_TYPE_ID);
++		limiter.enabled = false;
++		limiter.set_param(AUDIO_LIMITER_CEILING_INPUT, NodeValue::Float(-1.5));
++		track.audio_effects = vec![vol, limiter];
++
++		let dup_box = track
++			.duplicate(&NodeCore::empty())
++			.expect("duplicate track");
++		let dup = dup_box
++			.as_any()
++			.and_then(|a| a.downcast_ref::<TrackBehavior>())
++			.expect("downcast TrackBehavior");
++		assert_eq!(dup.audio_effects, track.audio_effects);
++	}
+ }
+diff --git a/crates/quercus-node/tests/serializer_test.rs b/crates/quercus-node/tests/serializer_test.rs
+index 59e9013..03c922c 100644
+--- a/crates/quercus-node/tests/serializer_test.rs
++++ b/crates/quercus-node/tests/serializer_test.rs
+@@ -1644,3 +1644,121 @@ fn track_without_solo_element_defaults_solo_to_false() {
+ 		.expect("loaded track");
+ 	assert!(!loaded_track.solo);
+ }
++
++#[test]
++fn track_audio_effects_roundtrip_and_legacy_defaults() {
++	use quercus_node::block::{
++		ClipAudioEffect, AUDIO_EFFECT_EQ_TYPE_ID, AUDIO_EFFECT_LIMITER_TYPE_ID,
++		AUDIO_EQ_LOW_GAIN_INPUT, AUDIO_LIMITER_CEILING_INPUT,
++	};
++	use quercus_node::node::NodeCore;
++	use quercus_node::project::Project;
++	use quercus_node::track::{TrackBehavior, TrackListBehavior, TrackType};
++	use quercus_node::value::NodeValue;
++
++	let build_project = |effects: Vec<ClipAudioEffect>| {
++		let project = Project::new();
++		{
++			let mut p = project.lock().unwrap();
++			p.initialize().unwrap();
++			let (seq_core, seq_behavior) = quercus_node::sequence::SequenceBehavior::create();
++			let seq_id = p.graph.add_node(seq_core, seq_behavior);
++			let mut list_behavior = TrackListBehavior::new(TrackType::Audio);
++			list_behavior.sequence = Some(seq_id);
++			let list_id = p.graph.add_node(NodeCore::new(), Box::new(list_behavior));
++			let mut track_behavior = TrackBehavior::new(TrackType::Audio);
++			track_behavior.track_list = Some(list_id);
++			track_behavior.audio_effects = effects;
++			let track_id = p.graph.add_node(NodeCore::new(), Box::new(track_behavior));
++			p.graph
++				.get_mut(seq_id)
++				.unwrap()
++				.behavior
++				.as_any_mut()
++				.unwrap()
++				.downcast_mut::<quercus_node::sequence::SequenceBehavior>()
++				.unwrap()
++				.track_lists = vec![list_id];
++			p.graph
++				.get_mut(list_id)
++				.unwrap()
++				.behavior
++				.as_any_mut()
++				.unwrap()
++				.downcast_mut::<TrackListBehavior>()
++				.unwrap()
++				.tracks = vec![track_id];
++		}
++		project
++	};
++
++	// 1. Empty audio_effects omits <audio_effects> from XML and loads back empty.
++	let empty_project = build_project(Vec::new());
++	let empty_xml = {
++		let p = empty_project.lock().unwrap();
++		quercus_node::serializer::save(&p).unwrap()
++	};
++	assert!(
++		!empty_xml.contains("<audio_effects>"),
++		"empty track audio_effects should omit <audio_effects> element"
++	);
++	let loaded_legacy = quercus_node::serializer::load(&empty_xml).unwrap();
++	let loaded_legacy_track = {
++		let l = loaded_legacy.lock().unwrap();
++		l.graph
++			.node_ids()
++			.into_iter()
++			.find_map(|id| {
++				l.graph
++					.get(id)?
++					.behavior
++					.as_any()?
++					.downcast_ref::<TrackBehavior>()
++					.cloned()
++			})
++			.expect("loaded legacy track")
++	};
++	assert!(loaded_legacy_track.audio_effects.is_empty());
++
++	// 2. Populated audio_effects round-trip (multiple effects, enabled=false,
++	//    float/int/bool/text params, unknown type_id preserved).
++	let mut eq = ClipAudioEffect::new(AUDIO_EFFECT_EQ_TYPE_ID);
++	eq.set_param(AUDIO_EQ_LOW_GAIN_INPUT, NodeValue::Float(3.5));
++	eq.set_param("mode", NodeValue::Int(2));
++	eq.set_param("linear_phase", NodeValue::Boolean(true));
++	eq.set_param("preset", NodeValue::Text("warm-vocal".to_string()));
++
++	let mut limiter = ClipAudioEffect::new(AUDIO_EFFECT_LIMITER_TYPE_ID);
++	limiter.enabled = false;
++	limiter.set_param(AUDIO_LIMITER_CEILING_INPUT, NodeValue::Float(-0.5));
++
++	let mut unknown = ClipAudioEffect::new("com.example.custom.reverb");
++	unknown.set_param("room_size", NodeValue::Float(0.8));
++
++	let expected = vec![eq, limiter, unknown];
++	let populated = build_project(expected.clone());
++	let xml = {
++		let p = populated.lock().unwrap();
++		quercus_node::serializer::save(&p).unwrap()
++	};
++	assert!(xml.contains("<audio_effects>"));
++	assert!(xml.contains("type_id=\"com.example.custom.reverb\""));
++
++	let loaded = quercus_node::serializer::load(&xml).unwrap();
++	let loaded_track = {
++		let l = loaded.lock().unwrap();
++		l.graph
++			.node_ids()
++			.into_iter()
++			.find_map(|id| {
++				l.graph
++					.get(id)?
++					.behavior
++					.as_any()?
++					.downcast_ref::<TrackBehavior>()
++					.cloned()
++			})
++			.expect("loaded track")
++	};
++	assert_eq!(loaded_track.audio_effects, expected);
++}
+diff --git a/crates/quercus-render/src/eval/audio.rs b/crates/quercus-render/src/eval/audio.rs
+index a8abd32..c058a37 100644
+--- a/crates/quercus-render/src/eval/audio.rs
++++ b/crates/quercus-render/src/eval/audio.rs
+@@ -425,11 +425,92 @@ pub(crate) fn apply_audio_effect(
+ 	behavior.process_samples(&core, &inputs, range, &mut output);
+ 	for channel in 0..channels {
+ 		for frame in 0..frames {
+-			buf[frame * channels + channel] = output.sample_value(channel, frame) as f32;
++			let sample = output.sample_value(channel, frame) as f32;
++			buf[frame * channels + channel] = if sample.is_finite() { sample } else { 0.0 };
+ 		}
+ 	}
+ }
+ 
++/// Decode, process and accumulate one montage clip into `dest`.
++///
++/// When `sidechain` is `Some(sc)`, clip-level `Ducking` reads `sc` (the
++/// prior-tracks accumulator when mixing into a per-track buffer); when
++/// `None`, `dest` itself is the accumulator so `dest`'s pre-addition slice
++/// serves as the sidechain. Returns `Ok(true)` when at least one decoded
++/// sample frame was mixed into `dest`.
++fn mix_clip_into(
++	clip: &crate::ticket::MontageClip,
++	params: &crate::ticket::AudioTicketParams,
++	rate: i32,
++	channels: usize,
++	total_frames: usize,
++	dest: &mut [f32],
++	sidechain: Option<&[f32]>,
++) -> Result<bool> {
++	// Overlap of the clip with the requested range.
++	let in_time = params.range.in_().max(clip.in_time);
++	let out_time = params.range.out().min(clip.out_time);
++	if out_time <= in_time {
++		return Ok(false);
++	}
++	// Round to the absolute sample grid like the decode side (which
++	// anchors at `round(media_start·rate)`): truncation would shift a
++	// clip's mix by up to one sample per chunk.
++	let start_frame = ((in_time - params.range.in_()).to_f64() * rate as f64).round() as usize;
++	let end_frame = ((out_time - params.range.in_()).to_f64() * rate as f64).round() as usize;
++	if start_frame >= total_frames {
++		return Ok(false);
++	}
++	let frames = (end_frame - start_frame).min(total_frames - start_frame);
++	if frames == 0 {
++		return Ok(false);
++	}
++
++	// Media time of the overlap start; the media-out is
++	// media_start + (overlap duration).
++	let media_start = clip.media_in + (in_time - clip.in_time);
++	let media_end = media_start + (out_time - in_time);
++	let mut buf = vec![0.0f32; frames * channels];
++	let decoder = open_decoder(&clip.filename, clip.stream_index)?;
++	let range = TimeRange::new(media_start, media_end);
++	let status = decoder
++		.retrieve_audio(&mut buf, &range, rate, params.channel_layout)
++		.map_err(|e| Error::Failed(format!("footage audio decode: {e:?}")))?;
++	let written = match status {
++		RetrieveAudioStatus::Success => frames,
++		_ => 0,
++	};
++	if written == 0 {
++		return Ok(false);
++	}
++	// Gain, stereo balance pan, clip fades and the audio effect chain
++	// all run through the shared per-clip processor. The first decoded
++	// frame sits at the rounded absolute sequence time. Ducking reads
++	// the accumulator over this clip's window: it holds exactly the
++	// clips already mixed (montage order), never future clips.
++	let first_time = params.range.in_().to_f64() + start_frame as f64 / rate as f64;
++	let start_sample = start_frame * channels;
++	let sample_count = written * channels;
++	let sc = match sidechain {
++		Some(sc) => &sc[start_sample..start_sample + sample_count],
++		None => &dest[start_sample..start_sample + sample_count],
++	};
++	process_clip_audio(
++		&mut buf,
++		written,
++		channels,
++		clip,
++		first_time,
++		rate,
++		Some(sc),
++	);
++	// Mix into the destination buffer.
++	for i in 0..sample_count {
++		dest[start_sample + i] += buf[i];
++	}
++	Ok(true)
++}
++
+ /// Mix the audio montage into `acc` (`total_frames * channels` samples,
+ /// zero-initialized by the caller). Shared by the heap
+ /// [`render_audio_samples`] and the shm-slot [`render_audio_samples_into`]
+@@ -441,73 +522,129 @@ pub(crate) fn mix_audio_montage(
+ 	total_frames: usize,
+ 	acc: &mut [f32],
+ ) -> Result<()> {
+-	for clip in &params.montage {
+-		// Overlap of the clip with the requested range.
+-		let in_time = params.range.in_().max(clip.in_time);
+-		let out_time = params.range.out().min(clip.out_time);
+-		if out_time <= in_time {
+-			continue;
+-		}
+-		// Round to the absolute sample grid like the decode side (which
+-		// anchors at `round(media_start·rate)`): truncation would shift a
+-		// clip's mix by up to one sample per chunk.
+-		let start_frame = ((in_time - params.range.in_()).to_f64() * rate as f64).round() as usize;
+-		let end_frame = ((out_time - params.range.in_()).to_f64() * rate as f64).round() as usize;
+-		if start_frame >= total_frames {
+-			continue;
+-		}
+-		let frames = (end_frame - start_frame).min(total_frames - start_frame);
+-		if frames == 0 {
+-			continue;
++	let ch = channels.max(1) as usize;
++	let montage_len = params.montage.len();
++
++	// Fast path: when no track bus has an active, in-range clip slice with
++	// at least one enabled effect, mix directly into `acc` with zero extra
++	// buffer allocations.
++	let has_active_bus = params.has_active_track_buses();
++
++	if !has_active_bus {
++		for clip in &params.montage {
++			mix_clip_into(clip, params, rate, ch, total_frames, acc, None)?;
+ 		}
++	} else {
++		// Defensively normalize and sort active buses: clamp bounds to
++		// `montage_len` and advance a single monotonic `clip_idx` cursor so
++		// malformed overlapping ranges never panic or double-mix any clip.
++		let mut active_buses: Vec<(usize, usize, &[crate::ticket::MontageAudioEffect])> = params
++			.track_buses
++			.iter()
++			.filter_map(|bus| {
++				let start = bus.clip_start.min(montage_len);
++				let end = bus.clip_end.min(montage_len);
++				if start < end && bus.effects.iter().any(|e| e.enabled) {
++					Some((start, end, bus.effects.as_slice()))
++				} else {
++					None
++				}
++			})
++			.collect();
++		active_buses.sort_by_key(|(start, end, _)| (*start, *end));
+ 
+-		// Media time of the overlap start; the media-out is
+-		// media_start + (overlap duration).
+-		let media_start = clip.media_in + (in_time - clip.in_time);
+-		let media_end = media_start + (out_time - in_time);
+-		let mut buf = vec![0.0f32; frames * channels as usize];
+-		let decoder = open_decoder(&clip.filename, clip.stream_index)?;
+-		let range = TimeRange::new(media_start, media_end);
+-		let status = decoder
+-			.retrieve_audio(&mut buf, &range, rate, params.channel_layout)
+-			.map_err(|e| Error::Failed(format!("footage audio decode: {e:?}")))?;
+-		let written = match status {
+-			RetrieveAudioStatus::Success => frames,
+-			_ => 0,
+-		};
+-		// Gain, constant-power pan, clip fades and the audio effect chain
+-		// all run through the shared per-clip processor. The first decoded
+-		// frame sits at the rounded absolute sequence time. Ducking reads
+-		// the accumulator over this clip's window: it holds exactly the
+-		// clips already mixed (montage order), never future clips.
+-		let first_time = params.range.in_().to_f64() + start_frame as f64 / rate as f64;
+-		let start_sample = start_frame * channels as usize;
+-		let sample_count = written * channels as usize;
+-		let sidechain = &acc[start_sample..start_sample + sample_count];
+-		process_clip_audio(
+-			&mut buf,
+-			written,
+-			channels as usize,
+-			clip,
+-			first_time,
+-			rate,
+-			Some(sidechain),
+-		);
+-		// Mix into the accumulator.
+-		for i in 0..sample_count {
+-			acc[start_sample + i] += buf[i];
++		let mut track_buf: Vec<f32> = Vec::new();
++		let mut clip_idx = 0usize;
++		for (bus_start, bus_end, effects) in active_buses {
++			while clip_idx < bus_start {
++				mix_clip_into(
++					&params.montage[clip_idx],
++					params,
++					rate,
++					ch,
++					total_frames,
++					acc,
++					None,
++				)?;
++				clip_idx += 1;
++			}
++			let start = bus_start.max(clip_idx);
++			if start >= bus_end {
++				continue;
++			}
++			if track_buf.is_empty() {
++				track_buf.resize(acc.len(), 0.0);
++			} else {
++				track_buf.fill(0.0);
++			}
++			let mut wrote_any = false;
++			for clip in &params.montage[start..bus_end] {
++				if mix_clip_into(
++					clip,
++					params,
++					rate,
++					ch,
++					total_frames,
++					&mut track_buf,
++					Some(acc),
++				)? {
++					wrote_any = true;
++				}
++			}
++			clip_idx = bus_end;
++			// All built-in audio effects are zero-preserving and stateless per
++			// chunk, so an empty track buffer is mathematically silent.
++			if wrote_any {
++				for effect in effects {
++					apply_audio_effect(
++						&mut track_buf,
++						total_frames,
++						ch,
++						effect,
++						rate as f64,
++						Some(acc),
++					);
++				}
++				for (dst, src) in acc.iter_mut().zip(track_buf.iter()) {
++					*dst += *src;
++				}
++			}
++		}
++		while clip_idx < montage_len {
++			mix_clip_into(
++				&params.montage[clip_idx],
++				params,
++				rate,
++				ch,
++				total_frames,
++				acc,
++				None,
++			)?;
++			clip_idx += 1;
+ 		}
+ 	}
++
+ 	// Master bus: the sequence-level chain runs on the fully mixed
+ 	// accumulator, then the playback/delivery full-scale clamp.
+-	apply_bus_effects(acc, channels as usize, &params.bus_effects, rate as f64);
++	apply_bus_effects(acc, ch, &params.bus_effects, rate as f64);
+ 	// Clamp to [-1, 1]: overlapping clips sum linearly and can exceed
+ 	// full scale, and the playback sink (cpal) forwards samples without
+ 	// any clamping of its own. Loudness normalization sets `unclipped`
+-	// to measure true peak on post-bus, pre-delivery-clamp floats.
++	// to measure true peak on post-bus, pre-delivery-clamp floats. Non-finite
++	// samples (NaN/Inf) are sanitized to 0.0 in both modes.
+ 	if !params.unclipped {
+ 		for sample in acc.iter_mut() {
+-			*sample = sample.clamp(-1.0, 1.0);
++			*sample = if sample.is_finite() {
++				sample.clamp(-1.0, 1.0)
++			} else {
++				0.0
++			};
++		}
++	} else {
++		for sample in acc.iter_mut() {
++			if !sample.is_finite() {
++				*sample = 0.0;
++			}
+ 		}
+ 	}
+ 	Ok(())
+diff --git a/crates/quercus-render/src/eval/tests.rs b/crates/quercus-render/src/eval/tests.rs
+index 79084a5..841cb35 100644
+--- a/crates/quercus-render/src/eval/tests.rs
++++ b/crates/quercus-render/src/eval/tests.rs
+@@ -2727,6 +2727,482 @@ fn bus_limiter_applies_to_the_mixed_accumulator() {
+ 	assert_eq!(acc.iter().fold(0.0f32, |peak, x| peak.max(x.abs())), peak);
+ }
+ 
++// ---- Track-level audio effect buses (Issue #49) ----------------------
++
++struct TempWav {
++	path: std::path::PathBuf,
++}
++
++impl TempWav {
++	fn write_mono_f32(tag: &str, rate: u32, samples: &[f32]) -> Self {
++		static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++		let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++		let path = std::env::temp_dir().join(format!(
++			"quercus_track_bus_{}_{}_{}.wav",
++			std::process::id(),
++			n,
++			tag
++		));
++		let channels: u16 = 1;
++		let bits_per_sample: u16 = 32;
++		let byte_rate = rate * u32::from(channels) * u32::from(bits_per_sample / 8);
++		let block_align = channels * (bits_per_sample / 8);
++		let data_len = (samples.len() * 4) as u32;
++		let mut w = Vec::with_capacity(44 + data_len as usize);
++		w.extend_from_slice(b"RIFF");
++		w.extend_from_slice(&(36 + data_len).to_le_bytes());
++		w.extend_from_slice(b"WAVEfmt ");
++		w.extend_from_slice(&16u32.to_le_bytes());
++		w.extend_from_slice(&3u16.to_le_bytes()); // WAVE_FORMAT_IEEE_FLOAT
++		w.extend_from_slice(&channels.to_le_bytes());
++		w.extend_from_slice(&rate.to_le_bytes());
++		w.extend_from_slice(&byte_rate.to_le_bytes());
++		w.extend_from_slice(&block_align.to_le_bytes());
++		w.extend_from_slice(&bits_per_sample.to_le_bytes());
++		w.extend_from_slice(b"data");
++		w.extend_from_slice(&data_len.to_le_bytes());
++		for &s in samples {
++			w.extend_from_slice(&s.to_le_bytes());
++		}
++		std::fs::write(&path, &w).expect("write temp wav");
++		TempWav { path }
++	}
++
++	fn filename(&self) -> String {
++		self.path.to_string_lossy().into_owned()
++	}
++}
++
++impl Drop for TempWav {
++	fn drop(&mut self) {
++		let _ = std::fs::remove_file(&self.path);
++	}
++}
++
++fn wav_clip(
++	wav: &TempWav,
++	in_time: Rational,
++	out_time: Rational,
++	audio_effects: Vec<crate::ticket::MontageAudioEffect>,
++) -> crate::ticket::MontageClip {
++	crate::ticket::MontageClip {
++		filename: wav.filename(),
++		stream_index: 0,
++		in_time,
++		out_time,
++		media_in: Rational::new(0, 1),
++		gain: 1.0,
++		pan: 0.0,
++		fade_in: Rational::new(0, 1),
++		fade_out: Rational::new(0, 1),
++		effects: Vec::new(),
++		audio_effects,
++	}
++}
++
++#[test]
++fn track_bus_limiter_processes_summed_track_without_affecting_other_tracks() {
++	let rate = 48_000usize;
++	let frames = rate / 10; // 0.1 s = 4800 frames
++	let wav_a = TempWav::write_mono_f32("lim_a", rate as u32, &vec![0.6f32; frames]);
++	let wav_b = TempWav::write_mono_f32("lim_b", rate as u32, &vec![0.8f32; frames]);
++	let range = TimeRange::new(Rational::new(0, 1), Rational::new(1, 10));
++	let limiter = audio_param_effect(
++		quercus_node::block::AUDIO_EFFECT_LIMITER_TYPE_ID,
++		&[
++			(quercus_node::block::AUDIO_LIMITER_CEILING_INPUT, -6.0),
++			(quercus_node::block::AUDIO_LIMITER_RELEASE_INPUT, 50.0),
++		],
++	);
++	let ceiling = 10f64.powf(-6.0 / 20.0) as f32; // ~0.501187
++
++	// Track 0 has two overlapping 0.6 clips (sum = 1.2) behind a -6 dB track limiter.
++	// Track 1 has one 0.8 clip with no track bus.
++	let params = crate::ticket::AudioTicketParams {
++		viewer: 1,
++		range,
++		sample_rate: rate as i32,
++		channel_layout: 0x4, // mono
++		montage: vec![
++			wav_clip(&wav_a, range.in_(), range.out(), Vec::new()),
++			wav_clip(&wav_a, range.in_(), range.out(), Vec::new()),
++			wav_clip(&wav_b, range.in_(), range.out(), Vec::new()),
++		],
++		track_buses: vec![crate::ticket::AudioTrackBus {
++			clip_start: 0,
++			clip_end: 2,
++			effects: vec![limiter.clone()],
++		}],
++		unclipped: true,
++		..Default::default()
++	};
++	let mut acc = vec![0.0f32; frames];
++	mix_audio_montage(&params, rate as i32, 1, frames, &mut acc).unwrap();
++
++	// Track 0 summed 1.2 -> limited to ~0.5012. Track 1 stayed 0.8 -> total ~1.3012.
++	// Per-clip limiting would produce 2 * 0.5012 + 0.8 = ~1.8024;
++	// Master-bus limiting would cap the entire sum at ~0.5012.
++	let steady = acc[frames / 2];
++	let expected = ceiling + 0.8;
++	assert!(
++		(steady - expected).abs() < 1e-2,
++		"expected track-limited sum ~{expected}, got {steady}"
++	);
++}
++
++#[test]
++fn track_bus_three_stage_chain_ordering_clip_track_master() {
++	let rate = 48_000usize;
++	let frames = rate / 10;
++	let wav = TempWav::write_mono_f32("order", rate as u32, &vec![0.5f32; frames]);
++	let range = TimeRange::new(Rational::new(0, 1), Rational::new(1, 10));
++
++	// Stage 1 (Clip): Volume 2.0 -> 0.5 * 2.0 = 1.0
++	// Stage 2 (Track): Limiter at -6 dB (~0.5012) -> caps 1.0 down to ~0.5012
++	// Stage 3 (Master): Volume 0.5 -> ~0.2506
++	// If Track ran before Clip OR Master ran before Track, input to limiter would
++	// be <= 0.5 (< ceiling) and output would be 0.5 instead of ~0.2506.
++	let ceiling = 10f64.powf(-6.0 / 20.0) as f32;
++	let params = crate::ticket::AudioTicketParams {
++		viewer: 1,
++		range,
++		sample_rate: rate as i32,
++		channel_layout: 0x4, // mono
++		montage: vec![wav_clip(
++			&wav,
++			range.in_(),
++			range.out(),
++			vec![volume_effect(2.0)],
++		)],
++		track_buses: vec![crate::ticket::AudioTrackBus {
++			clip_start: 0,
++			clip_end: 1,
++			effects: vec![audio_param_effect(
++				quercus_node::block::AUDIO_EFFECT_LIMITER_TYPE_ID,
++				&[
++					(quercus_node::block::AUDIO_LIMITER_CEILING_INPUT, -6.0),
++					(quercus_node::block::AUDIO_LIMITER_RELEASE_INPUT, 50.0),
++				],
++			)],
++		}],
++		bus_effects: vec![volume_effect(0.5)],
++		unclipped: true,
++		..Default::default()
++	};
++	let mut acc = vec![0.0f32; frames];
++	mix_audio_montage(&params, rate as i32, 1, frames, &mut acc).unwrap();
++
++	let steady = acc[frames / 2];
++	let expected = ceiling * 0.5;
++	assert!(
++		(steady - expected).abs() < 1e-2,
++		"expected Clip->Track->Master output ~{expected}, got {steady}"
++	);
++}
++
++#[test]
++fn track_bus_disabled_and_unknown_effects_are_bypassed() {
++	let rate = 48_000usize;
++	let frames = rate / 20;
++	let wav = TempWav::write_mono_f32("bypass", rate as u32, &vec![0.4f32; frames]);
++	let range = TimeRange::new(Rational::new(0, 1), Rational::new(1, 20));
++
++	let mut disabled_vol = volume_effect(0.1);
++	disabled_vol.enabled = false;
++	let unknown = crate::ticket::MontageAudioEffect {
++		type_id: "com.example.unknown.trackfx".into(),
++		enabled: true,
++		params: Vec::new(),
++	};
++
++	let params = crate::ticket::AudioTicketParams {
++		viewer: 1,
++		range,
++		sample_rate: rate as i32,
++		channel_layout: 0x4, // mono
++		montage: vec![wav_clip(&wav, range.in_(), range.out(), Vec::new())],
++		track_buses: vec![crate::ticket::AudioTrackBus {
++			clip_start: 0,
++			clip_end: 1,
++			effects: vec![disabled_vol, unknown],
++		}],
++		..Default::default()
++	};
++	let mut acc = vec![0.0f32; frames];
++	mix_audio_montage(&params, rate as i32, 1, frames, &mut acc).unwrap();
++	let steady = acc[frames / 2];
++	assert!(
++		(steady - 0.4).abs() < 1e-4,
++		"disabled + unknown track effects should bypass cleanly, got {steady}"
++	);
++}
++
++#[test]
++fn track_bus_ducking_uses_prior_tracks_in_acc_as_sidechain() {
++	let rate = 48_000usize;
++	let frames = rate / 2; // 0.5 s = 24000 frames
++	let mut dialogue_samples = vec![0.0f32; frames];
++	for s in &mut dialogue_samples[..frames / 2] {
++		*s = 0.5;
++	}
++	let dialogue = TempWav::write_mono_f32("duck_dlg", rate as u32, &dialogue_samples);
++	let music = TempWav::write_mono_f32("duck_mus", rate as u32, &vec![0.4f32; frames]);
++	let range = TimeRange::new(Rational::new(0, 1), Rational::new(1, 2));
++
++	let params = crate::ticket::AudioTicketParams {
++		viewer: 1,
++		range,
++		sample_rate: rate as i32,
++		channel_layout: 0x4, // mono
++		montage: vec![
++			wav_clip(&dialogue, range.in_(), range.out(), Vec::new()),
++			wav_clip(&music, range.in_(), range.out(), Vec::new()),
++		],
++		track_buses: vec![crate::ticket::AudioTrackBus {
++			clip_start: 1,
++			clip_end: 2,
++			effects: vec![audio_param_effect(
++				quercus_node::block::AUDIO_EFFECT_DUCKING_TYPE_ID,
++				&[
++					(quercus_node::block::AUDIO_DUCKING_THRESHOLD_INPUT, -30.0),
++					(quercus_node::block::AUDIO_DUCKING_AMOUNT_INPUT, -12.0),
++					(quercus_node::block::AUDIO_DUCKING_ATTACK_INPUT, 1.0),
++					(quercus_node::block::AUDIO_DUCKING_RELEASE_INPUT, 20.0),
++				],
++			)],
++		}],
++		unclipped: true,
++		..Default::default()
++	};
++	let mut acc = vec![0.0f32; frames];
++	mix_audio_montage(&params, rate as i32, 1, frames, &mut acc).unwrap();
++
++	// First half: dialogue (0.5) + ducked music (~0.10) => ~0.60 (well below 0.90).
++	let during_music = acc[frames / 4] - 0.5;
++	let after_music = acc[frames - 1];
++	assert!(
++		during_music < 0.16,
++		"track-level ducking must attenuate music during dialogue, got music={during_music}"
++	);
++	assert!(
++		after_music > 0.35,
++		"track-level ducking must recover after dialogue ends, got {after_music}"
++	);
++}
++
++#[test]
++fn track_bus_defensive_bounds_out_of_bounds_and_overlapping() {
++	let rate = 48_000usize;
++	let frames = rate / 20;
++	let wav = TempWav::write_mono_f32("bounds", rate as u32, &vec![0.2f32; frames]);
++	let range = TimeRange::new(Rational::new(0, 1), Rational::new(1, 20));
++
++	let params = crate::ticket::AudioTicketParams {
++		viewer: 1,
++		range,
++		sample_rate: rate as i32,
++		channel_layout: 0x4, // mono
++		montage: vec![
++			wav_clip(&wav, range.in_(), range.out(), Vec::new()),
++			wav_clip(&wav, range.in_(), range.out(), Vec::new()),
++		],
++		track_buses: vec![
++			// Out-of-bounds
++			crate::ticket::AudioTrackBus {
++				clip_start: 10,
++				clip_end: 20,
++				effects: vec![volume_effect(2.0)],
++			},
++			// Inverted / empty
++			crate::ticket::AudioTrackBus {
++				clip_start: 2,
++				clip_end: 0,
++				effects: vec![volume_effect(2.0)],
++			},
++			// Overlapping buses (0..2 and 1..5): clip 1 must never be mixed twice.
++			crate::ticket::AudioTrackBus {
++				clip_start: 1,
++				clip_end: 5,
++				effects: vec![volume_effect(0.5)],
++			},
++			crate::ticket::AudioTrackBus {
++				clip_start: 0,
++				clip_end: 2,
++				effects: vec![volume_effect(0.5)],
++			},
++		],
++		..Default::default()
++	};
++	let mut acc = vec![0.0f32; frames];
++	mix_audio_montage(&params, rate as i32, 1, frames, &mut acc).unwrap();
++
++	// (0.2 + 0.2) * 0.5 = 0.2; if clip 1 were mixed twice it would be ~0.3.
++	let steady = acc[frames / 2];
++	assert!(
++		(steady - 0.2).abs() < 1e-4,
++		"overlapping/oob track_buses must not panic or double-mix, got {steady}"
++	);
++}
++
++#[test]
++fn track_bus_dual_active_non_overlapping_reuses_buffer_without_bleed() {
++	let rate = 48_000usize;
++	let total_frames = rate / 10; // 0.1 s
++	let half = total_frames / 2; // 0.05 s
++	let wav_a = TempWav::write_mono_f32("dual_a", rate as u32, &vec![0.4f32; half]);
++	let wav_b = TempWav::write_mono_f32("dual_b", rate as u32, &vec![0.2f32; half]);
++	let range = TimeRange::new(Rational::new(0, 1), Rational::new(1, 10));
++
++	let params = crate::ticket::AudioTicketParams {
++		viewer: 1,
++		range,
++		sample_rate: rate as i32,
++		channel_layout: 0x4, // mono
++		montage: vec![
++			wav_clip(
++				&wav_a,
++				Rational::new(0, 1),
++				Rational::new(1, 20),
++				Vec::new(),
++			),
++			wav_clip(
++				&wav_b,
++				Rational::new(1, 20),
++				Rational::new(1, 10),
++				Vec::new(),
++			),
++		],
++		track_buses: vec![
++			crate::ticket::AudioTrackBus {
++				clip_start: 0,
++				clip_end: 1,
++				effects: vec![volume_effect(0.5)],
++			},
++			crate::ticket::AudioTrackBus {
++				clip_start: 1,
++				clip_end: 2,
++				effects: vec![volume_effect(0.5)],
++			},
++		],
++		..Default::default()
++	};
++	let mut acc = vec![0.0f32; total_frames];
++	mix_audio_montage(&params, rate as i32, 1, total_frames, &mut acc).unwrap();
++
++	// Track 0 in [0, 0.05s): 0.4 * 0.5 = 0.2. Without `track_buf.fill(0.0)`,
++	// Track 1 would re-process Track 0's samples and bleed +0.1 into the first half.
++	let first_half = acc[half / 2];
++	let second_half = acc[half + half / 2];
++	assert!(
++		(first_half - 0.2).abs() < 1e-4,
++		"Track 0 must not bleed into Track 1 reuse, expected 0.2 got {first_half}"
++	);
++	assert!(
++		(second_half - 0.1).abs() < 1e-4,
++		"Track 1 must be 0.2 * 0.5 = 0.1, got {second_half}"
++	);
++}
++
++#[test]
++fn track_bus_clips_outside_range_produce_exact_silence() {
++	let rate = 48_000usize;
++	let frames = rate / 20;
++	let wav = TempWav::write_mono_f32("out_of_range", rate as u32, &vec![0.5f32; frames]);
++	let range = TimeRange::new(Rational::new(0, 1), Rational::new(1, 20));
++
++	let params = crate::ticket::AudioTicketParams {
++		viewer: 1,
++		range,
++		sample_rate: rate as i32,
++		channel_layout: 0x4, // mono
++		montage: vec![wav_clip(
++			&wav,
++			Rational::new(1, 1),
++			Rational::new(2, 1),
++			Vec::new(),
++		)],
++		track_buses: vec![crate::ticket::AudioTrackBus {
++			clip_start: 0,
++			clip_end: 1,
++			effects: vec![volume_effect(2.0)],
++		}],
++		..Default::default()
++	};
++	let mut acc = vec![0.0f32; frames];
++	mix_audio_montage(&params, rate as i32, 1, frames, &mut acc).unwrap();
++	assert!(
++		acc.iter().all(|&s| s == 0.0),
++		"active track bus with all clips outside range must stay exact 0.0"
++	);
++}
++
++#[test]
++fn mix_audio_montage_sanitizes_non_finite_extreme_gain_and_overflow_in_both_modes() {
++	let rate = 48_000usize;
++	let frames = rate / 20;
++	let wav = TempWav::write_mono_f32("extreme_gain", rate as u32, &vec![0.5f32; frames]);
++	let range = TimeRange::new(Rational::new(0, 1), Rational::new(1, 20));
++
++	for unclipped in [false, true] {
++		// Case 1: extreme finite gain (1e308) overflows f32 in the Volume kernel.
++		let extreme = crate::ticket::AudioTicketParams {
++			viewer: 1,
++			range,
++			sample_rate: rate as i32,
++			channel_layout: 0x4,
++			montage: vec![wav_clip(&wav, range.in_(), range.out(), Vec::new())],
++			track_buses: vec![crate::ticket::AudioTrackBus {
++				clip_start: 0,
++				clip_end: 1,
++				effects: vec![volume_effect(1e308)],
++			}],
++			unclipped,
++			..Default::default()
++		};
++		let mut acc = vec![0.0f32; frames];
++		mix_audio_montage(&extreme, rate as i32, 1, frames, &mut acc).unwrap();
++		assert!(
++			acc.iter().all(|&s| s.is_finite() && s == 0.0),
++			"extreme finite gain must sanitize to finite 0.0 (unclipped={unclipped})"
++		);
++
++		// Case 2: opposite-sign tracks whose finite per-clip outputs sum to +inf
++		// and -inf in `acc`, producing NaN without final sanitization.
++		let overflow_nan = crate::ticket::AudioTicketParams {
++			viewer: 1,
++			range,
++			sample_rate: rate as i32,
++			channel_layout: 0x4,
++			montage: vec![
++				wav_clip(&wav, range.in_(), range.out(), vec![volume_effect(5e38)]),
++				wav_clip(&wav, range.in_(), range.out(), vec![volume_effect(5e38)]),
++				wav_clip(&wav, range.in_(), range.out(), vec![volume_effect(-5e38)]),
++				wav_clip(&wav, range.in_(), range.out(), vec![volume_effect(-5e38)]),
++			],
++			track_buses: vec![
++				crate::ticket::AudioTrackBus {
++					clip_start: 0,
++					clip_end: 2,
++					effects: vec![volume_effect(1.0)],
++				},
++				crate::ticket::AudioTrackBus {
++					clip_start: 2,
++					clip_end: 4,
++					effects: vec![volume_effect(1.0)],
++				},
++			],
++			unclipped,
++			..Default::default()
++		};
++		let mut acc = vec![0.0f32; frames];
++		mix_audio_montage(&overflow_nan, rate as i32, 1, frames, &mut acc).unwrap();
++		assert!(
++			acc.iter().all(|&s| s.is_finite() && s == 0.0),
++			"opposite-sign overflow must sanitize NaN to finite 0.0 (unclipped={unclipped})"
++		);
++	}
++}
++
+ #[test]
+ fn scale_rgba_f32_bilinear_scales_and_clamps_alpha() {
+ 	let src_w = 2i32;
+diff --git a/crates/quercus-render/src/ipc.rs b/crates/quercus-render/src/ipc.rs
+index 3792611..94834cc 100644
+--- a/crates/quercus-render/src/ipc.rs
++++ b/crates/quercus-render/src/ipc.rs
+@@ -278,6 +278,8 @@ pub struct HelloCapsMsg {
+ 	pub max_slot_bytes: i64,
+ 	/// Whether the worker honors `AudioTicketSpec::unclipped` (additive v2 cap).
+ 	pub unclipped_audio: bool,
++	/// Whether the worker honors `AudioTicketSpec::track_buses` (additive v2 cap).
++	pub track_audio_effects: bool,
+ }
+ 
+ /// A node value on the wire (protocol v2, montage effect parameters).
+@@ -491,6 +493,19 @@ pub struct WireMontageAudioEffect {
+ 	pub params: Vec<WireEffectParam>,
+ }
+ 
++/// One track-level audio effect bus on the wire (protocol v2 additive field
++/// of [`AudioTicketSpec`]).
++#[derive(Serialize, Deserialize, Default, Debug, Clone, PartialEq)]
++#[serde(default)]
++pub struct WireAudioTrackBus {
++	/// Inclusive start index into [`AudioTicketSpec::montage`].
++	pub clip_start: usize,
++	/// Exclusive end index into [`AudioTicketSpec::montage`].
++	pub clip_end: usize,
++	/// Ordered track-level effect chain.
++	pub effects: Vec<WireMontageAudioEffect>,
++}
++
+ /// One montage clip on the wire (rationals flattened to num/den pairs).
+ #[derive(Serialize, Deserialize, Default, Debug, Clone, PartialEq)]
+ #[serde(default)]
+@@ -597,6 +612,24 @@ pub fn montage_audio_effect_from(
+ 	}
+ }
+ 
++/// Map a ticket-side track audio bus to its wire form.
++pub fn wire_audio_track_bus_from(bus: &crate::ticket::AudioTrackBus) -> WireAudioTrackBus {
++	WireAudioTrackBus {
++		clip_start: bus.clip_start,
++		clip_end: bus.clip_end,
++		effects: bus.effects.iter().map(wire_audio_effect_from).collect(),
++	}
++}
++
++/// Map a wire track audio bus back to the ticket-side form (worker).
++pub fn audio_track_bus_from(wire: &WireAudioTrackBus) -> crate::ticket::AudioTrackBus {
++	crate::ticket::AudioTrackBus {
++		clip_start: wire.clip_start,
++		clip_end: wire.clip_end,
++		effects: wire.effects.iter().map(montage_audio_effect_from).collect(),
++	}
++}
++
+ /// Map a ticket-side montage clip to its wire form.
+ ///
+ /// Every rational is flattened to a num/den pair; the fades go through
+@@ -837,6 +870,10 @@ pub struct AudioTicketSpec {
+ 	pub channels: i32,
+ 	/// Sequence montage (ordered topmost-last; empty = silence).
+ 	pub montage: Vec<WireMontageClip>,
++	/// Per-track audio effect buses (protocol v2 additive: older peers omit
++	/// the field and it defaults to no per-track processing).
++	#[serde(default)]
++	pub track_buses: Vec<WireAudioTrackBus>,
+ 	/// Sequence master-bus chain (protocol v2 additive: older peers omit
+ 	/// the field and it defaults to no bus processing).
+ 	pub bus_effects: Vec<WireMontageAudioEffect>,
+diff --git a/crates/quercus-render/src/ipc/tests.rs b/crates/quercus-render/src/ipc/tests.rs
+index fe1d279..f985bfc 100644
+--- a/crates/quercus-render/src/ipc/tests.rs
++++ b/crates/quercus-render/src/ipc/tests.rs
+@@ -568,6 +568,61 @@ fn render_audio_batch_wire_roundtrip() {
+ 		bare.bus_effects.is_empty(),
+ 		"v2 additive bus field defaults"
+ 	);
++	assert!(
++		bare.track_buses.is_empty(),
++		"v2 additive track_buses field defaults"
++	);
++}
++
++#[test]
++fn audio_ticket_spec_track_buses_and_hello_caps_roundtrip_and_legacy_defaults() {
++	let ticket_bus = crate::ticket::AudioTrackBus {
++		clip_start: 1,
++		clip_end: 4,
++		effects: vec![crate::ticket::MontageAudioEffect {
++			type_id: "org.olivevideoeditor.Olive.compressor".into(),
++			enabled: true,
++			params: vec![(
++				"threshold_db".into(),
++				quercus_node::value::NodeValue::Float(-18.0),
++			)],
++		}],
++	};
++	let wire_bus = wire_audio_track_bus_from(&ticket_bus);
++	assert_eq!(audio_track_bus_from(&wire_bus), ticket_bus);
++
++	let spec = AudioTicketSpec {
++		ticket: 9,
++		slot: 1,
++		sample_rate: 48_000,
++		channel_layout: 0x3,
++		channels: 2,
++		track_buses: vec![wire_bus],
++		..Default::default()
++	};
++	let json_val = serde_json::to_value(&spec).unwrap();
++	assert_eq!(json_val["track_buses"][0]["clip_start"], 1);
++	assert_eq!(json_val["track_buses"][0]["clip_end"], 4);
++	assert_eq!(
++		json_val["track_buses"][0]["effects"][0]["type_id"],
++		"org.olivevideoeditor.Olive.compressor"
++	);
++	let round: AudioTicketSpec = serde_json::from_value(json_val).unwrap();
++	assert_eq!(round, spec);
++
++	// Legacy hello_caps without `track_audio_effects` defaults to false.
++	let legacy_caps: HelloCapsMsg = serde_json::from_str(
++		r#"{"protocol_version":1,"formats":[4],"max_slot_bytes":4096,"unclipped_audio":true}"#,
++	)
++	.unwrap();
++	assert!(!legacy_caps.track_audio_effects);
++
++	// Upgraded hello_caps advertises `track_audio_effects: true`.
++	let modern_caps: HelloCapsMsg = serde_json::from_str(
++		r#"{"protocol_version":1,"formats":[4],"max_slot_bytes":4096,"track_audio_effects":true}"#,
++	)
++	.unwrap();
++	assert!(modern_caps.track_audio_effects);
+ }
+ 
+ #[test]
+diff --git a/crates/quercus-render/src/procpool.rs b/crates/quercus-render/src/procpool.rs
+index 6f5f677..930ce97 100644
+--- a/crates/quercus-render/src/procpool.rs
++++ b/crates/quercus-render/src/procpool.rs
+@@ -2054,23 +2054,22 @@ impl ProcessDispatcher {
+ 			let mut audio_tickets: Vec<AudioTicketSpec> = Vec::with_capacity(audio_reqs.len());
+ 			for req in video_reqs.into_iter().chain(audio_reqs) {
+ 				let ticket = req.payload;
+-				if inner.tickets.get(&ticket).is_some_and(|pt| {
+-					pt.audio.as_ref().is_some_and(|audio| {
+-						audio.unclipped
+-							&& !inner.workers[worker]
+-								.caps
+-								.as_ref()
+-								.is_some_and(|c| c.unclipped_audio)
+-					})
++				if let Some(reason) = inner.tickets.get(&ticket).and_then(|pt| {
++					let audio = pt.audio.as_ref()?;
++					let caps = inner.workers[worker].caps.as_ref();
++					if audio.unclipped && !caps.is_some_and(|c| c.unclipped_audio) {
++						Some("worker does not support unclipped audio")
++					} else if audio.has_active_track_buses()
++						&& !caps.is_some_and(|c| c.track_audio_effects)
++					{
++						Some("worker does not support track audio effects")
++					} else {
++						None
++					}
+ 				}) {
+ 					if let Some(mut removed) = inner.tickets.remove(&ticket) {
+ 						if let Some(done) = removed.done.take() {
+-							rejected.push((
+-								done,
+-								Err(Error::Failed(
+-									"worker does not support unclipped audio".into(),
+-								)),
+-							));
++							rejected.push((done, Err(Error::Failed(reason.into()))));
+ 						}
+ 					}
+ 					continue;
+@@ -2407,16 +2406,16 @@ impl ProcessDispatcher {
+ }
+ 
+ /// True when at least one worker is `Alive` and every alive worker explicitly
+-/// advertised `unclipped_audio: true` in its `hello_caps`. Returning `false`
+-/// causes `ProcessDispatcher::post` to decline unclipped audio tickets so the
+-/// caller falls back to inline rendering instead of letting a legacy worker
+-/// silently clamp samples.
+-fn workers_support_unclipped_audio(workers: &[WorkerHandle]) -> bool {
++/// satisfies `cap` in its `hello_caps`. Returning `false` causes
++/// `ProcessDispatcher::post` to decline tickets requiring that capability so
++/// the caller falls back to inline rendering instead of letting a legacy
++/// worker silently clamp samples or drop track effects.
++fn workers_support_cap(workers: &[WorkerHandle], cap: impl Fn(&HelloCapsMsg) -> bool) -> bool {
+ 	let mut any_alive = false;
+ 	for w in workers {
+ 		if matches!(w.state, WorkerState::Alive) {
+ 			any_alive = true;
+-			if !w.caps.as_ref().is_some_and(|c| c.unclipped_audio) {
++			if !w.caps.as_ref().is_some_and(&cap) {
+ 				return false;
+ 			}
+ 		}
+@@ -2468,7 +2467,12 @@ impl JobDispatch for ProcessDispatcher {
+ 				if too_large {
+ 					return false;
+ 				}
+-				if audio.unclipped && !workers_support_unclipped_audio(&inner.workers) {
++				if audio.unclipped && !workers_support_cap(&inner.workers, |c| c.unclipped_audio) {
++					return false;
++				}
++				if audio.has_active_track_buses()
++					&& !workers_support_cap(&inner.workers, |c| c.track_audio_effects)
++				{
+ 					return false;
+ 				}
+ 			}
+@@ -2818,6 +2822,11 @@ fn build_audio_ticket_spec(ticket: i64, slot: u32, params: &AudioTicketParams) -
+ 		.iter()
+ 		.map(crate::ipc::wire_montage_clip_from)
+ 		.collect();
++	let track_buses = params
++		.track_buses
++		.iter()
++		.map(crate::ipc::wire_audio_track_bus_from)
++		.collect();
+ 	let bus_effects = params
+ 		.bus_effects
+ 		.iter()
+@@ -2834,6 +2843,7 @@ fn build_audio_ticket_spec(ticket: i64, slot: u32, params: &AudioTicketParams) -
+ 		channel_layout: params.channel_layout,
+ 		channels: params.channel_layout.count_ones().max(1) as i32,
+ 		montage,
++		track_buses,
+ 		bus_effects,
+ 		unclipped: params.unclipped,
+ 	}
+diff --git a/crates/quercus-render/src/procpool/tests.rs b/crates/quercus-render/src/procpool/tests.rs
+index 2fbba04..5153c9b 100644
+--- a/crates/quercus-render/src/procpool/tests.rs
++++ b/crates/quercus-render/src/procpool/tests.rs
+@@ -1852,6 +1852,18 @@ fn build_audio_ticket_spec_carries_montage() {
+ 				quercus_node::value::NodeValue::Float(-1.0),
+ 			)],
+ 		}],
++		track_buses: vec![crate::ticket::AudioTrackBus {
++			clip_start: 0,
++			clip_end: 1,
++			effects: vec![crate::ticket::MontageAudioEffect {
++				type_id: "org.olivevideoeditor.Olive.eq".into(),
++				enabled: true,
++				params: vec![(
++					"low_gain_db".into(),
++					quercus_node::value::NodeValue::Float(2.5),
++				)],
++			}],
++		}],
+ 		unclipped: true,
+ 	};
+ 	let spec = build_audio_ticket_spec(5, 2, &params);
+@@ -1877,6 +1889,17 @@ fn build_audio_ticket_spec_carries_montage() {
+ 		"org.olivevideoeditor.Olive.limiter"
+ 	);
+ 	assert_eq!(spec.bus_effects[0].params[0].input, "ceiling_db");
++	assert_eq!(spec.track_buses.len(), 1);
++	assert_eq!(spec.track_buses[0].clip_start, 0);
++	assert_eq!(spec.track_buses[0].clip_end, 1);
++	assert_eq!(
++		spec.track_buses[0].effects[0].type_id,
++		"org.olivevideoeditor.Olive.eq"
++	);
++	assert_eq!(
++		spec.track_buses[0].effects[0].params[0].input,
++		"low_gain_db"
++	);
+ }
+ 
+ #[test]
+@@ -1935,6 +1958,191 @@ fn post_refuses_unclipped_audio_when_worker_lacks_cap() {
+ 	assert!(dispatcher.post(test_job(1, 2, Some(make_audio(true)), &results)));
+ }
+ 
++#[test]
++fn post_refuses_track_audio_effects_when_worker_lacks_cap() {
++	let _lock = pool_test_lock();
++	let dispatcher = ProcessDispatcher::new(test_config(1, 2)).expect("dispatcher");
++	let shm = ShmRegionView::create(&shm_key("track-fx-cap"), 2, 4096).expect("shm");
++	{
++		let mut inner = lock(&dispatcher.inner);
++		let mut handle = WorkerHandle::shell(1, shm, 2, 4096);
++		handle.state = WorkerState::Starting;
++		inner.workers.push(handle);
++		let mut fired = Vec::new();
++		// Legacy worker hello_caps (no `track_audio_effects` field -> defaults to false).
++		dispatcher.on_line(
++			&mut inner,
++			0,
++			r#"{"type":"hello_caps","protocol_version":1,"formats":[4],"max_slot_bytes":4096}"#,
++			&mut fired,
++		);
++		assert_eq!(inner.workers[0].state, WorkerState::Alive);
++		assert!(!inner.workers[0].caps.as_ref().unwrap().track_audio_effects);
++	}
++
++	let results: Arc<Mutex<Vec<TicketResult>>> = Arc::new(Mutex::new(Vec::new()));
++	let make_audio = |enabled: bool| {
++		Arc::new(AudioTicketParams {
++			viewer: 1,
++			range: quercus_core::TimeRange::new(
++				quercus_core::Rational::new(0, 1),
++				quercus_core::Rational::new(1, 100),
++			),
++			sample_rate: 48_000,
++			channel_layout: 0x3,
++			montage: vec![crate::ticket::MontageClip {
++				filename: "clip.wav".into(),
++				stream_index: 0,
++				in_time: quercus_core::Rational::new(0, 1),
++				out_time: quercus_core::Rational::new(1, 100),
++				media_in: quercus_core::Rational::new(0, 1),
++				gain: 1.0,
++				pan: 0.0,
++				fade_in: quercus_core::Rational::new(0, 1),
++				fade_out: quercus_core::Rational::new(0, 1),
++				effects: Vec::new(),
++				audio_effects: Vec::new(),
++			}],
++			track_buses: vec![crate::ticket::AudioTrackBus {
++				clip_start: 0,
++				clip_end: 1,
++				effects: vec![crate::ticket::MontageAudioEffect {
++					type_id: "org.olivevideoeditor.Olive.limiter".into(),
++					enabled,
++					params: Vec::new(),
++				}],
++			}],
++			..Default::default()
++		})
++	};
++
++	// Legacy worker declines active track_buses, but accepts disabled-only track_buses.
++	assert!(!dispatcher.post(test_job(1, 0, Some(make_audio(true)), &results)));
++	assert!(dispatcher.post(test_job(1, 1, Some(make_audio(false)), &results)));
++
++	// Upgraded worker advertising `track_audio_effects: true` accepts active track_buses.
++	{
++		let mut inner = lock(&dispatcher.inner);
++		let mut fired = Vec::new();
++		dispatcher.on_line(
++			&mut inner,
++			0,
++			r#"{"type":"hello_caps","protocol_version":1,"formats":[4],"max_slot_bytes":4096,"track_audio_effects":true}"#,
++			&mut fired,
++		);
++		assert!(inner.workers[0].caps.as_ref().unwrap().track_audio_effects);
++	}
++	assert!(dispatcher.post(test_job(1, 2, Some(make_audio(true)), &results)));
++}
++
++#[test]
++fn pump_fails_enqueued_track_audio_effect_ticket_when_worker_cap_downgrades() {
++	let _lock = pool_test_lock();
++	let dispatcher = ProcessDispatcher::new(test_config(1, 2)).expect("dispatcher");
++	let shm = ShmRegionView::create(&shm_key("track-fx-downgrade"), 2, 4096).expect("shm");
++	{
++		let mut inner = lock(&dispatcher.inner);
++		let mut handle = WorkerHandle::shell(1, shm, 2, 4096);
++		handle.state = WorkerState::Starting;
++		inner.workers.push(handle);
++		let mut fired = Vec::new();
++		dispatcher.on_line(
++			&mut inner,
++			0,
++			r#"{"type":"hello_caps","protocol_version":1,"formats":[4],"max_slot_bytes":4096,"track_audio_effects":true}"#,
++			&mut fired,
++		);
++		assert_eq!(inner.workers[0].state, WorkerState::Alive);
++		assert!(inner.workers[0].caps.as_ref().unwrap().track_audio_effects);
++	}
++
++	let results: Arc<Mutex<Vec<TicketResult>>> = Arc::new(Mutex::new(Vec::new()));
++	let audio = Arc::new(AudioTicketParams {
++		viewer: 1,
++		range: quercus_core::TimeRange::new(
++			quercus_core::Rational::new(0, 1),
++			quercus_core::Rational::new(1, 100),
++		),
++		sample_rate: 48_000,
++		channel_layout: 0x3,
++		montage: vec![crate::ticket::MontageClip {
++			filename: "clip.wav".into(),
++			stream_index: 0,
++			in_time: quercus_core::Rational::new(0, 1),
++			out_time: quercus_core::Rational::new(1, 100),
++			media_in: quercus_core::Rational::new(0, 1),
++			gain: 1.0,
++			pan: 0.0,
++			fade_in: quercus_core::Rational::new(0, 1),
++			fade_out: quercus_core::Rational::new(0, 1),
++			effects: Vec::new(),
++			audio_effects: Vec::new(),
++		}],
++		track_buses: vec![crate::ticket::AudioTrackBus {
++			clip_start: 0,
++			clip_end: 1,
++			effects: vec![crate::ticket::MontageAudioEffect {
++				type_id: "org.olivevideoeditor.Olive.limiter".into(),
++				enabled: true,
++				params: Vec::new(),
++			}],
++		}],
++		..Default::default()
++	});
++
++	// Simulate a busy/reconfiguring worker so `post` accepts and queues the
++	// ticket without dispatching it during `post`'s immediate `poll()`.
++	{
++		let mut inner = lock(&dispatcher.inner);
++		inner.workers[0].reconfiguring = true;
++	}
++	assert!(dispatcher.post(test_job(1, 0, Some(audio), &results)));
++	{
++		let inner = lock(&dispatcher.inner);
++		assert_eq!(inner.scheduler.pending_len(), 1);
++		assert_eq!(inner.tickets.len(), 1);
++		assert_eq!(inner.workers[0].free_slots.len(), 2);
++	}
++
++	// Downgrade worker caps via `hello_caps` before pump (clears `reconfiguring`
++	// and flips `track_audio_effects` to `false`).
++	let mut fired = Vec::new();
++	{
++		let mut inner = lock(&dispatcher.inner);
++		dispatcher.on_line(
++			&mut inner,
++			0,
++			r#"{"type":"hello_caps","protocol_version":1,"formats":[4],"max_slot_bytes":4096}"#,
++			&mut fired,
++		);
++		assert!(!inner.workers[0].caps.as_ref().unwrap().track_audio_effects);
++		assert!(!inner.workers[0].reconfiguring);
++		dispatcher.pump(&mut inner, &mut fired);
++		assert_eq!(
++			inner.scheduler.pending_len(),
++			0,
++			"pending queue must be drained"
++		);
++		assert!(inner.tickets.is_empty(), "ticket table must be cleared");
++		assert!(
++			inner.workers[0].outstanding.is_empty(),
++			"rejected ticket must not remain outstanding"
++		);
++		assert_eq!(
++			inner.workers[0].free_slots.len(),
++			2,
++			"no shm slot may be leaked on dispatch-time cap rejection"
++		);
++	}
++	assert_eq!(fired.len(), 1, "ticket completion must fire exactly once");
++	for (done, res) in fired {
++		done(res);
++	}
++	let got = results.lock().unwrap();
++	assert_eq!(got.len(), 1);
++	assert!(got[0].is_err());
++}
++
+ #[test]
+ fn real_worker_video_audio_round_trip_and_release_paths() {
+ 	let _lock = pool_test_lock();
+diff --git a/crates/quercus-render/src/ticket.rs b/crates/quercus-render/src/ticket.rs
+index bad0718..b8cd194 100644
+--- a/crates/quercus-render/src/ticket.rs
++++ b/crates/quercus-render/src/ticket.rs
+@@ -245,6 +245,50 @@ pub struct AdjustmentSpan {
+ 	pub effects: Vec<MontageEffect>,
+ }
+ 
++/// One track-level audio bus over a contiguous slice of
++/// [`AudioTicketParams::montage`] clips.
++///
++/// The mixer sums the clips in `clip_start..clip_end` into a temporary
++/// per-track buffer, runs `effects` in order on that track buffer (with the
++/// prior-tracks accumulator as sidechain for `Ducking`), and accumulates the
++/// processed track buffer into the master accumulator.
++#[derive(Clone, Debug, Default, PartialEq)]
++pub struct AudioTrackBus {
++	/// Inclusive start index into [`AudioTicketParams::montage`].
++	pub clip_start: usize,
++	/// Exclusive end index into [`AudioTicketParams::montage`].
++	pub clip_end: usize,
++	/// Ordered track-level audio effect chain.
++	pub effects: Vec<MontageAudioEffect>,
++}
++
++impl AudioTrackBus {
++	/// Build an active track bus from a track's clip slice and persisted audio
++	/// effect chain. Returns `None` when the slice is empty
++	/// (`clip_start >= clip_end`) or when no effect is enabled.
++	pub fn from_track_effects(
++		clip_start: usize,
++		clip_end: usize,
++		effects: &[block::ClipAudioEffect],
++	) -> Option<Self> {
++		if clip_start >= clip_end || !effects.iter().any(|e| e.enabled) {
++			return None;
++		}
++		Some(Self {
++			clip_start,
++			clip_end,
++			effects: effects
++				.iter()
++				.map(|effect| MontageAudioEffect {
++					type_id: effect.type_id.clone(),
++					enabled: effect.enabled,
++					params: effect.params.clone(),
++				})
++				.collect(),
++		})
++	}
++}
++
+ /// Audio ticket parameters (M12 P1): the output format plus the audio
+ /// montage to mix over the requested range.
+ #[derive(Clone, Debug, Default)]
+@@ -261,6 +305,10 @@ pub struct AudioTicketParams {
+ 	/// elsewhere). Clips are mixed in list order; a clip's ducking
+ 	/// effects see this accumulator as their sidechain.
+ 	pub montage: Vec<MontageClip>,
++	/// Optional per-track audio effect buses referencing contiguous clip
++	/// ranges in [`Self::montage`]. Empty means clips mix directly into
++	/// the master accumulator with no per-track pass.
++	pub track_buses: Vec<AudioTrackBus>,
+ 	/// Sequence master-bus effect chain, applied to the mixed accumulator
+ 	/// after every clip and before the final full-scale clamp. Additive
+ 	/// field: older callers leave it empty (no bus processing).
+@@ -272,6 +320,18 @@ pub struct AudioTicketParams {
+ 	pub unclipped: bool,
+ }
+ 
++impl AudioTicketParams {
++	/// True when at least one track bus covers a non-empty, in-range slice of
++	/// [`Self::montage`] and has at least one enabled effect.
++	pub fn has_active_track_buses(&self) -> bool {
++		self.track_buses.iter().any(|bus| {
++			bus.clip_start < bus.clip_end
++				&& bus.clip_start < self.montage.len()
++				&& bus.effects.iter().any(|e| e.enabled)
++		})
++	}
++}
++
+ /// Ticket parameters (Rust view of `quercusrender_video_ticket_params`).
+ #[derive(Clone, Debug)]
+ pub struct VideoTicketParams {
+diff --git a/crates/quercus-task/src/render.rs b/crates/quercus-task/src/render.rs
+index d305e37..5d5f080 100644
+--- a/crates/quercus-task/src/render.rs
++++ b/crates/quercus-task/src/render.rs
+@@ -74,8 +74,8 @@ use quercus_node::sequence::SequenceBehavior;
+ use quercus_node::track::{TrackBehavior, TrackListBehavior, TrackType};
+ use quercus_render::procpool::{bgra8_to_f32_rgba, ShmFrameRef};
+ use quercus_render::ticket::{
+-	ticket_kind, AudioTicketParams, MontageAudio, MontageClip, MontageEffect, TicketArena,
+-	TicketId, TicketPayload, TicketResult, VideoTicketParams,
++	ticket_kind, AudioTicketParams, AudioTrackBus, MontageAudio, MontageClip, MontageEffect,
++	TicketArena, TicketId, TicketPayload, TicketResult, VideoTicketParams,
+ };
+ use quercus_render::worker::{InlineDispatcher, JobDispatch};
+ 
+@@ -595,11 +595,12 @@ impl RenderTask {
+ 		time: Rational,
+ 	) -> Vec<MontageClip> {
+ 		// A point query is the half-open range [time, time + 1µs).
+-		Self::audio_montage_in(project, sequence, time, time + Rational::new(1, 1_000_000))
++		Self::audio_montage_in(project, sequence, time, time + Rational::new(1, 1_000_000)).0
+ 	}
+ 
+ 	/// Resolve every audible clip of `sequence` that overlaps the half-open
+-	/// range `[range_in, range_out)`.
++	/// range `[range_in, range_out)` along with any active per-track audio
++	/// effect buses.
+ 	///
+ 	/// Export renders the audio of a whole range in one ticket, so the
+ 	/// montage must contain every clip overlapping that range. Filtering on
+@@ -613,20 +614,21 @@ impl RenderTask {
+ 		sequence: id::NodeId,
+ 		range_in: Rational,
+ 		range_out: Rational,
+-	) -> Vec<MontageClip> {
++	) -> (Vec<MontageClip>, Vec<AudioTrackBus>) {
+ 		let guard = project.lock().unwrap_or_else(|e| e.into_inner());
+ 		let Some(entry) = guard.graph.get(sequence) else {
+-			return Vec::new();
++			return (Vec::new(), Vec::new());
+ 		};
+ 		let Some(seq) = entry
+ 			.behavior
+ 			.as_any()
+ 			.and_then(|a| a.downcast_ref::<SequenceBehavior>())
+ 		else {
+-			return Vec::new();
++			return (Vec::new(), Vec::new());
+ 		};
+ 		let any_solo = quercus_node::track::any_audio_track_solo(&guard.graph, &seq.track_lists);
+ 		let mut montage = Vec::new();
++		let mut track_buses = Vec::new();
+ 		for list_id in seq.track_lists.iter().filter(|i| i.valid()) {
+ 			let Some(le) = guard.graph.get(*list_id) else {
+ 				continue;
+@@ -655,6 +657,7 @@ impl RenderTask {
+ 				if !quercus_node::track::is_audio_track_audible(track.muted, track.solo, any_solo) {
+ 					continue;
+ 				}
++				let clip_start = montage.len();
+ 				for block_id in &track.blocks {
+ 					let Some(core) = crate::nodeops::block_core_of(&guard.graph, *block_id) else {
+ 						continue;
+@@ -695,9 +698,15 @@ impl RenderTask {
+ 						audio_effects: audio.effects,
+ 					});
+ 				}
++				let clip_end = montage.len();
++				if let Some(bus) =
++					AudioTrackBus::from_track_effects(clip_start, clip_end, &track.audio_effects)
++				{
++					track_buses.push(bus);
++				}
+ 			}
+ 		}
+-		montage
++		(montage, track_buses)
+ 	}
+ 
+ 	/// Build the video ticket params for the frame at `time` (mirrors the
+@@ -804,7 +813,8 @@ impl RenderTask {
+ 		let (seq_rate, seq_layout) = crate::nodeops::sequence_audio_params(project, *viewer_id);
+ 		let sample_rate = self.audio_override.0.unwrap_or(seq_rate);
+ 		let channel_layout = self.audio_override.1.unwrap_or(seq_layout);
+-		let montage = Self::audio_montage_in(project, *viewer_id, range.in_(), range.out());
++		let (montage, track_buses) =
++			Self::audio_montage_in(project, *viewer_id, range.in_(), range.out());
+ 		let bus_effects = {
+ 			let guard = project.lock().unwrap_or_else(|e| e.into_inner());
+ 			audio::load_bus_effects(&guard.settings, viewer_id.identity())
+@@ -815,6 +825,7 @@ impl RenderTask {
+ 			sample_rate,
+ 			channel_layout,
+ 			montage,
++			track_buses,
+ 			bus_effects,
+ 			..Default::default()
+ 		})
+@@ -1706,6 +1717,7 @@ mod audio_export_tests {
+ 				Rational::new(0, 1),
+ 				Rational::new(2, 1),
+ 			)
++			.0
+ 			.into_iter()
+ 			.map(|clip| clip.filename)
+ 			.collect()
+diff --git a/crates/quercus-task/src/render/tests.rs b/crates/quercus-task/src/render/tests.rs
+index 59de977..5772363 100644
+--- a/crates/quercus-task/src/render/tests.rs
++++ b/crates/quercus-task/src/render/tests.rs
+@@ -519,7 +519,7 @@ fn audio_montage_in_includes_clips_overlapping_the_range() {
+ 		}
+ 	}
+ 
+-	let montage = RenderTask::audio_montage_in(
++	let (montage, _) = RenderTask::audio_montage_in(
+ 		&project,
+ 		sequence,
+ 		Rational::new(0, 1),
+@@ -599,6 +599,108 @@ fn build_audio_ticket_reads_sequence_params_and_montage() {
+ 	assert!(params.montage.is_empty());
+ }
+ 
++#[test]
++fn build_audio_ticket_collects_track_buses_and_respects_audibility() {
++	use quercus_node::block::{
++		ClipAudioEffect, AUDIO_EFFECT_PAN_TYPE_ID, AUDIO_EFFECT_VOLUME_TYPE_ID, AUDIO_VOLUME_INPUT,
++	};
++
++	let project = project();
++	let sequence = add_sequence(&project);
++	let f0a = add_footage(&project, "t0a.mp4");
++	let f0b = add_footage(&project, "t0b.mp4");
++	let f1 = add_footage(&project, "t1.mp4");
++	let f2 = add_footage(&project, "t2.mp4");
++	let f3 = add_footage(&project, "t3.mp4");
++
++	let span = TimeRange::new(Rational::new(0, 1), Rational::new(2, 1));
++	let late = TimeRange::new(Rational::new(5, 1), Rational::new(7, 1));
++	let c0a = add_clip(&project, Some(f0a), span);
++	let c0b = add_clip(&project, Some(f0b), span);
++	let c1 = add_clip(&project, Some(f1), span);
++	let c2 = add_clip(&project, Some(f2), span);
++	let c3 = add_clip(&project, Some(f3), late);
++
++	let t0 = track_with(&project, TrackType::Audio, vec![c0a, c0b]);
++	let t1 = track_with(&project, TrackType::Audio, vec![c1]);
++	let t2 = track_with(&project, TrackType::Audio, vec![c2]);
++	let t3 = track_with(&project, TrackType::Audio, vec![c3]);
++	let list = track_list_with(&project, TrackType::Audio, vec![t0, t1, t2, t3]);
++	push_track_list(&project, sequence, list);
++
++	let mut vol = ClipAudioEffect::new(AUDIO_EFFECT_VOLUME_TYPE_ID);
++	vol.set_param(AUDIO_VOLUME_INPUT, NodeValue::Float(0.5));
++	let mut disabled_pan = ClipAudioEffect::new(AUDIO_EFFECT_PAN_TYPE_ID);
++	disabled_pan.enabled = false;
++
++	{
++		let mut guard = project.lock().unwrap();
++		for (track_id, effects, muted, solo) in [
++			(t0, vec![vol.clone(), disabled_pan.clone()], false, false),
++			(t1, vec![disabled_pan.clone()], false, false),
++			(t2, vec![vol.clone()], true, false),
++			(t3, vec![vol.clone()], false, false),
++		] {
++			let t = guard
++				.graph
++				.get_mut(track_id)
++				.unwrap()
++				.behavior
++				.as_any_mut()
++				.unwrap()
++				.downcast_mut::<TrackBehavior>()
++				.unwrap();
++			t.audio_effects = effects;
++			t.muted = muted;
++			t.solo = solo;
++		}
++	}
++
++	let task = RenderTask::new(
++		Task::new("t", None),
++		None,
++		(project.clone(), sequence),
++		ForceParams::default(),
++		None,
++	);
++	let params = task.build_audio_ticket(span).unwrap();
++	// t0 contributes 2 clips, t1 contributes 1 clip; t2 is muted, t3 is outside range.
++	assert_eq!(params.montage.len(), 3);
++	// Only t0 has overlapping clips AND at least one enabled track effect.
++	assert_eq!(params.track_buses.len(), 1);
++	assert_eq!(params.track_buses[0].clip_start, 0);
++	assert_eq!(params.track_buses[0].clip_end, 2);
++	assert_eq!(params.track_buses[0].effects.len(), 2);
++	assert_eq!(
++		params.track_buses[0].effects[0].type_id,
++		AUDIO_EFFECT_VOLUME_TYPE_ID
++	);
++	assert!(params.track_buses[0].effects[0].enabled);
++	assert_eq!(
++		params.track_buses[0].effects[0].param(AUDIO_VOLUME_INPUT),
++		Some(&NodeValue::Float(0.5))
++	);
++	assert!(!params.track_buses[0].effects[1].enabled);
++
++	// Solo t1 (disabled-only effect): t0 is excluded so track_buses becomes empty.
++	{
++		let mut guard = project.lock().unwrap();
++		guard
++			.graph
++			.get_mut(t1)
++			.unwrap()
++			.behavior
++			.as_any_mut()
++			.unwrap()
++			.downcast_mut::<TrackBehavior>()
++			.unwrap()
++			.solo = true;
++	}
++	let solo_params = task.build_audio_ticket(span).unwrap();
++	assert_eq!(solo_params.montage.len(), 1);
++	assert!(solo_params.track_buses.is_empty());
++}
++
+ #[test]
+ fn clip_effects_walks_chain_params_and_enable_state() {
+ 	let project = project();
+diff --git a/docs/c-api/reference.md b/docs/c-api/reference.md
+index b5786d9..37aed68 100644
+--- a/docs/c-api/reference.md
++++ b/docs/c-api/reference.md
+@@ -5,9 +5,9 @@
+ | Property | Value |
+ | --- | --- |
+ | Source header | `crates/quercus-engine/include/quercus_engine.h` |
+-| Header SHA-256 | `8c35a4da8043c9fdad79d6ec8fb34f130d93b1f65811735909c392415f304139` |
+-| Header lines | 1606 |
+-| Functions | 751 |
++| Header SHA-256 | `480a061499ecfec40bb26d079d6f50009f5f1b94bd62a725931f689472f53be7` |
++| Header lines | 1613 |
++| Functions | 758 |
+ | Modules | 26 |
+ | Named POD structs | 62 |
+ | Additional inline structs | 1 (`QuercusMat3`) |
+@@ -40,7 +40,7 @@ python3 tooling/gen_c_header.py --check     # verify the source header
+ | Module | Functions |
+ | --- | ---: |
+ | [`core`](#module-core) | 118 |
+-| [`editor`](#module-editor) | 99 |
++| [`editor`](#module-editor) | 106 |
+ | [`project`](#module-project) | 28 |
+ | [`footage`](#module-footage) | 13 |
+ | [`sequence`](#module-sequence) | 10 |
+@@ -65,7 +65,7 @@ python3 tooling/gen_c_header.py --check     # verify the source header
+ | [`generator`](#module-generator) | 1 |
+ | [`folder`](#module-folder) | 3 |
+ | [`video`](#module-video) | 5 |
+-| **Total** | **751** |
++| **Total** | **758** |
+ 
+ ## Enums (15)
+ 
+@@ -1993,7 +1993,7 @@ int32_t quercus_core_videoparams_effective_width(const VideoParams* params);
+ bool quercus_core_videoparams_is_valid(const VideoParams* params);
+ ```
+ <a id="module-editor"></a>
+-## Module: `editor` (99 functions)
++## Module: `editor` (106 functions)
+ 
+ ### `quercus_editor_add_audio_bus_effect` — Appends an effect to the current sequence's master-bus chain at `index` (clamped to the chain length) as one undo entry.
+ ```c
+@@ -2007,6 +2007,10 @@ bool quercus_editor_add_clip_audio_effect(const void* session, uint64_t clip, co
+ ```c
+ void quercus_editor_add_ref(const void* session);
+ ```
++### `quercus_editor_add_track_audio_effect` — Appends an effect to an audio track's effect chain at `index` (clamped to the chain length) as one undo entry.
++```c
++bool quercus_editor_add_track_audio_effect(const void* session, uint64_t track, const uint8_t* type_id, size_t type_id_len, int32_t index);
++```
+ ### `quercus_editor_adopt_storage_project_handle` — Adopts an owned storage handle into a session without reopening the project.
+ ```c
+ void* quercus_editor_adopt_storage_project_handle(StorageProjectHandle project);
+@@ -2327,6 +2331,10 @@ bool quercus_editor_remove_audio_bus_effect(const void* session, int32_t index);
+ ```c
+ bool quercus_editor_remove_clip_audio_effect(const void* session, uint64_t clip, int32_t index);
+ ```
++### `quercus_editor_remove_track_audio_effect` — Removes one entry of an audio track's effect chain as one undo entry.
++```c
++bool quercus_editor_remove_track_audio_effect(const void* session, uint64_t track, int32_t index);
++```
+ ### `quercus_editor_save` — Saves through the storage backend selected by the path extension.
+ ```c
+ int32_t quercus_editor_save(const void* session, const uint8_t* path, size_t path_len, uint32_t options);
+@@ -2367,6 +2375,14 @@ bool quercus_editor_set_current_sequence(void* session, uint64_t id);
+ ```c
+ bool quercus_editor_set_subtitle_style(const void* session, uint64_t clip, const QuercusSubtitleStyle* style);
+ ```
++### `quercus_editor_set_track_audio_effect_enabled` — Enables or disables one entry of an audio track's effect chain as one undo entry. Writing the already stored state is a no-op that pushes no undo entry and returns `true`.
++```c
++bool quercus_editor_set_track_audio_effect_enabled(const void* session, uint64_t track, int32_t index, bool enabled);
++```
++### `quercus_editor_set_track_audio_effect_param` — Sets one static scalar parameter of an audio track's effect entry as one undo entry. Writing the already stored value is a no-op that pushes no undo entry and returns `true`.
++```c
++bool quercus_editor_set_track_audio_effect_param(const void* session, uint64_t track, int32_t index, const uint8_t* input_id, size_t input_id_len, double value);
++```
+ ### `quercus_editor_storage_bound` — Queries whether the project currently has an active write-through binding.
+ ```c
+ bool quercus_editor_storage_bound(const void* session);
+@@ -2383,6 +2399,18 @@ bool quercus_editor_subtitle_style(const void* session, uint64_t clip, QuercusSu
+ ```c
+ QuercusSubtitleStyle quercus_editor_subtitle_style_default(void);
+ ```
++### `quercus_editor_track_audio_effect_count` — Read an audio track's effect chain.
++```c
++int32_t quercus_editor_track_audio_effect_count(const void* session, uint64_t track);
++```
++### `quercus_editor_track_audio_effect_info` — Read an audio track's effect chain.
++```c
++bool quercus_editor_track_audio_effect_info(const void* session, uint64_t track, int32_t index, QuercusClipAudioEffectInfo* out);
++```
++### `quercus_editor_track_audio_effect_param` — Read an audio track's effect chain.
++```c
++bool quercus_editor_track_audio_effect_param(const void* session, uint64_t track, int32_t index, const uint8_t* input, size_t input_len, double* out);
++```
+ ### `quercus_editor_unbind` — Explicitly flushes pending writes and removes the library binding.
+ ```c
+ bool quercus_editor_unbind(void* session);
+@@ -4605,6 +4633,6 @@ Summaries are harvested from contiguous `///` blocks in the Rust SDK by matching
+ 
+ | Item | Documented | Total |
+ | --- | ---: | ---: |
+-| Functions (Rust SDK summary) | 684 | 751 |
+-| Functions (neutral fallback) | 67 | 751 |
++| Functions (Rust SDK summary) | 691 | 758 |
++| Functions (neutral fallback) | 67 | 758 |
+ | Types and callbacks (Rust SDK summary) | 68 | 91 |
+diff --git a/docs/zh/engine-capabilities.md b/docs/zh/engine-capabilities.md
+index 0318cfd..9241ee6 100644
+--- a/docs/zh/engine-capabilities.md
++++ b/docs/zh/engine-capabilities.md
+@@ -34,7 +34,7 @@
+ | 变换/变形 | ✅ | Transform、Position、Corner Pin、Crop、Flip、Mirror、Swirl、Ripple、Wave、Tile、Mask（feather/invert） |
+ | 生成器 | ✅ | Solid、Ramp、Checkerboard、Color Bars、Noise、Text、Shape、Polygon |
+ | 基础滤镜 | ◐ | Blur、Directional Blur、Sharpen、Mosaic、Edge Detect、Dilate/Erode、Drop Shadow、Stroke、Opacity；缺 Glow、Vignette、Grain、Lens Flare、Chromatic Aberration |
+-| 音频后期 | ◐ | 片段 gain/pan/fade、静态效果链、EQ/Compressor/Limiter/Gate/Ducking、mute/solo、主总线效果、LUFS/峰值测量与主总线/单片段响度归一化已接入混音；缺参数自动化、轨道级效果和路由 |
++| 音频后期 | ◐ | 片段 gain/pan/fade、片段/轨道/主总线静态效果链、EQ/Compressor/Limiter/Gate/Ducking、mute/solo、LUFS/峰值测量与主总线/单片段响度归一化已接入混音；缺参数自动化和子混音/路由 |
+ | 跟踪/稳定/降噪 | ❌ | 没有 tracker、stabilizer、降噪节点 |
+ | OFX | ✅ | 有 OFX host（scan/register/instance），可以补风格化/高级滤镜 |
+ 
+@@ -45,9 +45,10 @@
+   `transitionfx.rs` 额外有 `color_in`、`direction_in`。能力在引擎，SDK 的
+   `AddTransitionAtSeam` 没有 type 参数。
+ - **音频混音已接入**：`crates/quercus-render/src/ticket.rs` 的 `MontageClip`
+-  携带 gain/pan/fade 和 `audio_effects`；`crates/quercus-render/src/eval/audio.rs`
+-  统一处理片段包络、效果链、ducking 和主总线。预览、导出和 worker 均传递这些字段。
+-  当前参数是静态值，尚无关键帧包络；轨道支持 mute/solo。
++  携带 gain/pan/fade 和 `audio_effects`，`AudioTicketParams` 携带 `track_buses`
++  与 `bus_effects`；`crates/quercus-render/src/eval/audio.rs` 统一处理片段包络、
++  片段效果链、轨道级效果链、ducking 和主总线。预览、导出和 worker 均传递这些字段。
++  当前参数是静态值，尚无关键帧包络；轨道支持 mute/solo 与轨道级效果链。
+ - **字幕采用 Text3 工作流**：`crates/quercus-codec/src/subtitles.rs` 提供 SRT
+   解析/写出，`crates/quercus-engine/src/editor_commands/subtitles.rs` 把 cue 导入为
+   视频轨 Text3 片段并导出。它不是独立字幕块模型；`margin_h/margin_v/line_spacing`
+@@ -82,7 +83,7 @@
+    `encode_subtitle` 的 0/0 时间占位路径。
+ 
+ **P1**
+-3. 音频后期：显式 sidechain、轨道级效果；
++3. 音频后期：显式 sidechain、子混音/路由；
+    字幕独立块、OTIO/FCPXML 映射与容器字幕流。
+ 4. 调色：Curves、HSL qualifier/二级校色；视频示波器（histogram/waveform/vectorscope）
+    或至少直方图/饱和度统计 API；LUT 资产/输入色彩空间识别。
+diff --git a/docs/zh/plan/engine-audio-subtitle-spec.md b/docs/zh/plan/engine-audio-subtitle-spec.md
+index 4d37000..da4c907 100644
+--- a/docs/zh/plan/engine-audio-subtitle-spec.md
++++ b/docs/zh/plan/engine-audio-subtitle-spec.md
+@@ -5,11 +5,11 @@
+ 
+ > **实施状态（2026-11-25，workspace 0.7.2）**
+ >
+-> - 音频已完成：片段 gain/pan/fade、可撤销的静态效果链、Volume/Pan/EQ/Compressor/Limiter/Gate/Ducking
+->   节点注册与共享混音内核、mute、主总线效果、LUFS/峰值测量、
++> - 音频已完成：片段 gain/pan/fade、可撤销的片段/轨道/主总线静态效果链、Volume/Pan/EQ/Compressor/Limiter/Gate/Ducking
++>   节点注册与共享混音内核、mute/solo、LUFS/峰值测量与主总线/单片段响度归一化、
+ >   `.ove` 序列化及 Wire/worker 传递。
+-> - 音频未完成：参数关键帧/包络、solo、响度归一化、轨道级效果、子混音/路由、
+->   环绕声、音频 OFX，以及完整的端到端验收。
++> - 音频未完成：参数关键帧/包络、子混音/路由、
++>   环绕声、音频 OFX。
+ > - 字幕已采用替代路线落地：SRT 导入为视频轨 Text3 片段，因此预览/烧录、撤销和
+ >   `.ove` 持久化复用现有文字路径；支持 SRT 导出和部分样式。
+ > - 字幕未完成：独立字幕块/字幕轨语义、完整样式（边距/行距/水平对齐）、安全区、
+diff --git a/docs/zh/quercus-capabilities.md b/docs/zh/quercus-capabilities.md
+index 40f85a8..0c6147e 100644
+--- a/docs/zh/quercus-capabilities.md
++++ b/docs/zh/quercus-capabilities.md
+@@ -79,6 +79,7 @@ Oak 是参考实现，其他前端可以用同一套引擎构建自己的编辑
+ | 音频 | 波形分析 | `extract_waveform`、`Waveform::{peaks,point}`、`audio_analysis::{place_by_source_time,place_by_waveform_offset,estimate_envelope_offset,estimate_stretch_offset}` | 对齐/包络/拉伸估计 |
+ | 音频 | 音频效果节点 | `Volume`、`Pan`、`EQ`、`Compressor`、`Limiter`、`Gate`、`Ducking` 节点与共享混音内核 | 已注册节点工厂并接入预览、离线和 worker 混音 |
+ | 音频 | 片段效果链 | `add_clip_audio_effect`、`remove_clip_audio_effect`、`set_clip_audio_effect_{enabled,param}` | Volume/Pan/EQ/Compressor/Limiter/Gate/Ducking；静态参数、有序执行、可撤销 |
++| 音频 | 轨道效果链 | `track_audio_effects`、`add_track_audio_effect`、`remove_track_audio_effect`、`set_track_audio_effect_{enabled,param}` | 音轨级 Volume/Pan/EQ/Compressor/Limiter/Gate/Ducking；Clip → Track → Master-Bus 有序混音，随 `.ove` 保存，可撤销 |
+ | 音频 | 主总线效果 | `audio_bus_effects`、`add_audio_bus_effect`、`remove_audio_bus_effect`、`set_audio_bus_effect_{enabled,param}` | 总线 Volume/Pan/EQ/Compressor/Limiter/Gate；随工程设置保存 |
+ | 音频 | 响度测量与归一化 | `EditorSession::{measure_loudness,normalize_loudness,normalize_clip_loudness}` | 近似 EBU R128 integrated LUFS 与 4x 插值峰值；支持目标 LUFS + 真峰值上限可撤销归一化（序列主总线 / 单片段） |
+ | 音频 | 音频导出 | `EncodingParams`（AAC/PCM/MP3/FLAC/Opus/Vorbis 等） | 随容器而定 |
+@@ -153,7 +154,7 @@ export.wait();
+ - `Merge` 目前是 alpha-over，没有 multiply/screen 等混合模式。
+ - 调色缺 **Curves / HSL 二级校色 / qualifier**；一级调色与 OCIO/LUT 完整。
+ - 字幕目前以 **Text3 片段**实现，不是独立字幕块；样式部分字段受限。
+-- 音频效果参数目前为静态值；音量/效果关键帧包络、轨道级效果、
++- 音频效果参数目前为静态值；音量/效果关键帧包络、
+   子混音/路由、环绕声和音频 OFX 尚未提供。
+ - `render_frame_f32` 返回工作色彩空间像素，调用方需做显示变换（`utils::working_to_display_target`）。
+ - 撤销栈是进程级全局的。
+diff --git a/tooling/gen_c_api_docs.py b/tooling/gen_c_api_docs.py
+index 101db7b..c190e51 100644
+--- a/tooling/gen_c_api_docs.py
++++ b/tooling/gen_c_api_docs.py
+@@ -39,7 +39,7 @@
+ # Counts asserted by the header's own provenance line and by the task that
+ # introduced this reference. Any drift means either the header or this parser
+ # is wrong; fail loudly instead of publishing an incomplete reference.
+-EXPECTED_FUNCTIONS = 751
++EXPECTED_FUNCTIONS = 758
+ EXPECTED_NAMED_STRUCTS = 62
+ EXPECTED_ENUMS = 15
+ EXPECTED_CALLBACKS = 13
+
+From ad6835f0282f825f3ec9096d7153daf42a63a23b Mon Sep 17 00:00:00 2001
+From: liangsheng12333 <liangshengsheng06@gmail.com>
+Date: Fri, 18 Dec 2026 18:38:55 +0800
+Subject: [PATCH 2/2] fix(audio): borrow track effect queries under lock and
+ validate XML IDs
+
+Signed-off-by: liangsheng12333 <liangshengsheng06@gmail.com>
+---
+ crates/quercus-engine-rs/src/editor.rs        |  11 +-
+ crates/quercus-engine-rs/src/editor/audio.rs  |   9 +-
+ crates/quercus-engine/src/editor/audio.rs     |  98 ++++++++--
+ .../src/editor_commands/tests/tracks.rs       | 176 ++++++++++++++++++
+ .../src/editor_commands/track_audio.rs        | 122 ++++++++----
+ 5 files changed, 358 insertions(+), 58 deletions(-)
+
+diff --git a/crates/quercus-engine-rs/src/editor.rs b/crates/quercus-engine-rs/src/editor.rs
+index e710d86..933cc6c 100644
+--- a/crates/quercus-engine-rs/src/editor.rs
++++ b/crates/quercus-engine-rs/src/editor.rs
+@@ -1235,11 +1235,20 @@ mod clip_audio_post_tests {
+ 		assert!(crate::node::redo());
+ 		assert!(!session.track_audio_effects(audio_track)[0].enabled);
+ 
+-		// Invalid inputs return false without panicking.
++		// Invalid inputs (including XML-incompatible control / non-characters)
++		// return false without panicking or mutating the chain.
+ 		assert!(!session.add_track_audio_effect(audio_track, "", 0));
++		assert!(!session.add_track_audio_effect(audio_track, "bad\x01type", 0));
++		assert!(!session.add_track_audio_effect(audio_track, "bad\ntype", 0));
++		assert!(!session.add_track_audio_effect(audio_track, "bad\u{FFFF}type", 0));
+ 		assert!(!session.remove_track_audio_effect(audio_track, 9));
+ 		assert!(!session.set_track_audio_effect_enabled(audio_track, 9, false));
+ 		assert!(!session.set_track_audio_effect_param(audio_track, 9, "volume_in", 1.0));
+ 		assert!(!session.set_track_audio_effect_param(audio_track, 0, "volume_in", f64::NAN));
++		assert!(!session.set_track_audio_effect_param(audio_track, 0, "bad\0param", 1.0));
++		assert!(!session.set_track_audio_effect_param(audio_track, 0, "bad\x0Bparam", 1.0));
++		assert!(!session.set_track_audio_effect_param(audio_track, 0, "bad\tparam", 1.0));
++		assert!(!session.set_track_audio_effect_param(audio_track, 0, "bad\u{FFFE}param", 1.0));
++		assert_eq!(session.track_audio_effects(audio_track).len(), 2);
+ 	}
+ }
+diff --git a/crates/quercus-engine-rs/src/editor/audio.rs b/crates/quercus-engine-rs/src/editor/audio.rs
+index 178adc6..9f6b62d 100644
+--- a/crates/quercus-engine-rs/src/editor/audio.rs
++++ b/crates/quercus-engine-rs/src/editor/audio.rs
+@@ -613,7 +613,9 @@ impl EditorSession {
+ 	/// to the chain length) as one undo entry.
+ 	///
+ 	/// Returns `false` when `index` does not fit in `i32`, `track` is not an
+-	/// audio track, or `type_id` is empty.
++	/// audio track, or `type_id` is empty, `>= 128` bytes, or contains
++	/// XML-incompatible characters (control characters or Unicode
++	/// non-characters).
+ 	pub fn add_track_audio_effect(&self, track: NodeId, type_id: &str, index: usize) -> bool {
+ 		let Ok(index) = i32::try_from(index) else {
+ 			return false;
+@@ -662,8 +664,9 @@ impl EditorSession {
+ 	/// no undo entry and returns `true`.
+ 	///
+ 	/// Returns `false` when `index` does not fit in `i32`, `track` is not an
+-	/// audio track, `index` is out of range, `input_id` is empty, or `value`
+-	/// is not finite.
++	/// audio track, `index` is out of range, `input_id` is empty or contains
++	/// XML-incompatible characters (control characters or Unicode
++	/// non-characters), or `value` is not finite.
+ 	pub fn set_track_audio_effect_param(
+ 		&self,
+ 		track: NodeId,
+diff --git a/crates/quercus-engine/src/editor/audio.rs b/crates/quercus-engine/src/editor/audio.rs
+index 86e7a6d..104ed63 100644
+--- a/crates/quercus-engine/src/editor/audio.rs
++++ b/crates/quercus-engine/src/editor/audio.rs
+@@ -856,8 +856,8 @@ pub unsafe extern "C" fn quercus_editor_track_audio_effect_count(
+ 	let Some(track) = NodeId::from_identity(track) else {
+ 		return 0;
+ 	};
+-	crate::editor_commands::track_audio_effects(&session.project(), track)
+-		.map(|effects| i32::try_from(effects.len()).unwrap_or(i32::MAX))
++	crate::editor_commands::track_audio_effect_count(&session.project(), track)
++		.map(|count| i32::try_from(count).unwrap_or(i32::MAX))
+ 		.unwrap_or(0)
+ }
+ 
+@@ -897,19 +897,23 @@ pub unsafe extern "C" fn quercus_editor_track_audio_effect_info(
+ 	let Some(track) = NodeId::from_identity(track) else {
+ 		return false;
+ 	};
+-	let Ok(effects) = crate::editor_commands::track_audio_effects(&session.project(), track) else {
+-		return false;
+-	};
+-	let Some(effect) = effects.get(index) else {
++	let Ok(Some(info)) =
++		crate::editor_commands::with_track_audio_effects(&session.project(), track, |effects| {
++			let effect = effects.get(index)?;
++			let bytes = effect.type_id.as_bytes();
++			let mut info = QuercusClipAudioEffectInfo {
++				enabled: effect.enabled,
++				..Default::default()
++			};
++			if bytes.len() >= info.type_id.len() || bytes.contains(&0) {
++				return None;
++			}
++			info.type_id[..bytes.len()].copy_from_slice(bytes);
++			Some(info)
++		})
++	else {
+ 		return false;
+ 	};
+-	let bytes = effect.type_id.as_bytes();
+-	let mut info = QuercusClipAudioEffectInfo::default();
+-	if bytes.len() >= info.type_id.len() || bytes.contains(&0) {
+-		return false;
+-	}
+-	info.type_id[..bytes.len()].copy_from_slice(bytes);
+-	info.enabled = effect.enabled;
+ 	unsafe { out.write(info) };
+ 	true
+ }
+@@ -974,8 +978,9 @@ pub unsafe extern "C" fn quercus_editor_track_audio_effect_param(
+ /// # Returns
+ ///
+ /// `false` for a null/invalid session, a non-audio or invalid `track`, a
+-/// null/non-UTF-8 `type_id`, an empty (or whitespace-only) type id, or a
+-/// negative `index`.
++/// null/non-UTF-8 `type_id`, an empty (or whitespace-only), `>= 128`-byte, or
++/// XML-incompatible `type_id` (control characters or Unicode non-characters),
++/// or a negative `index`.
+ ///
+ /// # Safety
+ ///
+@@ -1082,8 +1087,9 @@ pub unsafe extern "C" fn quercus_editor_set_track_audio_effect_enabled(
+ /// # Returns
+ ///
+ /// `false` for a null/invalid session, a non-audio or invalid `track`, a
+-/// negative or out-of-range `index`, a null/non-UTF-8 `input_id`, an empty
+-/// input id, or a non-finite `value`.
++/// negative or out-of-range `index`, a null/non-UTF-8 `input_id`, an empty or
++/// XML-incompatible `input_id` (control characters or Unicode non-characters),
++/// or a non-finite `value`.
+ ///
+ /// # Safety
+ ///
+@@ -1794,7 +1800,8 @@ mod tests {
+ 				0
+ 			);
+ 
+-			// Overlong (>= 128 bytes) and interior-NUL type_ids are rejected; 127 bytes succeeds.
++			// Overlong (>= 128 bytes), interior-NUL, and other XML-incompatible
++			// type_ids / input_ids are rejected at the C ABI boundary; 127 bytes succeeds.
+ 			let len_128 = "a".repeat(128);
+ 			assert!(!quercus_editor_add_track_audio_effect(
+ 				session_ptr,
+@@ -1811,6 +1818,33 @@ mod tests {
+ 				with_nul.len(),
+ 				0
+ 			));
++			let bad_xml_ids = [
++				"bad\x01id",
++				"bad\x0Bid",
++				"bad\x0Cid",
++				"bad\x1Fid",
++				"bad\tid",
++				"bad\nid",
++				"bad\rid",
++				"bad\x7Fid",
++				"bad\u{0085}id",
++				"bad\u{FDD0}id",
++				"bad\u{FFFE}id",
++				"bad\u{FFFF}id",
++				"bad\u{10FFFF}id",
++			];
++			for bad_id in bad_xml_ids {
++				assert!(
++					!quercus_editor_add_track_audio_effect(
++						session_ptr,
++						audio_track.identity(),
++						bad_id.as_ptr(),
++						bad_id.len(),
++						0
++					),
++					"FFI add_track_audio_effect must reject {bad_id:?}"
++				);
++			}
+ 			let len_127 = "b".repeat(127);
+ 			assert!(quercus_editor_add_track_audio_effect(
+ 				session_ptr,
+@@ -1819,6 +1853,34 @@ mod tests {
+ 				len_127.len(),
+ 				0
+ 			));
++			for bad_id in bad_xml_ids
++				.iter()
++				.copied()
++				.chain(std::iter::once("bad\0param"))
++			{
++				assert!(
++					!quercus_editor_set_track_audio_effect_param(
++						session_ptr,
++						audio_track.identity(),
++						0,
++						bad_id.as_ptr(),
++						bad_id.len(),
++						0.5
++					),
++					"FFI set_track_audio_effect_param must reject {bad_id:?}"
++				);
++				assert!(
++					!quercus_editor_track_audio_effect_param(
++						session_ptr,
++						audio_track.identity(),
++						0,
++						bad_id.as_ptr(),
++						bad_id.len(),
++						&mut param_out
++					),
++					"FFI track_audio_effect_param must reject {bad_id:?}"
++				);
++			}
+ 			assert!(quercus_editor_set_track_audio_effect_param(
+ 				session_ptr,
+ 				audio_track.identity(),
+diff --git a/crates/quercus-engine/src/editor_commands/tests/tracks.rs b/crates/quercus-engine/src/editor_commands/tests/tracks.rs
+index 10adc78..f261d74 100644
+--- a/crates/quercus-engine/src/editor_commands/tests/tracks.rs
++++ b/crates/quercus-engine/src/editor_commands/tests/tracks.rs
+@@ -557,6 +557,182 @@ pub(crate) fn track_audio_effects_crud_undo_redo_noop_and_validation() {
+ 	quercus_undo::global::clear().unwrap();
+ }
+ 
++#[test]
++pub(crate) fn track_audio_effects_borrowed_queries_and_xml_char_validation() {
++	let _g = test_lock();
++	quercus_undo::global::clear().unwrap();
++
++	let (project, seq, audio_track) = project_with_track(TrackType::Audio);
++	let video_idx = add_track(&project, seq, TrackType::Video).expect("add video track");
++	let video_track = {
++		let g = lock(&project);
++		track_ids(&g.graph, seq, TrackType::Video)[video_idx]
++	};
++
++	// Borrowed count & closure queries reject invalid / non-audio tracks.
++	assert_eq!(track_audio_effect_count(&project, audio_track).unwrap(), 0);
++	assert!(track_audio_effect_count(&project, video_track).is_err());
++	assert!(track_audio_effect_count(&project, NodeId::INVALID).is_err());
++	assert!(with_track_audio_effects(&project, video_track, |e| e.len()).is_err());
++	assert!(with_track_audio_effects(&project, NodeId::INVALID, |e| e.len()).is_err());
++
++	// Populate a multi-effect chain with multiple parameters.
++	add_track_audio_effect(&project, audio_track, VOLUME_AUDIO_EFFECT, 0).unwrap();
++	set_track_audio_effect_param(&project, audio_track, 0, VOLUME_AUDIO_EFFECT_INPUT, 0.6).unwrap();
++	add_track_audio_effect(
++		&project,
++		audio_track,
++		quercus_node::block::AUDIO_EFFECT_EQ_TYPE_ID,
++		1,
++	)
++	.unwrap();
++	set_track_audio_effect_param(
++		&project,
++		audio_track,
++		1,
++		quercus_node::block::AUDIO_EQ_LOW_GAIN_INPUT,
++		2.5,
++	)
++	.unwrap();
++	set_track_audio_effect_param(
++		&project,
++		audio_track,
++		1,
++		quercus_node::block::AUDIO_EQ_HIGH_GAIN_INPUT,
++		-1.5,
++	)
++	.unwrap();
++	set_track_audio_effect_enabled(&project, audio_track, 1, false).unwrap();
++
++	assert_eq!(track_audio_effect_count(&project, audio_track).unwrap(), 2);
++
++	// Verify `with_track_audio_effects` borrows the in-place slice directly
++	// without cloning the vector or owned strings.
++	let (expected_slice_ptr, expected_type_ptr, expected_param_key_ptr) = {
++		let g = lock(&project);
++		let effects = &track_behavior(&g.graph, audio_track).unwrap().audio_effects;
++		(
++			effects.as_ptr() as usize,
++			effects[0].type_id.as_ptr() as usize,
++			effects[1].params[0].0.as_ptr() as usize,
++		)
++	};
++	let (borrowed_slice_ptr, borrowed_type_ptr, borrowed_param_key_ptr, summary) =
++		with_track_audio_effects(&project, audio_track, |effects| {
++			(
++				effects.as_ptr() as usize,
++				effects[0].type_id.as_ptr() as usize,
++				effects[1].params[0].0.as_ptr() as usize,
++				(
++					effects.len(),
++					effects[0].enabled,
++					effects[1].enabled,
++					effects[1].params.len(),
++				),
++			)
++		})
++		.unwrap();
++	assert_eq!(borrowed_slice_ptr, expected_slice_ptr);
++	assert_eq!(borrowed_type_ptr, expected_type_ptr);
++	assert_eq!(borrowed_param_key_ptr, expected_param_key_ptr);
++	assert_eq!(summary, (2, true, false, 2));
++
++	// Borrowed single-param lookups return exact values and None for invalid inputs.
++	assert_eq!(
++		track_audio_effect_param(&project, audio_track, 0, VOLUME_AUDIO_EFFECT_INPUT),
++		Some(0.6)
++	);
++	assert_eq!(
++		track_audio_effect_param(
++			&project,
++			audio_track,
++			1,
++			quercus_node::block::AUDIO_EQ_LOW_GAIN_INPUT,
++		),
++		Some(2.5)
++	);
++	assert_eq!(
++		track_audio_effect_param(
++			&project,
++			audio_track,
++			1,
++			quercus_node::block::AUDIO_EQ_HIGH_GAIN_INPUT,
++		),
++		Some(-1.5)
++	);
++	assert_eq!(
++		track_audio_effect_param(&project, audio_track, 2, "volume_in"),
++		None
++	);
++	assert_eq!(
++		track_audio_effect_param(&project, video_track, 0, "volume_in"),
++		None
++	);
++	assert_eq!(
++		track_audio_effect_param(&project, NodeId::INVALID, 0, "volume_in"),
++		None
++	);
++
++	// Reject XML-incompatible characters in both type_id and input_id at the
++	// public command boundary without mutating state, pushing undo, or dirtying
++	// a clean project.
++	{
++		let mut g = lock(&project);
++		g.modified = false;
++	}
++	let undo_before = quercus_undo::global::count().unwrap();
++	let invalid_xml_ids = [
++		"bad\0id",
++		"bad\x01id",
++		"bad\x08id",
++		"bad\x0Bid",
++		"bad\x0Cid",
++		"bad\x1Fid",
++		"bad\tid",
++		"bad\nid",
++		"bad\rid",
++		"volume_in\n",
++		"\tvolume_in",
++		"bad\x7Fid",
++		"bad\u{0085}id",
++		"bad\u{FDD0}id",
++		"bad\u{FFFE}id",
++		"bad\u{FFFF}id",
++		"bad\u{10FFFF}id",
++	];
++	for bad_id in invalid_xml_ids {
++		assert!(
++			add_track_audio_effect(&project, audio_track, bad_id, 0).is_err(),
++			"type_id {bad_id:?} must be rejected"
++		);
++		assert!(
++			set_track_audio_effect_param(&project, audio_track, 0, bad_id, 0.5).is_err(),
++			"input_id {bad_id:?} must be rejected"
++		);
++		assert_eq!(
++			track_audio_effect_param(&project, audio_track, 0, bad_id),
++			None,
++			"param lookup {bad_id:?} must return None"
++		);
++	}
++	assert_eq!(track_audio_effect_count(&project, audio_track).unwrap(), 2);
++	assert_eq!(quercus_undo::global::count().unwrap(), undo_before);
++	assert!(
++		!lock(&project).modified,
++		"rejected XML-incompatible ids must not mark a clean project modified"
++	);
++
++	// Saved `.ove` XML from valid track effects parses cleanly without errors.
++	let xml = {
++		let g = lock(&project);
++		quercus_node::serializer::save(&g).expect("serialize project with track audio effects")
++	};
++	let reader = quercus_core::xmlutils::XmlReader::new(&xml).expect("xml reader");
++	assert!(!reader.has_error().unwrap());
++
++	quercus_undo::global::clear().unwrap();
++}
++
+ #[test]
+ pub(crate) fn track_audio_effects_survive_track_remove_undo_redo_and_preserve_clean_modified() {
+ 	let _g = test_lock();
+diff --git a/crates/quercus-engine/src/editor_commands/track_audio.rs b/crates/quercus-engine/src/editor_commands/track_audio.rs
+index 244d61b..ffaa7ba 100644
+--- a/crates/quercus-engine/src/editor_commands/track_audio.rs
++++ b/crates/quercus-engine/src/editor_commands/track_audio.rs
+@@ -27,14 +27,44 @@ use super::project::{lock, track_behavior};
+ use quercus_node::block::ClipAudioEffect;
+ use quercus_node::value::NodeValue;
+ 
+-/// Validate `track` is an audio track and return a clone of its effect chain.
+-fn audio_track_effects(graph: &Graph, track: NodeId) -> Result<Vec<ClipAudioEffect>, String> {
++/// Whether `c` is incompatible with well-formed XML 1.0 `.ove` attribute
++/// serialization and lossless round-tripping.
++///
++/// Rejects all Unicode control characters (`U+0000..=U+001F` — including NUL,
++/// XML-1.0-illegal C0 controls, and unescaped attribute-normalizing
++/// `\t`/`\n`/`\r` — plus `U+007F..=U+009F`) and Unicode non-characters
++/// (`U+FDD0..=U+FDEF` and every plane's `0xFFFE`/`0xFFFF`, which XML 1.0
++/// forbids or discourages).
++fn is_xml_incompatible_char(c: char) -> bool {
++	c.is_control() || matches!(c, '\u{FDD0}'..='\u{FDEF}') || (c as u32 & 0xFFFF) >= 0xFFFE
++}
++
++/// Validate an effect type id or parameter input id at the public API boundary.
++///
++/// Rejects XML-incompatible characters before trimming (so control whitespace
++/// such as `\t`, `\n`, and `\r` is never silently accepted), trims surrounding
++/// spaces, and rejects empty ids.
++fn validate_xml_id<'a>(raw: &'a str, label: &str) -> Result<&'a str, String> {
++	if raw.chars().any(is_xml_incompatible_char) {
++		return Err(format!(
++			"{label} must not contain XML-incompatible characters"
++		));
++	}
++	let trimmed = raw.trim();
++	if trimmed.is_empty() {
++		return Err(format!("{label} must not be empty"));
++	}
++	Ok(trimmed)
++}
++
++/// Validate `track` is an audio track and borrow its effect chain from `graph`.
++fn audio_track_effects_ref(graph: &Graph, track: NodeId) -> Result<&[ClipAudioEffect], String> {
+ 	let behavior =
+ 		track_behavior(graph, track).ok_or_else(|| "the node is not a track".to_string())?;
+ 	if behavior.kind != TrackType::Audio {
+ 		return Err("track audio effects are only supported on audio tracks".to_string());
+ 	}
+-	Ok(behavior.audio_effects.clone())
++	Ok(&behavior.audio_effects)
+ }
+ 
+ /// Replace only `TrackBehavior::audio_effects` on `track` and mark the project
+@@ -62,16 +92,13 @@ fn update_track_audio_effects(
+ ) -> Result<(), String> {
+ 	let (old, new) = {
+ 		let guard = lock(project);
+-		let old = audio_track_effects(&guard.graph, track)?;
+-		let mut new = old.clone();
+-		if !update(&mut new)? {
++		let current = audio_track_effects_ref(&guard.graph, track)?;
++		let mut new = current.to_vec();
++		if !update(&mut new)? || new == current {
+ 			return Ok(());
+ 		}
+-		(old, new)
++		(current.to_vec(), new)
+ 	};
+-	if old == new {
+-		return Ok(());
+-	}
+ 	let redo_project = project.clone();
+ 	let undo_project = project.clone();
+ 	push_command(
+@@ -83,7 +110,40 @@ fn update_track_audio_effects(
+ 	)
+ }
+ 
+-/// Read an audio track's current effect chain.
++/// Borrow an audio track's effect chain under the project lock without cloning
++/// the chain.
++///
++/// Read-only callers should prefer this helper (or [`track_audio_effect_count`]
++/// / [`track_audio_effect_param`]) over [`track_audio_effects`] so queries copy
++/// only the requested fields instead of deep-cloning the whole chain.
++///
++/// # Errors
++///
++/// Returns `Err` when `track` is stale, not a track, or not an audio track.
++pub fn with_track_audio_effects<R>(
++	project: &ProjectRef,
++	track: NodeId,
++	f: impl FnOnce(&[ClipAudioEffect]) -> R,
++) -> Result<R, String> {
++	let guard = lock(project);
++	let effects = audio_track_effects_ref(&guard.graph, track)?;
++	Ok(f(effects))
++}
++
++/// Count the entries in an audio track's effect chain without cloning it.
++///
++/// # Errors
++///
++/// Returns `Err` when `track` is stale, not a track, or not an audio track.
++pub fn track_audio_effect_count(project: &ProjectRef, track: NodeId) -> Result<usize, String> {
++	with_track_audio_effects(project, track, <[ClipAudioEffect]>::len)
++}
++
++/// Read an owned snapshot of an audio track's current effect chain.
++///
++/// Prefer [`with_track_audio_effects`], [`track_audio_effect_count`], or
++/// [`track_audio_effect_param`] for read-only queries; reserve full-chain
++/// snapshots for callers that actually require ownership.
+ ///
+ /// # Errors
+ ///
+@@ -92,30 +152,29 @@ pub fn track_audio_effects(
+ 	project: &ProjectRef,
+ 	track: NodeId,
+ ) -> Result<Vec<ClipAudioEffect>, String> {
+-	let guard = lock(project);
+-	audio_track_effects(&guard.graph, track)
++	with_track_audio_effects(project, track, <[ClipAudioEffect]>::to_vec)
+ }
+ 
+-/// Read one static scalar parameter of an audio track effect entry.
++/// Read one static scalar parameter of an audio track effect entry without
++/// cloning the chain.
+ ///
+ /// Returns `None` when `track` is invalid or not an audio track, `index` is
+-/// out of range, `input_id` is empty after trimming, or `input_id` is not
+-/// stored on that effect.
++/// out of range, `input_id` is empty or contains XML-incompatible characters,
++/// or `input_id` is not stored on that effect.
+ pub fn track_audio_effect_param(
+ 	project: &ProjectRef,
+ 	track: NodeId,
+ 	index: usize,
+ 	input_id: &str,
+ ) -> Option<f64> {
+-	let input_id = input_id.trim();
+-	if input_id.is_empty() {
+-		return None;
+-	}
+-	track_audio_effects(project, track)
+-		.ok()?
+-		.get(index)?
+-		.param(input_id)
+-		.map(NodeValue::to_double)
++	let input_id = validate_xml_id(input_id, "track audio effect input id").ok()?;
++	with_track_audio_effects(project, track, |effects| {
++		effects
++			.get(index)?
++			.param(input_id)
++			.map(NodeValue::to_double)
++	})
++	.ok()?
+ }
+ 
+ /// Attach an audio effect to an audio track at `index` (clamped to the chain
+@@ -126,16 +185,10 @@ pub fn add_track_audio_effect(
+ 	type_id: &str,
+ 	index: usize,
+ ) -> Result<(), String> {
+-	let type_id = type_id.trim();
+-	if type_id.is_empty() {
+-		return Err("track audio effect type id must not be empty".into());
+-	}
++	let type_id = validate_xml_id(type_id, "track audio effect type id")?;
+ 	if type_id.len() >= 128 {
+ 		return Err("track audio effect type id must be shorter than 128 bytes".into());
+ 	}
+-	if type_id.as_bytes().contains(&0) {
+-		return Err("track audio effect type id must not contain NUL bytes".into());
+-	}
+ 	let effect = ClipAudioEffect::new(type_id);
+ 	update_track_audio_effects(project, track, "Add Track Audio Effect", |effects| {
+ 		let index = index.min(effects.len());
+@@ -195,10 +248,7 @@ pub fn set_track_audio_effect_param(
+ 	input_id: &str,
+ 	value: f64,
+ ) -> Result<(), String> {
+-	let input_id = input_id.trim();
+-	if input_id.is_empty() {
+-		return Err("track audio effect input id must not be empty".into());
+-	}
++	let input_id = validate_xml_id(input_id, "track audio effect input id")?;
+ 	if !value.is_finite() {
+ 		return Err("track audio effect parameter must be finite".into());
+ 	}

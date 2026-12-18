@@ -1,9 +1,10 @@
-From dde8d98df02e9c89946c8e20ebaa29f40767bb10 Mon Sep 17 00:00:00 2001
+From e14fcea6827a15896af46d9f84f8a27f9b42a203 Mon Sep 17 00:00:00 2001
 From: liangsheng12333 <liangshengsheng06@gmail.com>
 Date: Sun, 6 Dec 2026 14:39:31 +0800
-Subject: [PATCH 1/2] feat(timeline): wire audio track solo toggle and update
+Subject: [PATCH 1/4] feat(timeline): wire audio track solo toggle and update
  quercus-engine (#100)
 
+Signed-off-by: liangsheng12333 <liangshengsheng06@gmail.com>
 ---
  crates/oak-app/src/oakui/graphops.rs          |  11 +
  crates/oak-app/src/oakui/real.rs              | 238 +++++-
@@ -1331,16 +1332,14 @@ index b402df72f..10295eeaa 160000
 @@ -1 +1 @@
 -Subproject commit b402df72fe253bfd304104e0a02725a7ccdb2980
 +Subproject commit 10295eeaa8382c8b94cfcbbf5173748e1fe370bf
--- 
-2.56.0.windows.4
 
-
-From 1c74551efbd4d480af8bdd80f2c46f55806f4be2 Mon Sep 17 00:00:00 2001
+From 0275a64cbf4f57f5dbd7a201de02a29f938e9fec Mon Sep 17 00:00:00 2001
 From: liangsheng12333 <liangshengsheng06@gmail.com>
 Date: Sun, 6 Dec 2026 23:37:39 +0800
-Subject: [PATCH 2/2] test(ofx): sync interact fixture and lifecycle assertion
+Subject: [PATCH 2/4] test(ofx): sync interact fixture and lifecycle assertion
  with quercus-engine
 
+Signed-off-by: liangsheng12333 <liangshengsheng06@gmail.com>
 ---
  .../oak-app/resources/ofx-test/oak_test_plugin.c   | 14 ++------------
  crates/oak-app/src/oakui/ofx/tests.rs              |  6 +++---
@@ -1413,6 +1412,360 @@ index c63c4b905..c8cb19a67 100644
  	);
  
  	// The forwarded events with real arguments (C %g drops trailing
--- 
-2.56.0.windows.4
 
+From 4588b6848de0f00a46e6ce132d286b1e6553b04e Mon Sep 17 00:00:00 2001
+From: liangsheng12333 <liangshengsheng06@gmail.com>
+Date: Tue, 15 Dec 2026 18:45:55 +0800
+Subject: [PATCH 3/4] chore(deps): bump quercus-engine submodule to eec9d68
+
+Signed-off-by: liangsheng12333 <liangshengsheng06@gmail.com>
+---
+ quercus-engine | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/quercus-engine b/quercus-engine
+index 10295eeaa..eec9d68b0 160000
+--- a/quercus-engine
++++ b/quercus-engine
+@@ -1 +1 @@
+-Subproject commit 10295eeaa8382c8b94cfcbbf5173748e1fe370bf
++Subproject commit eec9d68b0ef0c07f1f581b100578e4287045d44c
+
+From e4075223dc22bff151e00204b129b3888a44763b Mon Sep 17 00:00:00 2001
+From: liangsheng12333 <liangshengsheng06@gmail.com>
+Date: Wed, 16 Dec 2026 23:15:00 +0800
+Subject: [PATCH 4/4] fix(i18n): add translations for built-in audio effect
+ nodes
+
+Signed-off-by: liangsheng12333 <liangshengsheng06@gmail.com>
+---
+ assets/i18n/de.yaml    | 29 +++++++++++++++++++++++++++++
+ assets/i18n/en-US.yaml | 29 +++++++++++++++++++++++++++++
+ assets/i18n/es.yaml    | 29 +++++++++++++++++++++++++++++
+ assets/i18n/fr.yaml    | 29 +++++++++++++++++++++++++++++
+ assets/i18n/ja.yaml    | 29 +++++++++++++++++++++++++++++
+ assets/i18n/pt.yaml    | 29 +++++++++++++++++++++++++++++
+ assets/i18n/ru.yaml    | 29 +++++++++++++++++++++++++++++
+ assets/i18n/zh-CN.yaml | 29 +++++++++++++++++++++++++++++
+ 8 files changed, 232 insertions(+)
+
+diff --git a/assets/i18n/de.yaml b/assets/i18n/de.yaml
+index aba74171a..1d4cb5a18 100644
+--- a/assets/i18n/de.yaml
++++ b/assets/i18n/de.yaml
+@@ -645,6 +645,35 @@
+ "node.multicam.input.sources_in": "Sources"
+ "node.multicam.input.sequence_in": "Sequence"
+ "node.multicam.input.sequence_type_in": "Sequence Type"
++"node.eq.name": "Equalizer"
++"node.eq.input.samples_in": "Abtastwerte"
++"node.eq.input.low_gain_db": "Tiefen-Verstärkung (dB)"
++"node.eq.input.mid_gain_db": "Mitten-Verstärkung (dB)"
++"node.eq.input.high_gain_db": "Höhen-Verstärkung (dB)"
++"node.compressor.name": "Kompressor"
++"node.compressor.input.samples_in": "Abtastwerte"
++"node.compressor.input.threshold_db": "Schwellenwert (dB)"
++"node.compressor.input.ratio": "Verhältnis"
++"node.compressor.input.attack_ms": "Ansprechzeit (ms)"
++"node.compressor.input.release_ms": "Abfallzeit (ms)"
++"node.compressor.input.makeup_db": "Aufholverstärkung (dB)"
++"node.limiter.name": "Begrenzer"
++"node.limiter.input.samples_in": "Abtastwerte"
++"node.limiter.input.ceiling_db": "Obergrenze (dB)"
++"node.limiter.input.release_ms": "Abfallzeit (ms)"
++"node.gate.name": "Rauschsperre"
++"node.gate.input.samples_in": "Abtastwerte"
++"node.gate.input.threshold_db": "Schwellenwert (dB)"
++"node.gate.input.attack_ms": "Ansprechzeit (ms)"
++"node.gate.input.release_ms": "Abfallzeit (ms)"
++"node.gate.input.hold_ms": "Haltezeit (ms)"
++"node.ducking.name": "Pegelabsenkung"
++"node.ducking.input.samples_in": "Abtastwerte"
++"node.ducking.input.sidechain_in": "Steuersignal"
++"node.ducking.input.threshold_db": "Schwellenwert (dB)"
++"node.ducking.input.amount_db": "Absenkung (dB)"
++"node.ducking.input.attack_ms": "Ansprechzeit (ms)"
++"node.ducking.input.release_ms": "Abfallzeit (ms)"
+ "node.graphinput.name": "Graph-Eingang"
+ "node.graphinput.input.feed_in": "Zufuhr"
+ "node.graphoutput.name": "Graph-Ausgang"
+diff --git a/assets/i18n/en-US.yaml b/assets/i18n/en-US.yaml
+index bb272e6ed..5dada6c5f 100644
+--- a/assets/i18n/en-US.yaml
++++ b/assets/i18n/en-US.yaml
+@@ -643,6 +643,35 @@
+ "node.multicam.input.sources_in": "Sources"
+ "node.multicam.input.sequence_in": "Sequence"
+ "node.multicam.input.sequence_type_in": "Sequence Type"
++"node.eq.name": "EQ"
++"node.eq.input.samples_in": "Samples"
++"node.eq.input.low_gain_db": "Low Gain (dB)"
++"node.eq.input.mid_gain_db": "Mid Gain (dB)"
++"node.eq.input.high_gain_db": "High Gain (dB)"
++"node.compressor.name": "Compressor"
++"node.compressor.input.samples_in": "Samples"
++"node.compressor.input.threshold_db": "Threshold (dB)"
++"node.compressor.input.ratio": "Ratio"
++"node.compressor.input.attack_ms": "Attack (ms)"
++"node.compressor.input.release_ms": "Release (ms)"
++"node.compressor.input.makeup_db": "Makeup Gain (dB)"
++"node.limiter.name": "Limiter"
++"node.limiter.input.samples_in": "Samples"
++"node.limiter.input.ceiling_db": "Ceiling (dB)"
++"node.limiter.input.release_ms": "Release (ms)"
++"node.gate.name": "Gate"
++"node.gate.input.samples_in": "Samples"
++"node.gate.input.threshold_db": "Threshold (dB)"
++"node.gate.input.attack_ms": "Attack (ms)"
++"node.gate.input.release_ms": "Release (ms)"
++"node.gate.input.hold_ms": "Hold (ms)"
++"node.ducking.name": "Ducking"
++"node.ducking.input.samples_in": "Samples"
++"node.ducking.input.sidechain_in": "Sidechain"
++"node.ducking.input.threshold_db": "Threshold (dB)"
++"node.ducking.input.amount_db": "Amount (dB)"
++"node.ducking.input.attack_ms": "Attack (ms)"
++"node.ducking.input.release_ms": "Release (ms)"
+ "node.graphinput.name": "Graph Input"
+ "node.graphinput.input.feed_in": "Feed"
+ "node.graphoutput.name": "Graph Output"
+diff --git a/assets/i18n/es.yaml b/assets/i18n/es.yaml
+index c80133d9b..69540e06b 100644
+--- a/assets/i18n/es.yaml
++++ b/assets/i18n/es.yaml
+@@ -645,6 +645,35 @@
+ "node.multicam.input.sources_in": "Sources"
+ "node.multicam.input.sequence_in": "Sequence"
+ "node.multicam.input.sequence_type_in": "Sequence Type"
++"node.eq.name": "Ecualizador"
++"node.eq.input.samples_in": "Muestras"
++"node.eq.input.low_gain_db": "Ganancia de graves (dB)"
++"node.eq.input.mid_gain_db": "Ganancia de medios (dB)"
++"node.eq.input.high_gain_db": "Ganancia de agudos (dB)"
++"node.compressor.name": "Compresor"
++"node.compressor.input.samples_in": "Muestras"
++"node.compressor.input.threshold_db": "Umbral (dB)"
++"node.compressor.input.ratio": "Relación"
++"node.compressor.input.attack_ms": "Ataque (ms)"
++"node.compressor.input.release_ms": "Liberación (ms)"
++"node.compressor.input.makeup_db": "Ganancia de compensación (dB)"
++"node.limiter.name": "Limitador"
++"node.limiter.input.samples_in": "Muestras"
++"node.limiter.input.ceiling_db": "Techo (dB)"
++"node.limiter.input.release_ms": "Liberación (ms)"
++"node.gate.name": "Puerta de ruido"
++"node.gate.input.samples_in": "Muestras"
++"node.gate.input.threshold_db": "Umbral (dB)"
++"node.gate.input.attack_ms": "Ataque (ms)"
++"node.gate.input.release_ms": "Liberación (ms)"
++"node.gate.input.hold_ms": "Retención (ms)"
++"node.ducking.name": "Atenuación automática"
++"node.ducking.input.samples_in": "Muestras"
++"node.ducking.input.sidechain_in": "Cadena lateral"
++"node.ducking.input.threshold_db": "Umbral (dB)"
++"node.ducking.input.amount_db": "Cantidad (dB)"
++"node.ducking.input.attack_ms": "Ataque (ms)"
++"node.ducking.input.release_ms": "Liberación (ms)"
+ "node.graphinput.name": "Entrada del grafo"
+ "node.graphinput.input.feed_in": "Entrada"
+ "node.graphoutput.name": "Salida del grafo"
+diff --git a/assets/i18n/fr.yaml b/assets/i18n/fr.yaml
+index b7ede5f19..43bd9a9df 100644
+--- a/assets/i18n/fr.yaml
++++ b/assets/i18n/fr.yaml
+@@ -645,6 +645,35 @@
+ "node.multicam.input.sources_in": "Sources"
+ "node.multicam.input.sequence_in": "Sequence"
+ "node.multicam.input.sequence_type_in": "Sequence Type"
++"node.eq.name": "Égaliseur"
++"node.eq.input.samples_in": "Échantillons"
++"node.eq.input.low_gain_db": "Gain graves (dB)"
++"node.eq.input.mid_gain_db": "Gain médiums (dB)"
++"node.eq.input.high_gain_db": "Gain aigus (dB)"
++"node.compressor.name": "Compresseur"
++"node.compressor.input.samples_in": "Échantillons"
++"node.compressor.input.threshold_db": "Seuil (dB)"
++"node.compressor.input.ratio": "Rapport"
++"node.compressor.input.attack_ms": "Attaque (ms)"
++"node.compressor.input.release_ms": "Relâchement (ms)"
++"node.compressor.input.makeup_db": "Gain de compensation (dB)"
++"node.limiter.name": "Limiteur"
++"node.limiter.input.samples_in": "Échantillons"
++"node.limiter.input.ceiling_db": "Plafond (dB)"
++"node.limiter.input.release_ms": "Relâchement (ms)"
++"node.gate.name": "Porte de bruit"
++"node.gate.input.samples_in": "Échantillons"
++"node.gate.input.threshold_db": "Seuil (dB)"
++"node.gate.input.attack_ms": "Attaque (ms)"
++"node.gate.input.release_ms": "Relâchement (ms)"
++"node.gate.input.hold_ms": "Maintien (ms)"
++"node.ducking.name": "Atténuation automatique"
++"node.ducking.input.samples_in": "Échantillons"
++"node.ducking.input.sidechain_in": "Chaîne latérale"
++"node.ducking.input.threshold_db": "Seuil (dB)"
++"node.ducking.input.amount_db": "Atténuation (dB)"
++"node.ducking.input.attack_ms": "Attaque (ms)"
++"node.ducking.input.release_ms": "Relâchement (ms)"
+ "node.graphinput.name": "Entrée du graphe"
+ "node.graphinput.input.feed_in": "Entrée"
+ "node.graphoutput.name": "Sortie du graphe"
+diff --git a/assets/i18n/ja.yaml b/assets/i18n/ja.yaml
+index 16da1e02e..b7e2a964c 100644
+--- a/assets/i18n/ja.yaml
++++ b/assets/i18n/ja.yaml
+@@ -645,6 +645,35 @@
+ "node.multicam.input.sources_in": "Sources"
+ "node.multicam.input.sequence_in": "Sequence"
+ "node.multicam.input.sequence_type_in": "Sequence Type"
++"node.eq.name": "イコライザー"
++"node.eq.input.samples_in": "サンプル"
++"node.eq.input.low_gain_db": "低域ゲイン (dB)"
++"node.eq.input.mid_gain_db": "中域ゲイン (dB)"
++"node.eq.input.high_gain_db": "高域ゲイン (dB)"
++"node.compressor.name": "コンプレッサー"
++"node.compressor.input.samples_in": "サンプル"
++"node.compressor.input.threshold_db": "スレッショルド (dB)"
++"node.compressor.input.ratio": "レシオ"
++"node.compressor.input.attack_ms": "アタック (ms)"
++"node.compressor.input.release_ms": "リリース (ms)"
++"node.compressor.input.makeup_db": "メイクアップゲイン (dB)"
++"node.limiter.name": "リミッター"
++"node.limiter.input.samples_in": "サンプル"
++"node.limiter.input.ceiling_db": "シーリング (dB)"
++"node.limiter.input.release_ms": "リリース (ms)"
++"node.gate.name": "ノイズゲート"
++"node.gate.input.samples_in": "サンプル"
++"node.gate.input.threshold_db": "スレッショルド (dB)"
++"node.gate.input.attack_ms": "アタック (ms)"
++"node.gate.input.release_ms": "リリース (ms)"
++"node.gate.input.hold_ms": "ホールド (ms)"
++"node.ducking.name": "ダッキング"
++"node.ducking.input.samples_in": "サンプル"
++"node.ducking.input.sidechain_in": "サイドチェーン"
++"node.ducking.input.threshold_db": "スレッショルド (dB)"
++"node.ducking.input.amount_db": "減衰量 (dB)"
++"node.ducking.input.attack_ms": "アタック (ms)"
++"node.ducking.input.release_ms": "リリース (ms)"
+ "node.graphinput.name": "グラフ入力"
+ "node.graphinput.input.feed_in": "入力"
+ "node.graphoutput.name": "グラフ出力"
+diff --git a/assets/i18n/pt.yaml b/assets/i18n/pt.yaml
+index 6f124f0d3..c18b1595e 100644
+--- a/assets/i18n/pt.yaml
++++ b/assets/i18n/pt.yaml
+@@ -645,6 +645,35 @@
+ "node.multicam.input.sources_in": "Sources"
+ "node.multicam.input.sequence_in": "Sequence"
+ "node.multicam.input.sequence_type_in": "Sequence Type"
++"node.eq.name": "Equalizador"
++"node.eq.input.samples_in": "Amostras"
++"node.eq.input.low_gain_db": "Ganho de graves (dB)"
++"node.eq.input.mid_gain_db": "Ganho de médios (dB)"
++"node.eq.input.high_gain_db": "Ganho de agudos (dB)"
++"node.compressor.name": "Compressor"
++"node.compressor.input.samples_in": "Amostras"
++"node.compressor.input.threshold_db": "Limiar (dB)"
++"node.compressor.input.ratio": "Razão"
++"node.compressor.input.attack_ms": "Ataque (ms)"
++"node.compressor.input.release_ms": "Liberação (ms)"
++"node.compressor.input.makeup_db": "Ganho de compensação (dB)"
++"node.limiter.name": "Limitador"
++"node.limiter.input.samples_in": "Amostras"
++"node.limiter.input.ceiling_db": "Teto (dB)"
++"node.limiter.input.release_ms": "Liberação (ms)"
++"node.gate.name": "Porta de ruído"
++"node.gate.input.samples_in": "Amostras"
++"node.gate.input.threshold_db": "Limiar (dB)"
++"node.gate.input.attack_ms": "Ataque (ms)"
++"node.gate.input.release_ms": "Liberação (ms)"
++"node.gate.input.hold_ms": "Retenção (ms)"
++"node.ducking.name": "Atenuação automática"
++"node.ducking.input.samples_in": "Amostras"
++"node.ducking.input.sidechain_in": "Cadeia lateral"
++"node.ducking.input.threshold_db": "Limiar (dB)"
++"node.ducking.input.amount_db": "Quantidade (dB)"
++"node.ducking.input.attack_ms": "Ataque (ms)"
++"node.ducking.input.release_ms": "Liberação (ms)"
+ "node.graphinput.name": "Entrada do grafo"
+ "node.graphinput.input.feed_in": "Entrada"
+ "node.graphoutput.name": "Saída do grafo"
+diff --git a/assets/i18n/ru.yaml b/assets/i18n/ru.yaml
+index 9d35bd665..0ef5cad5f 100644
+--- a/assets/i18n/ru.yaml
++++ b/assets/i18n/ru.yaml
+@@ -645,6 +645,35 @@
+ "node.multicam.input.sources_in": "Sources"
+ "node.multicam.input.sequence_in": "Sequence"
+ "node.multicam.input.sequence_type_in": "Sequence Type"
++"node.eq.name": "Эквалайзер"
++"node.eq.input.samples_in": "Сэмплы"
++"node.eq.input.low_gain_db": "Усиление низких (дБ)"
++"node.eq.input.mid_gain_db": "Усиление средних (дБ)"
++"node.eq.input.high_gain_db": "Усиление высоких (дБ)"
++"node.compressor.name": "Компрессор"
++"node.compressor.input.samples_in": "Сэмплы"
++"node.compressor.input.threshold_db": "Порог (дБ)"
++"node.compressor.input.ratio": "Соотношение"
++"node.compressor.input.attack_ms": "Атака (мс)"
++"node.compressor.input.release_ms": "Восстановление (мс)"
++"node.compressor.input.makeup_db": "Компенсация усиления (дБ)"
++"node.limiter.name": "Лимитер"
++"node.limiter.input.samples_in": "Сэмплы"
++"node.limiter.input.ceiling_db": "Потолок (дБ)"
++"node.limiter.input.release_ms": "Восстановление (мс)"
++"node.gate.name": "Шумовой гейт"
++"node.gate.input.samples_in": "Сэмплы"
++"node.gate.input.threshold_db": "Порог (дБ)"
++"node.gate.input.attack_ms": "Атака (мс)"
++"node.gate.input.release_ms": "Восстановление (мс)"
++"node.gate.input.hold_ms": "Удержание (мс)"
++"node.ducking.name": "Дакинг"
++"node.ducking.input.samples_in": "Сэмплы"
++"node.ducking.input.sidechain_in": "Боковая цепь"
++"node.ducking.input.threshold_db": "Порог (дБ)"
++"node.ducking.input.amount_db": "Ослабление (дБ)"
++"node.ducking.input.attack_ms": "Атака (мс)"
++"node.ducking.input.release_ms": "Восстановление (мс)"
+ "node.graphinput.name": "Вход графа"
+ "node.graphinput.input.feed_in": "Вход"
+ "node.graphoutput.name": "Выход графа"
+diff --git a/assets/i18n/zh-CN.yaml b/assets/i18n/zh-CN.yaml
+index 649ce97eb..9e5522821 100644
+--- a/assets/i18n/zh-CN.yaml
++++ b/assets/i18n/zh-CN.yaml
+@@ -643,6 +643,35 @@
+ "node.multicam.input.sources_in": "源"
+ "node.multicam.input.sequence_in": "序列"
+ "node.multicam.input.sequence_type_in": "序列类型"
++"node.eq.name": "均衡器"
++"node.eq.input.samples_in": "采样数"
++"node.eq.input.low_gain_db": "低频增益（dB）"
++"node.eq.input.mid_gain_db": "中频增益（dB）"
++"node.eq.input.high_gain_db": "高频增益（dB）"
++"node.compressor.name": "压缩器"
++"node.compressor.input.samples_in": "采样数"
++"node.compressor.input.threshold_db": "阈值（dB）"
++"node.compressor.input.ratio": "压缩比"
++"node.compressor.input.attack_ms": "启动（ms）"
++"node.compressor.input.release_ms": "释放（ms）"
++"node.compressor.input.makeup_db": "补偿增益（dB）"
++"node.limiter.name": "限制器"
++"node.limiter.input.samples_in": "采样数"
++"node.limiter.input.ceiling_db": "上限（dB）"
++"node.limiter.input.release_ms": "释放（ms）"
++"node.gate.name": "噪声门"
++"node.gate.input.samples_in": "采样数"
++"node.gate.input.threshold_db": "阈值（dB）"
++"node.gate.input.attack_ms": "启动（ms）"
++"node.gate.input.release_ms": "释放（ms）"
++"node.gate.input.hold_ms": "保持（ms）"
++"node.ducking.name": "闪避"
++"node.ducking.input.samples_in": "采样数"
++"node.ducking.input.sidechain_in": "侧链"
++"node.ducking.input.threshold_db": "阈值（dB）"
++"node.ducking.input.amount_db": "闪避量（dB）"
++"node.ducking.input.attack_ms": "启动（ms）"
++"node.ducking.input.release_ms": "释放（ms）"
+ "node.graphinput.name": "图输入"
+ "node.graphinput.input.feed_in": "馈入"
+ "node.graphoutput.name": "图输出"
