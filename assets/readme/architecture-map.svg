@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900" viewBox="0 0 1200 900" role="img" aria-labelledby="arch-title arch-desc">
   <title id="arch-title">Cross-Repo Engineering Contribution Map</title>
-  <desc id="arch-desc">Architecture map showing how 23 PRs (19 merged, 4 open) connect Oak Video Editor GPUI panels, AI tools, and CI workflows with Quercus Engine Rust SDK, C ABI, FFmpeg, OpenFX, and audio DSP across five cross-repo engineering tracks: Video Scopes, Export Rate Control, OFX Keyframes and Hardening, Pro Audio and AI Levels, and Cross-Repo CI and AI Review.</desc>
+  <desc id="arch-desc">Architecture map showing how 24 PRs (22 merged, 2 open) connect Oak Video Editor GPUI panels, AI tools, and CI workflows with Quercus Engine Rust SDK, C ABI, FFmpeg, OpenFX, and audio DSP across five cross-repo engineering tracks: Video Scopes, Export Rate Control, OFX Keyframes and Hardening, Pro Audio and AI Levels, and Cross-Repo CI and AI Review.</desc>
 
   <!-- Canvas -->
   <rect x="0" y="0" width="1200" height="900" rx="24" fill="#0E1210"/>
@@ -13,12 +13,12 @@
 
     <!-- Legend -->
     <circle cx="808" cy="17" r="5.5" fill="#6FA868"/>
-    <text x="820" y="23" fill="#C4D1C8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15.5">19 Merged</text>
+    <text x="820" y="23" fill="#C4D1C8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15.5">22 Merged</text>
     <circle cx="934" cy="17" r="5.5" fill="#E5A93B"/>
-    <text x="946" y="23" fill="#C4D1C8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15.5">4 Open</text>
+    <text x="946" y="23" fill="#C4D1C8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15.5">2 Open</text>
 
     <rect x="1022" y="4" width="90" height="26" rx="13" fill="#15221B" stroke="#2E4D3C" stroke-width="1.2"/>
-    <text x="1067" y="21.5" text-anchor="middle" fill="#8CE0B9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="700">23 PRs</text>
+    <text x="1067" y="21.5" text-anchor="middle" fill="#8CE0B9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="700">24 PRs</text>
   </g>
 
   <!-- ===================================================================== -->
@@ -146,7 +146,7 @@
       <text x="28" y="47" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5">优先级防重叠刻度 · dBFS 数学工具</text>
 
       <!-- Q2: editor#3 -->
-      <circle cx="320" cy="21" r="4.5" fill="#E5A93B"/>
+      <circle cx="320" cy="21" r="4.5" fill="#6FA868"/>
       <text x="332" y="26" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">editor#3</text>
       <text x="410" y="26" fill="#EEF3EF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="600">时间轴 Solo &amp; 8-Locale</text>
       <text x="332" y="47" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5">Solo 静音视觉反馈 · 音频节点翻译</text>
@@ -203,10 +203,10 @@
     <rect x="0" y="238" width="1112" height="184" rx="14" fill="#131A16" stroke="#26332B" stroke-width="1.2"/>
     <text x="16" y="259" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14">CORE ENGINE &amp; CI INFRASTRUCTURE · quercus-engine</text>
 
-    <!-- Col 4 Engine Card: 5 Audio PRs (#52, #53, #60, #61, #64) -->
+    <!-- Col 4 Engine Card: 6 Audio PRs (#52, #53, #60, #61, #64, #68) -->
     <g transform="translate(16 268)">
       <rect x="0" y="0" width="608" height="142" rx="10" fill="#0B0F0D" stroke="#24352C" stroke-width="1.2"/>
-      <line x1="304" y1="10" x2="304" y2="92" stroke="#1C2821" stroke-width="1"/>
+      <line x1="304" y1="10" x2="304" y2="132" stroke="#1C2821" stroke-width="1"/>
       <line x1="12" y1="47" x2="596" y2="47" stroke="#1C2821" stroke-width="1"/>
       <line x1="12" y1="95" x2="596" y2="95" stroke="#1C2821" stroke-width="1"/>
 
@@ -230,10 +230,15 @@
       <text x="332" y="76" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">#61</text>
       <text x="368" y="76" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">目标 LUFS + 真峰值 &amp; 未削波 IPC</text>
 
-      <!-- Row 3 Full: #64 -->
-      <circle cx="16" cy="119" r="4.5" fill="#E5A93B"/>
+      <!-- Row 3 Left: #64 -->
+      <circle cx="16" cy="119" r="4.5" fill="#6FA868"/>
       <text x="28" y="124" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">#64</text>
-      <text x="64" y="124" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">音轨级效果链 · .ove 持久化 · 逐轨子混音 · Worker 降级 · 7 C ABI</text>
+      <text x="64" y="124" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">音轨级效果链 · 子混音 · 7 ABI</text>
+
+      <!-- Row 3 Right: #68 -->
+      <circle cx="320" cy="119" r="4.5" fill="#6FA868"/>
+      <text x="332" y="124" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">#68</text>
+      <text x="368" y="124" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">片段音频关键帧 · IPC 降级 · E2E</text>
     </g>
 
     <!-- Col 5 Engine CI Card: 3 CI PRs (#56, #57, #58) -->

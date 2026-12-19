@@ -2,7 +2,7 @@
 
 - **所属仓库**：[OakVideoEditorCommunity/oak-editor](https://github.com/OakVideoEditorCommunity/oak-editor)（原仓库 [oak PR #103](https://github.com/OakVideoEditorCommunity/oak/pull/103) 因上游迁移至 `oak-editor` 而关闭并重开）
 - **关联 Issue / 联动 PR**：[oak-editor #8](https://github.com/OakVideoEditorCommunity/oak-editor/issues/8) / [Oak #100](https://github.com/OakVideoEditorCommunity/oak/issues/100)（由本人提出）· 引擎前置 [quercus-engine PR #52](../09-quercus-pr52-audio-track-solo/README.md)、[PR #53](../10-quercus-pr53-audio-e2e-regression/README.md)、[PR #59](../19-quercus-pr59-pts-overflow-ofx-message-v1/README.md)、[PR #60](../20-quercus-pr60-audio-effect-nodes/README.md)、[PR #61](../21-quercus-pr61-audio-loudness-normalization/README.md)
-- **提交 PR**：[oak-editor PR #3](https://github.com/OakVideoEditorCommunity/oak-editor/pull/3)（🔄 Open，待合入；初提于 `2026-12-06`，`2026-12-12` 迁移至 `oak-editor`）
+- **提交 PR**：[oak-editor PR #3](https://github.com/OakVideoEditorCommunity/oak-editor/pull/3)（✅ 已合并于 `2026-12-18`，merge commit `2e20661fb`；初提于 `2026-12-06`，`2026-12-12` 迁移至 `oak-editor`）
 - **改动规模**：`16 files changed, +903 / -397`
 - **提交 Commit**：
   - `e14fcea68` `feat(timeline): wire audio track solo toggle and update quercus-engine (#100)`
@@ -71,4 +71,4 @@ TimelineView::render
 - `cargo test -p oak-app --locked --lib -- timeline_view::tests --test-threads=1`：通过（含 `mark_solo_silenced_targets_only_unsoloed_audio_tracks` 与 `audio_solo_toggle_click_emits_request`）
 - `cargo test -p oak-app --locked --lib -- oakui::mock::tests --test-threads=1`：`29 passed; 0 failed`
 - `cargo test -p oak-app --locked --lib -- oakui::ofx::tests --test-threads=1`：`17 passed; 0 failed`
-- 迁移至 `oak-editor#3` 并更新至 `eec9d68` + 8 语言音频节点翻译后，等待维护者合入。
+- 迁移至 `oak-editor#3` 并更新至 `eec9d68` + 8 语言音频节点翻译后，已于 `2026-12-18` 正式合入 `oak-editor` 主干（merge commit `2e20661fb`）。

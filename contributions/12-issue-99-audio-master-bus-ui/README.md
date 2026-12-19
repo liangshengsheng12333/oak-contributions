@@ -1,14 +1,15 @@
 # Issue #99 / oak-editor #9: Master-Bus Full Audio Effect Chain Controls in Audio Properties UI
 
 - **所属仓库**：[OakVideoEditorCommunity/oak-editor](https://github.com/OakVideoEditorCommunity/oak-editor)（原仓库 [oak PR #104](https://github.com/OakVideoEditorCommunity/oak/pull/104) 因上游迁移至 `oak-editor` 而关闭并重开）
-- **关联 Issue / 联动 PR**：[oak-editor #9](https://github.com/OakVideoEditorCommunity/oak-editor/issues/9) / [Oak #99](https://github.com/OakVideoEditorCommunity/oak/issues/99)（由本人提出）· 建议在 [oak-editor PR #3](../11-issue-100-timeline-audio-solo-ui/README.md) 后合入并统一 rebase
-- **提交 PR**：[oak-editor PR #4](https://github.com/OakVideoEditorCommunity/oak-editor/pull/4)（🔄 Open，待合入；初提于 `2026-12-07`，`2026-12-12` 迁移至 `oak-editor`，`2026-12-18` 完成最新审校修复）
-- **改动规模**：`16 files changed, +2271 / -1006`
+- **关联 Issue / 联动 PR**：[oak-editor #9](https://github.com/OakVideoEditorCommunity/oak-editor/issues/9) / [Oak #99](https://github.com/OakVideoEditorCommunity/oak/issues/99)（由本人提出）· 前置 [oak-editor PR #3](../11-issue-100-timeline-audio-solo-ui/README.md) 已合并，本分支已通过 `1cc14f6f8` 同步 `upstream/main`
+- **提交 PR**：[oak-editor PR #4](https://github.com/OakVideoEditorCommunity/oak-editor/pull/4)（🔄 Open，待合入；初提于 `2026-12-07`，`2026-12-12` 迁移至 `oak-editor`，`2026-12-18` 完成最新审校修复与主干同步）
+- **改动规模**：`16 files changed, +2252 / -994`
 - **提交 Commit**：
   - `714b0b093` `feat(audio): expose full master-bus effect chain in Audio Properties (#99)`
   - `fec652fb3` `fix(audio): address PR #4 review feedback on rollback, tests, and cleanup`
   - `f07ccd6e6` `style(audio): bind master-bus click listeners to locals for stable rustfmt`
   - `eaa53b7cb` `fix(audio): preserve untouched and bypassed clip effects in Audio Properties`
+  - `1cc14f6f8` `Merge upstream/main into feat/audio-master-bus-ui-99`
 - **补丁文件**：[audio-master-bus-ui.patch](audio-master-bus-ui.patch)
 
 ---
@@ -53,7 +54,7 @@ AudioPropertiesContent (dialogs/audio.rs)
 | 分类 | 关键文件 | 变更统计 |
 | :--- | :--- | :---: |
 | 对话框与模态提交 | `dialogs/audio.rs` (`+947/-871`), `dialogs/tests.rs` (`+302`), `app/modal.rs` (`+3/-71`), `app/dialogs.rs` (`+3/-3`), `app/tests.rs` (`+369`) | `+1624 / -945` |
-| 引擎事务与控件 | `oakui/real.rs` (`+483/-44`), `oakui/engine.rs` (`+104/-11`), `oakui/component/controls.rs` (`+20/-6`) | `+607 / -61` |
+| 引擎事务与控件 | `oakui/real.rs` (`+464/-32`), `oakui/engine.rs` (`+104/-11`), `oakui/component/controls.rs` (`+20/-6`) | `+588 / -49` |
 | 国际化 | `assets/i18n/{de,en-US,es,fr,ja,pt,ru,zh-CN}.yaml`（8 文件，每文件 `+5`） | `+40 / -0` |
 
 ---

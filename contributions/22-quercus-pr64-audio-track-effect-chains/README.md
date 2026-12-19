@@ -2,12 +2,13 @@
 
 - **所属仓库**：[OakVideoEditorCommunity/quercus-engine](https://github.com/OakVideoEditorCommunity/quercus-engine)
 - **关联 Issue**：[quercus-engine #49](https://github.com/OakVideoEditorCommunity/quercus-engine/issues/49)（由本人提出）
-- **提交 PR**：[quercus-engine PR #64](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/64)（🔄 Open，待合入；初提于 `2026-12-15`）
+- **提交 PR**：[quercus-engine PR #64](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/64)（✅ 已合并于 `2026-12-18` UTC / 北京时间 `2026-12-19 01:07`，merge commit `92c92d60`；初提于 `2026-12-15`）
 - **改动规模**：`29 files changed, +3925 / -219`
 - **提交 Commit**：
   - `b3549cf25` `feat(audio): add track-level audio effect chains (#49)`
   - `ad6835f02` `fix(audio): borrow track effect queries under lock and validate XML IDs`
   - `81db97f2f` `Merge origin/main into feat/audio-track-effects-49`
+  - `047b81b61` `Merge origin/main into feat/audio-track-effects-49`
 - **补丁文件**：[audio-track-effect-chains.patch](audio-track-effect-chains.patch)
 
 ---
