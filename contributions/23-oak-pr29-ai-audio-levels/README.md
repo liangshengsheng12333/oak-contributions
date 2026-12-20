@@ -2,7 +2,7 @@
 
 - **所属仓库**：[OakVideoEditorCommunity/oak-editor](https://github.com/OakVideoEditorCommunity/oak-editor)
 - **关联 Issue**：[oak-editor #7](https://github.com/OakVideoEditorCommunity/oak-editor/issues/7) / [Oak #101](https://github.com/OakVideoEditorCommunity/oak/issues/101)（由本人提出）
-- **提交 PR**：[oak-editor PR #29](https://github.com/OakVideoEditorCommunity/oak-editor/pull/29)（🔄 Open，待合入；初提于 `2026-12-16`，`2026-12-18` 完成流式分块防 OOM 加固）
+- **提交 PR**：[oak-editor PR #29](https://github.com/OakVideoEditorCommunity/oak-editor/pull/29)（✅ 已合并于 `2026-12-19` UTC / 北京时间 `2026-12-19 19:00`，merge commit `8276eab0`；初提于 `2026-12-16`，`2026-12-18` 完成流式分块防 OOM 加固）
 - **改动规模**：`13 files changed, +1622 / -110`
 - **提交 Commit**：
   - `46240c6b3` `feat(ai): implement render.get_audio_levels via task::render_audio (#7)`

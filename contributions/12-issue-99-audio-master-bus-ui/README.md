@@ -1,8 +1,8 @@
 # Issue #99 / oak-editor #9: Master-Bus Full Audio Effect Chain Controls in Audio Properties UI
 
 - **所属仓库**：[OakVideoEditorCommunity/oak-editor](https://github.com/OakVideoEditorCommunity/oak-editor)（原仓库 [oak PR #104](https://github.com/OakVideoEditorCommunity/oak/pull/104) 因上游迁移至 `oak-editor` 而关闭并重开）
-- **关联 Issue / 联动 PR**：[oak-editor #9](https://github.com/OakVideoEditorCommunity/oak-editor/issues/9) / [Oak #99](https://github.com/OakVideoEditorCommunity/oak/issues/99)（由本人提出）· 前置 [oak-editor PR #3](../11-issue-100-timeline-audio-solo-ui/README.md) 已合并，本分支已通过 `1cc14f6f8` 同步 `upstream/main`
-- **提交 PR**：[oak-editor PR #4](https://github.com/OakVideoEditorCommunity/oak-editor/pull/4)（🔄 Open，待合入；初提于 `2026-12-07`，`2026-12-12` 迁移至 `oak-editor`，`2026-12-18` 完成最新审校修复与主干同步）
+- **关联 Issue / 联动 PR**：[oak-editor #9](https://github.com/OakVideoEditorCommunity/oak-editor/issues/9) / [Oak #99](https://github.com/OakVideoEditorCommunity/oak/issues/99)（由本人提出）· 前置 [oak-editor PR #3](../11-issue-100-timeline-audio-solo-ui/README.md) 已合并，本分支同步 `upstream/main` 后于同日合入主干
+- **提交 PR**：[oak-editor PR #4](https://github.com/OakVideoEditorCommunity/oak-editor/pull/4)（✅ 已合并于 `2026-12-19` UTC / 北京时间 `2026-12-19 19:00`，merge commit `94d88c27`；初提于 `2026-12-07`，`2026-12-12` 迁移至 `oak-editor`）
 - **改动规模**：`16 files changed, +2252 / -994`
 - **提交 Commit**：
   - `714b0b093` `feat(audio): expose full master-bus effect chain in Audio Properties (#99)`
@@ -10,6 +10,7 @@
   - `f07ccd6e6` `style(audio): bind master-bus click listeners to locals for stable rustfmt`
   - `eaa53b7cb` `fix(audio): preserve untouched and bypassed clip effects in Audio Properties`
   - `1cc14f6f8` `Merge upstream/main into feat/audio-master-bus-ui-99`
+  - `ec790343f` `Merge upstream/main into feat/audio-master-bus-ui-99`
 - **补丁文件**：[audio-master-bus-ui.patch](audio-master-bus-ui.patch)
 
 ---
