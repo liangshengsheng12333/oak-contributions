@@ -1,0 +1,928 @@
+From ded44d1dc49fbad1ed4cc7009ae296596f541423 Mon Sep 17 00:00:00 2001
+From: liangshengsheng12333
+ <337343742+liangshengsheng12333@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 17:49:14 +0800
+Subject: [PATCH] Add homepage screenshot showcase, download UX, community
+ links, and bilingual SEO
+
+---
+ README.md            |   2 +-
+ main.go              |  19 ++-
+ main_test.go         | 111 ++++++++++++++++-
+ releases.go          |  20 +++
+ web/demo.html        |   2 +-
+ web/index.html       |  33 +++--
+ web/intro.html       |  20 ++-
+ web/static/icons.svg |  11 ++
+ web/static/site.css  | 281 +++++++++++++++++++++++++++++++++++++++----
+ web/static/site.js   | 126 +++++++++++++++++++
+ 10 files changed, 581 insertions(+), 44 deletions(-)
+
+diff --git a/README.md b/README.md
+index fb18406..56bed14 100644
+--- a/README.md
++++ b/README.md
+@@ -36,7 +36,7 @@ Compose 启动 website 和 PostgreSQL 16。宿主机的 3000 与 8081 均映射
+ | APP__GITHUB__TOKEN | 可选，提升公开版本查询额度 |
+ | APP__R2__* | 配合数据库使用，配置 HTTPS 端点、桶、区域和访问密钥后启用镜像与附件存储 |
+ | APP__SMTP__* | 可选，反馈提交后发送通知，465 使用隐式 TLS，其他端口使用 STARTTLS |
+-| APP__SERVER__PUBLIC_URL | 邮件中的附件链接前缀 |
++| APP__SERVER__PUBLIC_URL | 邮件附件链接及公开页面 canonical / Open Graph 的站点前缀（须为无查询串的 http/https 根地址） |
+ | APP__DOCS__HTML_DIR | 可选，挂载预构建 HTML 目录，支持 versions.json 和旧式 zh、en 目录 |
+ 
+ 未启用 R2 时，附件保存在 APP__DATA_DIR，容器默认使用 site-data 卷。请在切换存储前迁移附件。附件直链包含报告 UUID，持有链接的人可读取文件，请勿公开分享。
+diff --git a/main.go b/main.go
+index 6f9c863..a01c7b3 100644
+--- a/main.go
++++ b/main.go
+@@ -54,6 +54,16 @@ func releaseRepoURL() string {
+ 	return repoURL(env("GITHUB__OWNER", "OakVideoEditorCommunity"), env("GITHUB__REPO", "oak"))
+ }
+ 
++func publicURL() string {
++	const fallback = "https://www.oakvideoeditor.org"
++	raw := strings.TrimSpace(env("SERVER__PUBLIC_URL", fallback))
++	u, err := url.Parse(raw)
++	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
++		return fallback
++	}
++	return strings.TrimRight(u.String(), "/")
++}
++
+ func routes() http.Handler {
+ 	m := http.NewServeMux()
+ 	assets, _ := fs.Sub(files, "web/static")
+@@ -88,6 +98,7 @@ func routes() http.Handler {
+ 				if len(list) > 0 {
+ 					current = list[0]
+ 				}
++				canonPath := path
+ 				if v := r.PathValue("version"); v != "" {
+ 					found := false
+ 					for _, rel := range list {
+@@ -101,20 +112,26 @@ func routes() http.Handler {
+ 						http.NotFound(w, r)
+ 						return
+ 					}
++					canonPath = "/releases/" + url.PathEscape(current.Tag)
+ 					path = "/download"
+ 				}
+ 				alt := "/en"
++				siteURL := publicURL()
++				zhURL := siteURL + canonPath
++				enURL := siteURL + "/en" + canonPath
++				canonicalURL := zhURL
+ 				if base == "/en" {
+ 					alt = ""
++					canonicalURL = enURL
+ 				}
+ 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+ 				if err := pages.ExecuteTemplate(w, "index.html", object{
+ 					"Shots": []string{"Summit", "Forest", "Sunrise", "Glacier"},
+ 					"EN":    base == "/en", "Base": base, "Alt": alt + strings.TrimPrefix(r.URL.Path, base),
+ 					"Path": path, "Release": current, "List": list,
++					"CanonicalURL": canonicalURL, "ZhURL": zhURL, "EnURL": enURL, "OGImage": siteURL + "/static/editor.png",
+ 					"Repo": editorRepoURL(), "ReleaseRepo": releaseRepoURL(),
+ 				}); err != nil {
+-
+ 					log.Print(err)
+ 				}
+ 			})
+diff --git a/main_test.go b/main_test.go
+index 2f6ad80..f29f72b 100644
+--- a/main_test.go
++++ b/main_test.go
+@@ -22,6 +22,7 @@ func site(t *testing.T) http.Handler {
+ 	t.Setenv("APP__DATA_DIR", t.TempDir())
+ 	t.Setenv("APP__ADMIN__TOKEN", "test-only")
+ 	t.Setenv("APP__SMTP__HOST", "")
++	t.Setenv("APP__SERVER__PUBLIC_URL", "")
+ 	data, err := files.ReadFile("releases.json")
+ 	if err != nil {
+ 		t.Fatal(err)
+@@ -59,25 +60,79 @@ func TestPages(t *testing.T) {
+ 	for _, want := range []string{
+ 		"https://github.com/OakVideoEditorCommunity/oak-editor",
+ 		"https://github.com/OakVideoEditorCommunity/oak-editor/blob/main/CONTRIBUTING.md",
++		`<img src="/static/editor.png"`,
++		`href="mailto:dev@oakvideoeditor.org"`,
++		`href="https://t.me/oakvideoeditor"`,
++		`href="https://www.facebook.com/groups/oakvideoeditor/"`,
++		`<link rel="canonical" href="https://www.oakvideoeditor.org/">`,
++		`<link rel="alternate" hreflang="zh-CN" href="https://www.oakvideoeditor.org/">`,
++		`<link rel="alternate" hreflang="en" href="https://www.oakvideoeditor.org/en/">`,
++		`<link rel="alternate" hreflang="x-default" href="https://www.oakvideoeditor.org/">`,
++		`<meta property="og:image" content="https://www.oakvideoeditor.org/static/editor.png">`,
+ 	} {
+ 		if !strings.Contains(home, want) {
+ 			t.Errorf("home missing %q", want)
+ 		}
+ 	}
++	if strings.Contains(home, `content="noindex"`) {
++		t.Error("home should not be noindex")
++	}
++	enHome := get(h, "/en/").Body.String()
++	for _, want := range []string{
++		`<link rel="canonical" href="https://www.oakvideoeditor.org/en/">`,
++		`<link rel="alternate" hreflang="zh-CN" href="https://www.oakvideoeditor.org/">`,
++		`<link rel="alternate" hreflang="en" href="https://www.oakvideoeditor.org/en/">`,
++	} {
++		if !strings.Contains(enHome, want) {
++			t.Errorf("en home missing %q", want)
++		}
++	}
+ 	download := get(h, "/download").Body.String()
+-	if !strings.Contains(download, "https://github.com/OakVideoEditorCommunity/oak/releases/tag/") {
+-		t.Error("download page missing release repo tag link")
++	for _, want := range []string{
++		"https://github.com/OakVideoEditorCommunity/oak/releases/tag/",
++		`data-platform="windows"`,
++		`data-arch="x86_64"`,
++		`data-asset-id="`,
++		`<span class="tag arch">x86_64</span>`,
++		`<span class="tag arch">ARM64</span>`,
++		`<span class="tag ext">.exe</span>`,
++		`<span class="tag ext">.dmg</span>`,
++		`<span class="tag ext">.AppImage</span>`,
++		`<span class="tag ext">.pkg.tar.zst</span>`,
++		`<link rel="alternate" hreflang="en" href="https://www.oakvideoeditor.org/en/download">`,
++		`<meta property="og:image" content="https://www.oakvideoeditor.org/static/editor.png">`,
++	} {
++		if !strings.Contains(download, want) {
++			t.Errorf("download page missing %q", want)
++		}
++	}
++	relTag := catalog.Load().Releases[0].Tag
++	relPage := get(h, "/en/releases/"+relTag).Body.String()
++	for _, want := range []string{
++		`<link rel="canonical" href="https://www.oakvideoeditor.org/en/releases/` + relTag + `">`,
++		`<link rel="alternate" hreflang="zh-CN" href="https://www.oakvideoeditor.org/releases/` + relTag + `">`,
++		`<link rel="alternate" hreflang="en" href="https://www.oakvideoeditor.org/en/releases/` + relTag + `">`,
++	} {
++		if !strings.Contains(relPage, want) {
++			t.Errorf("release page missing %q", want)
++		}
+ 	}
+ 	adminHTML := get(h, "/admin").Body.String()
+-	if strings.Contains(adminHTML, `name="token"`) || !strings.Contains(adminHTML, `id="admin-token"`) || !strings.Contains(adminHTML, `method="post"`) {
+-		t.Error("unsafe admin form")
++	if strings.Contains(adminHTML, `name="token"`) || !strings.Contains(adminHTML, `id="admin-token"`) || !strings.Contains(adminHTML, `method="post"`) || !strings.Contains(adminHTML, `<meta name="robots" content="noindex">`) {
++		t.Error("unsafe admin form or missing noindex")
++	}
++	if strings.Contains(adminHTML, `hreflang=`) || strings.Contains(adminHTML, `og:image`) {
++		t.Error("admin page should not expose public SEO tags")
+ 	}
+ 	reportHTML := get(h, "/bug-report").Body.String()
+-	for _, want := range []string{`method="post"`, `action="/api/v1/bug-reports"`, `enctype="multipart/form-data"`, `maxlength="255"`} {
++	for _, want := range []string{`method="post"`, `action="/api/v1/bug-reports"`, `enctype="multipart/form-data"`, `maxlength="255"`, `<meta name="robots" content="noindex">`} {
+ 		if !strings.Contains(reportHTML, want) {
+ 			t.Errorf("bug-report form missing %q", want)
+ 		}
+ 	}
++	if strings.Contains(reportHTML, `hreflang=`) || strings.Contains(reportHTML, `og:image`) {
++		t.Error("bug-report page should not expose public SEO tags")
++	}
+ 	if get(h, "/releases/missing").Code != 404 {
+ 		t.Fatal("unknown release")
+ 	}
+@@ -87,6 +142,45 @@ func TestPages(t *testing.T) {
+ 	}
+ }
+ 
++func TestAssetHelpers(t *testing.T) {
++	cases := []struct {
++		asset Asset
++		arch  string
++		ext   string
++	}{
++		{Asset{Arch: "arm64", Filename: "Oak-macOS-arm64.dmg"}, "ARM64", ".dmg"},
++		{Asset{Arch: "x86_64", Filename: "oak-editor_0.5.2_x86_64.AppImage"}, "x86_64", ".AppImage"},
++		{Asset{Arch: "x86_64", Filename: "oak-editor-0.5.2-1-x86_64.pkg.tar.zst"}, "x86_64", ".pkg.tar.zst"},
++		{Asset{Arch: "", Filename: "oak-editor_0.5.2_x64-setup.exe"}, "", ".exe"},
++		{Asset{Arch: "", Filename: "readme.txt"}, "", ""},
++	}
++	for _, tc := range cases {
++		if got := tc.asset.ArchLabel(); got != tc.arch {
++			t.Errorf("ArchLabel(%q) = %q, want %q", tc.asset.Arch, got, tc.arch)
++		}
++		if got := tc.asset.Ext(); got != tc.ext {
++			t.Errorf("Ext(%q) = %q, want %q", tc.asset.Filename, got, tc.ext)
++		}
++	}
++}
++
++func TestPublicURL(t *testing.T) {
++	for _, tc := range []struct{ raw, want string }{
++		{"", "https://www.oakvideoeditor.org"},
++		{"https://oak.example.org/", "https://oak.example.org"},
++		{"http://localhost:8080/oak/", "http://localhost:8080/oak"},
++		{"javascript:alert(1)", "https://www.oakvideoeditor.org"},
++		{"https://user:pass@oak.example.org", "https://www.oakvideoeditor.org"},
++		{"https://oak.example.org/?a=1", "https://www.oakvideoeditor.org"},
++		{"https://oak.example.org/#frag", "https://www.oakvideoeditor.org"},
++	} {
++		t.Setenv("APP__SERVER__PUBLIC_URL", tc.raw)
++		if got := publicURL(); got != tc.want {
++			t.Errorf("publicURL(%q) = %q, want %q", tc.raw, got, tc.want)
++		}
++	}
++}
++
+ func TestIcons(t *testing.T) {
+ 	svg, err := files.ReadFile("web/static/icons.svg")
+ 	if err != nil {
+@@ -432,9 +526,14 @@ func TestPostgres(t *testing.T) {
+ 	if len(catalog.Load().Releases) != 0 {
+ 		t.Error("all-removed database fell back to stale snapshot")
+ 	}
+-	if get(h, "/").Code != 200 || get(h, "/download").Code != 200 || get(h, "/api/v1/update/latest").Code != 404 {
++	emptyDownload := get(h, "/download")
++	if get(h, "/").Code != 200 || emptyDownload.Code != 200 || get(h, "/api/v1/update/latest").Code != 404 {
+ 		t.Error("empty catalog handling failed")
+ 	}
++	emptyBody := emptyDownload.Body.String()
++	if !strings.Contains(emptyBody, "OakVideoEditorCommunity/oak/releases") || !strings.Contains(emptyBody, "</html>") || strings.Contains(emptyBody, `class="package"`) {
++		t.Error("empty download page did not render fallback state cleanly")
++	}
+ 	if err := publish(data); err != nil {
+ 		t.Fatal(err)
+ 	}
+diff --git a/releases.go b/releases.go
+index 6d68f5c..32dc38d 100644
+--- a/releases.go
++++ b/releases.go
+@@ -45,6 +45,26 @@ func (a Asset) Label() string {
+ 	}[a.Platform]
+ }
+ 
++func (a Asset) ArchLabel() string {
++	switch strings.ToLower(a.Arch) {
++	case "arm64", "aarch64":
++		return "ARM64"
++	case "x86_64", "amd64", "x64":
++		return "x86_64"
++	default:
++		return a.Arch
++	}
++}
++
++func (a Asset) Ext() string {
++	for _, f := range formats {
++		if len(a.Filename) >= len(f.ext) && strings.EqualFold(a.Filename[len(a.Filename)-len(f.ext):], f.ext) {
++			return a.Filename[len(a.Filename)-len(f.ext):]
++		}
++	}
++	return ""
++}
++
+ func (a Asset) MB() string               { return fmt.Sprintf("%.1f MB", float64(a.Size)/1e6) }
+ func (r Release) matches(id string) bool { return id == r.ID || id == r.Tag || id == r.Version }
+ 
+diff --git a/web/demo.html b/web/demo.html
+index d6d434e..1668321 100644
+--- a/web/demo.html
++++ b/web/demo.html
+@@ -16,5 +16,5 @@
+ <div class="timeline"><div class="toolbar">{{template "i" "mouse-pointer-2"}}{{template "i" "scissors"}}{{template "i" "magnet"}}{{template "i" "layers"}}<span>Alpine Journey</span>{{template "i" "zoom-in"}}</div>
+ <div class="tracks"><div>V1<br>A1</div><div class="strip">{{range $i,$s:=.Shots}}<button data-shot="{{$i}}"><span class="shot s{{$i}}"></span>{{$s}}.mov</button>{{end}}<div class="wave"></div><b id="cursor"></b></div></div></div>
+ </div>
+-<figcaption>{{if .EN}}Interactive concept · Select a shot<span> or adjust the color</span>{{else}}交互示意 · 点击素材切换镜头<span>，拖动滑块调色</span>{{end}} <a href="/static/editor.png" target="_blank" rel="noopener">{{if .EN}}See actual screenshot{{else}}查看实机截图{{end}} ↗</a></figcaption>
++<figcaption>{{if .EN}}Interactive concept · Select a shot<span> or adjust the color</span>{{else}}交互示意 · 点击素材切换镜头<span>，拖动滑块调色</span>{{end}} <a href="#screenshot">{{if .EN}}See actual screenshot{{else}}查看实机截图{{end}} ↓</a></figcaption>
+ </figure>{{end}}
+diff --git a/web/index.html b/web/index.html
+index ec20411..e5a9bad 100644
+--- a/web/index.html
++++ b/web/index.html
+@@ -4,10 +4,21 @@
+ <!doctype html>
+ <html lang="{{if .EN}}en{{else}}zh-CN{{end}}">
+ <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+-<title>{{if eq .Path "/download"}}{{if .EN}}Download{{else}}下载{{end}} {{.Release.Tag}} · {{end}}Oak Video Editor · {{if .EN}}Open-source video editing{{else}}开源视频剪辑软件{{end}}</title>
++<title>{{if eq .Path "/download"}}{{if .EN}}Download{{else}}下载{{end}}{{if .Release.Tag}} {{.Release.Tag}}{{end}} · {{end}}Oak Video Editor · {{if .EN}}Open-source video editing{{else}}开源视频剪辑软件{{end}}</title>
+ <meta name="theme-color" content="#081514">
+-{{if or (eq .Path "/admin") (eq .Path "/bug-report")}}<meta name="robots" content="noindex">{{end}}
+ <meta name="description" content="{{if .EN}}Explore Oak, an open-source desktop video editor with proxy editing, OpenFX, OCIO and timeline interchange.{{else}}了解 Oak 开源桌面视频编辑器的多轨剪辑、代理工作流、OpenFX 插件和 OCIO 色彩管理，下载 Windows、macOS 和 Linux 版本。{{end}}">
++{{if or (eq .Path "/admin") (eq .Path "/bug-report")}}<meta name="robots" content="noindex">{{else}}<link rel="canonical" href="{{.CanonicalURL}}">
++<link rel="alternate" hreflang="zh-CN" href="{{.ZhURL}}">
++<link rel="alternate" hreflang="en" href="{{.EnURL}}">
++<link rel="alternate" hreflang="x-default" href="{{.ZhURL}}">
++<meta property="og:type" content="website">
++<meta property="og:site_name" content="Oak Video Editor">
++<meta property="og:url" content="{{.CanonicalURL}}">
++<meta property="og:title" content="{{if eq .Path "/download"}}{{if .EN}}Download{{else}}下载{{end}}{{if .Release.Tag}} {{.Release.Tag}}{{end}} · {{end}}Oak Video Editor · {{if .EN}}Open-source video editing{{else}}开源视频剪辑软件{{end}}">
++<meta property="og:description" content="{{if .EN}}Explore Oak, an open-source desktop video editor with proxy editing, OpenFX, OCIO and timeline interchange.{{else}}了解 Oak 开源桌面视频编辑器的多轨剪辑、代理工作流、OpenFX 插件和 OCIO 色彩管理，下载 Windows、macOS 和 Linux 版本。{{end}}">
++<meta property="og:image" content="{{.OGImage}}">
++<meta property="og:locale" content="{{if .EN}}en_US{{else}}zh_CN{{end}}">
++<meta name="twitter:card" content="summary_large_image">{{end}}
+ <link rel="icon" href="/static/oak.svg"><link rel="stylesheet" href="/static/site.css"><script defer src="/static/site.js"></script></head>
+ <body>
+ <header>{{template "brand" .}}
+@@ -19,21 +30,25 @@
+ {{if .Release.Tag}}<a class="badge" href="{{.Base}}/releases/{{.Release.Tag}}"><b></b>{{.Release.Tag}} <span></span>{{if .EN}}Release notes{{else}}查看更新{{end}}{{template "i" "chevron-right"}}</a>{{end}}
+ <h1>Oak Video Editor</h1>
+ <p>{{if .EN}}Free, open-source video editing for Windows, macOS and Linux.{{else}}自由开源的跨平台视频编辑器，<wbr>专注每一帧的创作。{{end}}</p>
+-<div class="actions"><a class="btn primary" href="{{.Base}}/download">{{template "i" "download"}}{{if .EN}}Download Oak{{else}}免费下载{{end}}</a><a class="btn" href="{{.Repo}}">{{template "git"}}GitHub{{template "i" "arrow-up-right"}}</a></div>
++<div class="actions"><a class="btn primary" href="{{.Base}}/download">{{template "i" "download"}}{{if .EN}}Download Oak{{else}}免费下载{{end}}</a><a class="btn" href="{{.Repo}}" target="_blank" rel="noopener">{{template "git"}}GitHub{{template "i" "arrow-up-right"}}</a></div>
+ </section>
+ {{template "demo" .}}
+ {{template "intro" .}}
+ {{else if eq .Path "/download"}}
+ <section class="page"><h1>{{if .EN}}Download Oak{{else}}下载 Oak{{end}}</h1>
+-{{if .Release.Tag}}<div class="row"><select id="version" aria-label="Version">{{range .List}}<option value="{{$.Base}}/releases/{{.Tag}}" {{if eq $.Release.ID .ID}}selected{{end}}>{{.Tag}}</option>{{end}}</select>{{.Release.Date.Format "2006-01-02"}} <a href="{{.ReleaseRepo}}/releases/tag/{{.Release.Tag}}">GitHub ↗</a></div>{{end}}
+-{{if .Release.Pre}}<p>{{if .EN}}Preview build. Back up your projects before testing.{{else}}这是预览版本，试用前请备份工程。{{end}}</p>{{end}}
+-<div class="panel">{{range .Release.Assets}}
+-<a class="package" href="/api/v1/releases/{{$.Release.ID}}/download?asset_id={{.ID}}"><strong>{{.Label}}</strong><span>{{.Filename}}</span><small>{{.MB}}</small>{{template "i" "download"}}</a>{{end}}</div>
+-<h2>{{if .EN}}Release notes{{else}}更新说明{{end}}</h2><div class="notes">{{markdown .Release.Notes}}</div></section>
++{{if .List}}
++{{if .Release.Tag}}<div class="row"><select id="version" aria-label="{{if .EN}}Version{{else}}版本{{end}}">{{range .List}}<option value="{{$.Base}}/releases/{{.Tag}}" {{if eq $.Release.ID .ID}}selected{{end}}>{{.Tag}}</option>{{end}}</select><span class="meta-date">{{.Release.Date.Format "2006-01-02"}}</span><span class="dl-total" id="dl-total" hidden></span><a href="{{.ReleaseRepo}}/releases/tag/{{.Release.Tag}}" target="_blank" rel="noopener">GitHub ↗</a></div>{{end}}
++{{if .Release.Pre}}<p class="notice">{{if .EN}}Preview build. Back up your projects before testing.{{else}}这是预览版本，试用前请备份工程。{{end}}</p>{{end}}
++<div class="panel packages">{{range .Release.Assets}}
++<a class="package" href="/api/v1/releases/{{$.Release.ID}}/download?asset_id={{.ID}}" data-platform="{{.Platform}}" data-arch="{{.Arch}}" data-asset-id="{{.ID}}"><div class="pkg-main"><div class="pkg-head"><strong>{{.Label}}</strong>{{if .ArchLabel}}<span class="tag arch">{{.ArchLabel}}</span>{{end}}{{if .Ext}}<span class="tag ext">{{.Ext}}</span>{{end}}</div><span class="pkg-file">{{.Filename}}</span></div><div class="pkg-meta"><small class="pkg-count" hidden></small><small class="pkg-size">{{.MB}}</small>{{template "i" "download"}}</div></a>{{end}}</div>
++<h2>{{if .EN}}Release notes{{else}}更新说明{{end}}</h2><div class="notes">{{markdown .Release.Notes}}</div>
++{{else}}
++<div class="panel empty-state"><p>{{if .EN}}No release packages are currently available. Visit GitHub Releases to check for the latest builds.{{else}}当前暂无可下载的安装包，请稍后重试或前往 GitHub Releases 查看最新构建。{{end}}</p><a class="btn small" href="{{.ReleaseRepo}}/releases" target="_blank" rel="noopener">GitHub Releases ↗</a></div>
++{{end}}</section>
+ {{else if eq .Path "/bug-report"}}
+ <section class="page"><h1>{{if .EN}}Report a bug{{else}}反馈问题{{end}}</h1><p>{{if .EN}}Remove private information from attachments before uploading.{{else}}请在上传前移除附件中的个人信息。{{end}}</p>
+ <form id="report" class="panel" method="post" action="/api/v1/bug-reports" enctype="multipart/form-data"><label>{{if .EN}}Title{{else}}问题标题{{end}}<input required name="title" maxlength="255"></label><label>{{if .EN}}Version{{else}}软件版本{{end}}<input required name="version" maxlength="255" placeholder="{{.Release.Tag}}"></label><label>{{if .EN}}Steps to reproduce, expected and actual results{{else}}复现步骤、预期结果和实际表现{{end}}<textarea rows="6" name="content" maxlength="65536" required></textarea></label><label>{{if .EN}}Email (optional){{else}}邮箱（选填）{{end}}<input type="email" name="email" maxlength="255"></label><label>{{if .EN}}Screenshot{{else}}截图{{end}} ≤ 10 MB<input type="file" name="screenshot" accept="image/*"></label><label>{{if .EN}}Log{{else}}日志{{end}} ≤ 10 MB<input type="file" name="log"></label><button class="btn primary">{{if .EN}}Submit{{else}}提交反馈{{end}}</button><output></output></form></section>
+ {{else}}
+ <section class="page"><h1>Oak Admin</h1><form class="panel" id="admin" method="post"><input id="admin-token" type="password" autocomplete="off" placeholder="Admin token" required><button class="btn">Reports</button> <button class="btn" value="sync">Sync releases</button> <button class="btn" value="status">Status</button><div class="results" aria-live="polite"></div></form></section>
+ {{end}}</main>
+-<footer>{{template "brand" .}}<small>© Oak Video Editor Community</small><a href="{{.Base}}/bug-report">{{if .EN}}Report a bug{{else}}问题反馈{{end}}</a><a href="{{.Repo}}">GitHub ↗</a></footer></body></html>
++<footer>{{template "brand" .}}<small>© Oak Video Editor Community</small><div class="foot-links"><a href="{{.Base}}/bug-report">{{if .EN}}Report a bug{{else}}问题反馈{{end}}</a><a href="mailto:dev@oakvideoeditor.org">{{if .EN}}Mailing List{{else}}邮件列表{{end}}</a><a href="https://t.me/oakvideoeditor" target="_blank" rel="noopener">Telegram ↗</a><a href="https://www.facebook.com/groups/oakvideoeditor/" target="_blank" rel="noopener">Facebook ↗</a><a href="{{.Repo}}" target="_blank" rel="noopener">GitHub ↗</a></div></footer></body></html>
+diff --git a/web/intro.html b/web/intro.html
+index c0b1388..9b4d028 100644
+--- a/web/intro.html
++++ b/web/intro.html
+@@ -5,7 +5,17 @@ <h2>{{if .EN}}From Olive to Oak{{else}}从 Olive 到 Oak{{end}}</h2>
+ <p>Start with a rough cut on the multitrack timeline. Use lightweight proxies on a laptop, refine the image with OpenFX and color transforms, then hand the sequence to another editor using an interchange format.</p>{{else}}
+ <p>Oak 是一款免费开源的桌面视频编辑器，支持 Windows、macOS 和 Linux。项目从 Olive 分支起步，0.5 系列使用 Rust 重写。桌面应用、命令行工具和后台工作进程共享 Quercus 剪辑引擎。</p>
+ <p>以一部旅行短片为例，你可以在笔记本上用代理素材粗剪，把环境声、配乐和画面分轨排列。确定节奏后，用 OpenFX 插件处理画面，再通过时间线交换格式把序列交给调色师。</p>{{end}}
+-<a href="https://github.com/OakVideoEditorCommunity/quercus-engine">Quercus Engine ↗</a></section>
++<a href="https://github.com/OakVideoEditorCommunity/quercus-engine" target="_blank" rel="noopener">Quercus Engine ↗</a></section>
++<section class="block" id="screenshot">
++<div class="showcase-head"><div><small>ACTUAL INTERFACE</small>
++<h2>{{if .EN}}Real desktop workspace{{else}}实机桌面界面{{end}}</h2></div>
++<a class="btn small" href="/static/editor.png" target="_blank" rel="noopener">{{template "i" "maximize"}}{{if .EN}}Full resolution{{else}}查看高清原图{{end}}{{template "i" "arrow-up-right"}}</a></div>
++<p>{{if .EN}}Captured from the Oak 0.5 Rust desktop build powered by the Quercus engine — native multitrack timeline, media bin, color inspector and GPU-accelerated playback.{{else}}截取自基于 Rust 与 Quercus 引擎构建的 Oak 0.5 桌面版本——原生工作区集成多轨时间线、媒体池、参数检查器与 GPU 加速预览。{{end}}</p>
++<figure class="shot-frame">
++<a class="shot-link" href="/static/editor.png" target="_blank" rel="noopener"><img src="/static/editor.png" width="3198" height="1866" loading="lazy" decoding="async" alt="{{if .EN}}Oak 0.5 desktop video editor actual screenshot showing the multitrack timeline, media panel, preview viewer and inspector{{else}}Oak 0.5 桌面视频编辑器实机界面截图，展示多轨时间线、媒体池、预览窗口与参数检查器{{end}}"></a>
++<figcaption>{{if .EN}}Actual screenshot of Oak 0.5 desktop editor.{{else}}Oak 0.5 桌面编辑器实机界面截图。{{end}} <a href="/static/editor.png" target="_blank" rel="noopener">{{if .EN}}Open full-resolution image{{else}}在新标签页查看高清原图{{end}} ↗</a></figcaption>
++</figure>
++</section>
+ <section class="block" id="features"><small>02 / FEATURES</small><h2>{{if .EN}}Inside the editor{{else}}走进剪辑工作台{{end}}</h2>
+ <div class="grid">
+ <article>{{template "i" "keyboard"}}{{if .EN}}<h3>Multitrack editing</h3>Arrange video, dialogue and music on separate tracks. Premiere-style shortcuts, snapping and ripple edits help you trim without leaving gaps.{{else}}<h3>多轨时间线</h3>把画面、对白和配乐放在不同轨道。借助接近 Premiere 的快捷键、吸附和波纹修剪，调整镜头长度时可以同步收拢后面的片段。{{end}}</article>
+@@ -19,5 +29,11 @@ <h2>{{if .EN}}From Olive to Oak{{else}}从 Olive 到 Oak{{end}}</h2>
+ {{if .EN}}<p>0.5 is in alpha. Later milestones are plans and may change.</p><details open><summary>0.5　Rust rewrite</summary>Rebuild the desktop editor in Rust around the Quercus engine.</details><details><summary>0.6　Color, audio and performance</summary>Video scopes, color wheels, multicam editing, audio meters and a batch render queue.</details><details><summary>0.7　Motion and tracking</summary>Bézier keyframes, point tracking and stabilization.</details><details><summary>0.8 – 1.0　Stability and delivery</summary>Freeze the project format, test compatibility and complete installers and documentation.</details>
+ {{else}}<p>当前为 0.5 Alpha 阶段。后续版本为开发计划，功能和顺序可能调整。</p><details open><summary>0.5　Rust 重写</summary>用 Rust 重建桌面编辑器，接入 Quercus 引擎，打磨基础剪辑流程。</details><details><summary>0.6　调色、音频与性能</summary>计划加入波形图、矢量示波器、三向色轮、多机位剪辑、音频电平表和批量渲染队列。</details><details><summary>0.7　动画与跟踪</summary>计划支持贝塞尔关键帧曲线编辑、基础点跟踪和画面稳定。</details><details><summary>0.8 – 1.0　稳定性与正式发布</summary>计划冻结工程文件格式，验证向后兼容性，完善安装包、使用文档和社区支持。</details>{{end}}</section>
+ <section class="block" id="community"><small>04 / COMMUNITY</small><h2>{{if .EN}}Help shape Oak{{else}}一起打磨 Oak{{end}}</h2><p>{{if .EN}}Report a reproducible issue, improve the docs or contribute code. Oak is released under the GNU GPL v3.{{else}}从提交可复现的问题、改进文档到贡献代码，每种参与都能帮助 Oak 成长。编辑器采用 GNU GPL v3 许可证。{{end}}</p>
+-<div class="actions"><a class="btn primary" href="{{.Base}}/bug-report">{{if .EN}}Report a bug{{else}}反馈问题{{end}}</a><a class="btn" href="{{.Repo}}/blob/main/CONTRIBUTING.md">{{if .EN}}Contributing{{else}}贡献指南{{end}} ↗</a></div></section>
++<div class="actions"><a class="btn primary" href="{{.Base}}/bug-report">{{if .EN}}Report a bug{{else}}反馈问题{{end}}</a><a class="btn" href="{{.Repo}}/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">{{if .EN}}Contributing{{else}}贡献指南{{end}} ↗</a></div>
++<div class="channels">
++<a class="channel" href="mailto:dev@oakvideoeditor.org"><div class="channel-top">{{template "i" "mail"}}{{template "i" "arrow-up-right"}}</div><strong>{{if .EN}}Mailing List{{else}}开发邮件列表{{end}}</strong><span>dev@oakvideoeditor.org</span></a>
++<a class="channel" href="https://t.me/oakvideoeditor" target="_blank" rel="noopener"><div class="channel-top">{{template "i" "send"}}{{template "i" "arrow-up-right"}}</div><strong>Telegram</strong><span>t.me/oakvideoeditor</span></a>
++<a class="channel" href="https://www.facebook.com/groups/oakvideoeditor/" target="_blank" rel="noopener"><div class="channel-top">{{template "i" "users"}}{{template "i" "arrow-up-right"}}</div><strong>{{if .EN}}Facebook Group{{else}}Facebook 社区群组{{end}}</strong><span>facebook.com/groups/oakvideoeditor</span></a>
++<a class="channel" href="{{.Repo}}" target="_blank" rel="noopener"><div class="channel-top">{{template "git"}}{{template "i" "arrow-up-right"}}</div><strong>GitHub</strong><span>OakVideoEditorCommunity/oak-editor</span></a>
++</div></section>
+ {{end}}
+diff --git a/web/static/icons.svg b/web/static/icons.svg
+index 601ab0b..9c1e3ff 100644
+--- a/web/static/icons.svg
++++ b/web/static/icons.svg
+@@ -155,4 +155,15 @@
+ </symbol><symbol id="chevrons-right" viewBox="0 0 24 24">
+   <path d="m6 17 5-5-5-5" />
+   <path d="m13 17 5-5-5-5" />
++</symbol><symbol id="mail" viewBox="0 0 24 24">
++  <rect width="20" height="16" x="2" y="4" rx="2" />
++  <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
++</symbol><symbol id="send" viewBox="0 0 24 24">
++  <path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z" />
++  <path d="m21.854 2.147-10.94 10.939" />
++</symbol><symbol id="users" viewBox="0 0 24 24">
++  <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
++  <circle cx="9" cy="7" r="4" />
++  <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
++  <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+ </symbol></svg>
+\ No newline at end of file
+diff --git a/web/static/site.css b/web/static/site.css
+index 223e62d..32d2277 100644
+--- a/web/static/site.css
++++ b/web/static/site.css
+@@ -50,6 +50,15 @@ small,
+ figcaption a {
+   color: var(--mint);
+ }
++a:focus-visible,
++button:focus-visible,
++input:focus-visible,
++textarea:focus-visible,
++select:focus-visible,
++summary:focus-visible {
++  outline: 2px solid var(--mint);
++  outline-offset: 3px;
++}
+ .icon {
+   width: 1.2em;
+   height: 1.2em;
+@@ -148,6 +157,9 @@ nav svg.icon {
+ }
+ .badge {
+   width: max-content;
++  max-width: 100%;
++  flex-wrap: wrap;
++  justify-content: center;
+   margin: auto;
+   border: 1px solid #95ffcf45;
+   background: #0a2929aa;
+@@ -551,26 +563,125 @@ summary {
+   cursor: pointer;
+   color: white;
+   font-size: 20px;
++  border-radius: 4px;
+ }
+ details[open] summary {
+   color: var(--mint);
+   margin-bottom: 15px;
+ }
++.showcase-head {
++  display: flex;
++  align-items: flex-end;
++  justify-content: space-between;
++  gap: 16px;
++  flex-wrap: wrap;
++  margin-bottom: 16px;
++}
++.showcase-head h2 {
++  margin-bottom: 0;
++}
++.shot-frame {
++  width: 100%;
++  margin: 28px 0 0;
++}
++.shot-link {
++  display: block;
++  border-radius: 15px;
++  overflow: hidden;
++  border: 1px solid #ffffff38;
++  background: #0d1215;
++  box-shadow:
++    0 0 0 6px #ffffff0a,
++    0 24px 64px #00000080;
++}
++.shot-link:hover {
++  border-color: var(--mint);
++  transform: translateY(-2px);
++}
++.shot-link img {
++  display: block;
++  width: 100%;
++  height: auto;
++}
++.shot-frame figcaption {
++  margin-top: 16px;
++}
+ #community {
+   text-align: center;
+ }
+ #community p {
+   margin: auto;
+ }
++.channels {
++  display: grid;
++  grid-template-columns: repeat(4, minmax(0, 1fr));
++  gap: 16px;
++  margin-top: 38px;
++  text-align: left;
++}
++.channel {
++  display: flex;
++  flex-direction: column;
++  gap: 6px;
++  padding: 22px;
++  min-width: 0;
++  background: linear-gradient(135deg, #152222, #101618);
++  border: 1px solid var(--line);
++  border-radius: 16px;
++}
++.channel:hover {
++  transform: translateY(-2px);
++  border-color: var(--mint);
++  color: inherit;
++}
++.channel-top {
++  display: flex;
++  align-items: center;
++  justify-content: space-between;
++  margin-bottom: 10px;
++}
++.channel-top .icon:first-child {
++  color: var(--mint);
++  width: 24px;
++  height: 24px;
++}
++.channel-top .icon:last-child {
++  color: var(--muted);
++  width: 16px;
++  height: 16px;
++  opacity: 0.7;
++}
++.channel:hover .channel-top .icon:last-child {
++  color: var(--mint);
++  opacity: 1;
++}
++.channel strong {
++  color: #f7fbfa;
++  font-size: 16px;
++}
++.channel span {
++  color: var(--muted);
++  font-size: 13px;
++  line-height: 1.5;
++  overflow-wrap: anywhere;
++}
+ footer {
+-  gap: 30px;
+-  height: 130px;
++  gap: 18px 28px;
++  min-height: 120px;
++  height: auto;
++  padding: 28px 0;
+   font-size: 14px;
+ }
+ footer small {
+   margin-right: auto;
+   color: var(--muted);
+ }
++.foot-links {
++  display: flex;
++  align-items: center;
++  flex-wrap: wrap;
++  gap: 10px 24px;
++}
+ .page {
+   max-width: 900px;
+   min-height: 80vh;
+@@ -579,31 +690,128 @@ footer small {
+ .page h1 {
+   font-size: clamp(38px, 5vw, 70px);
+ }
+-.row,
+-.package {
+-  gap: 18px;
++.page h2 {
++  margin-top: 44px;
++}
++.row {
++  flex-wrap: wrap;
++  gap: 12px 18px;
+   margin: 20px 0;
+ }
+ .row a {
+   margin-left: auto;
+ }
++.meta-date,
++.dl-total {
++  color: var(--muted);
++  font-size: 14px;
++}
++.dl-total {
++  padding: 3px 10px;
++  border-radius: 999px;
++  border: 1px solid var(--line);
++  background: #ffffff08;
++  font-variant-numeric: tabular-nums;
++}
++.packages {
++  padding: 12px 24px;
++}
+ .package {
+-  margin: 0;
+-  padding: 18px 0;
+-  border-bottom: 1px solid var(--line);
++  margin: 0 -12px;
++  padding: 16px 12px;
++  gap: 16px;
++  justify-content: space-between;
++  border-radius: 12px;
++  border: 1px solid transparent;
++  border-bottom-color: var(--line);
+   overflow-wrap: anywhere;
+ }
+-.package strong {
+-  min-width: 150px;
++.package:last-child {
++  border-bottom-color: transparent;
+ }
+-.package span {
+-  font-size: 14px;
+-  color: #afbfbd;
++.package:hover {
++  background: #ffffff08;
++  color: inherit;
+ }
+-.package small {
+-  margin-left: auto;
++.package:hover strong,
++.package:hover .icon {
++  color: var(--mint);
++}
++.package.recommended {
++  background: #83f2be0e;
++  border-color: #83f2be55;
++  margin-top: 4px;
++  margin-bottom: 4px;
++}
++.pkg-main {
++  min-width: 0;
++  flex: 1;
++  display: flex;
++  flex-direction: column;
++  gap: 5px;
++}
++.pkg-head {
++  display: flex;
++  align-items: center;
++  flex-wrap: wrap;
++  gap: 8px;
++}
++.pkg-head strong {
++  color: #f7fbfa;
++  font-size: 16px;
++}
++.pkg-file {
++  font-size: 13px;
++  color: var(--muted);
++  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
++  overflow-wrap: anywhere;
++}
++.pkg-meta {
++  display: flex;
++  align-items: center;
++  gap: 14px;
++  flex: none;
+   white-space: nowrap;
+ }
++.pkg-count {
++  color: var(--muted);
++  font-size: 13px;
++  font-variant-numeric: tabular-nums;
++}
++.pkg-size {
++  font-size: 13px;
++  font-variant-numeric: tabular-nums;
++}
++.tag {
++  display: inline-flex;
++  align-items: center;
++  font-size: 12px;
++  font-weight: 600;
++  line-height: 1;
++  padding: 4px 8px;
++  border-radius: 6px;
++  letter-spacing: 0.01em;
++}
++.tag.arch {
++  background: #ffffff12;
++  color: #e2eeeb;
++  border: 1px solid #ffffff20;
++}
++.tag.ext {
++  background: #0b181b;
++  color: var(--muted);
++  border: 1px solid var(--line);
++  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
++  font-weight: 500;
++}
++.tag.rec {
++  background: #83f2be22;
++  color: var(--mint);
++  border: 1px solid #83f2be66;
++}
++.empty-state p {
++  margin-bottom: 18px;
++}
+ pre,
+ output {
+   white-space: pre-wrap;
+@@ -614,6 +822,7 @@ output {
+ form input,
+ textarea,
+ select {
++  max-width: 100%;
+   background: #0a1517;
+   border: 1px solid #ffffff36;
+   border-radius: 8px;
+@@ -641,6 +850,9 @@ form button {
+   .grid {
+     grid-template-columns: 1fr 1fr;
+   }
++  .channels {
++    grid-template-columns: repeat(2, minmax(0, 1fr));
++  }
+   nav {
+     gap: 15px;
+     font-size: 14px;
+@@ -789,33 +1001,54 @@ form button {
+   .page p {
+     font-size: 16px;
+   }
+-  .grid {
++  .grid,
++  .channels {
+     grid-template-columns: 1fr;
+   }
++  .shot-frame {
++    margin-top: 20px;
++  }
++  .shot-link {
++    border-radius: 10px;
++  }
+   footer {
+     flex-wrap: wrap;
+-    gap: 12px;
++    gap: 14px;
+   }
+   footer small {
+     order: 4;
+     width: 100%;
+   }
++  .foot-links {
++    width: 100%;
++    gap: 10px 18px;
++  }
+   .panel {
+     padding: 15px;
+   }
+-  .row,
++  .packages {
++    padding: 8px 12px;
++  }
++  .row {
++    gap: 10px 12px;
++    font-size: 13px;
++  }
+   .package {
+-    gap: 9px;
++    gap: 10px 12px;
+     font-size: 13px;
+     flex-wrap: wrap;
++    padding: 14px 10px;
++    margin: 0 -10px;
+   }
+-  .package span {
+-    order: 4;
+-    width: 100%;
++  .pkg-main {
++    flex: 1 1 200px;
++  }
++  .pkg-file {
+     font-size: 12px;
+   }
+-  .package strong {
+-    min-width: 0;
++  .pkg-meta {
++    margin-left: auto;
++    gap: 10px;
+   }
+ }
+ @media (prefers-reduced-motion: reduce) {
+diff --git a/web/static/site.js b/web/static/site.js
+index e6730bd..0b69c47 100644
+--- a/web/static/site.js
++++ b/web/static/site.js
+@@ -12,6 +12,132 @@ document.addEventListener("keydown", (e) => {
+ if ($("#version"))
+   $("#version").onchange = (e) => location.assign(e.target.value);
+ 
++async function detectClient() {
++  let platform = "";
++  let arch = "";
++  const uad = navigator.userAgentData;
++  const ua = (navigator.userAgent || "").toLowerCase();
++  const navPlatform = (navigator.platform || "").toLowerCase();
++  if (
++    uad?.mobile ||
++    ua.includes("android") ||
++    ua.includes("iphone") ||
++    ua.includes("ipad") ||
++    ua.includes("ipod") ||
++    (navPlatform.includes("mac") && navigator.maxTouchPoints > 1)
++  ) {
++    return { platform: "", arch: "" };
++  }
++  if (uad) {
++    const p = (uad.platform || "").toLowerCase();
++    if (p.includes("win")) platform = "windows";
++    else if (p.includes("mac")) platform = "macos";
++    else if (p.includes("linux")) platform = "linux";
++    if (typeof uad.getHighEntropyValues === "function") {
++      try {
++        const hi = await uad.getHighEntropyValues(["architecture", "bitness"]);
++        const a = (hi.architecture || "").toLowerCase();
++        const bits = String(hi.bitness || "");
++        if (bits === "64") {
++          if (a === "arm") arch = "arm64";
++          else if (a === "x86") arch = "x86_64";
++        }
++      } catch {}
++    }
++  }
++  if (!platform) {
++    if (ua.includes("windows") || navPlatform.includes("win"))
++      platform = "windows";
++    else if (ua.includes("mac os") || navPlatform.includes("mac"))
++      platform = "macos";
++    else if (ua.includes("linux") || navPlatform.includes("linux"))
++      platform = "linux";
++  }
++  if (!arch) {
++    if (
++      ua.includes("arm64") ||
++      ua.includes("aarch64") ||
++      navPlatform.includes("arm64") ||
++      navPlatform.includes("aarch64")
++    ) {
++      arch = "arm64";
++    } else if (
++      ua.includes("x86_64") ||
++      ua.includes("x64") ||
++      ua.includes("win64") ||
++      ua.includes("wow64") ||
++      ua.includes("amd64") ||
++      navPlatform.includes("x86_64") ||
++      navPlatform.includes("amd64")
++    ) {
++      arch = "x86_64";
++    }
++  }
++  return { platform, arch };
++}
++
++const packages = Array.from(
++  document.querySelectorAll(".package[data-asset-id]"),
++);
++if (packages.length) {
++  detectClient().then(({ platform, arch }) => {
++    if (!platform || !arch) return;
++    let matches = [];
++    if (platform === "windows" || platform === "macos") {
++      matches = packages.filter(
++        (el) => el.dataset.platform === platform && el.dataset.arch === arch,
++      );
++    } else if (platform === "linux") {
++      matches = packages.filter(
++        (el) => el.dataset.platform === "appimage" && el.dataset.arch === arch,
++      );
++    }
++    for (const el of matches) {
++      el.classList.add("recommended");
++      const head = el.querySelector(".pkg-head");
++      if (head && !head.querySelector(".tag.rec")) {
++        const badge = document.createElement("span");
++        badge.className = "tag rec";
++        badge.textContent = en ? "Recommended" : "推荐";
++        head.append(badge);
++      }
++    }
++  });
++
++  fetch("/api/v1/stats/downloads")
++    .then((res) => (res.ok ? res.json() : null))
++    .then((stats) => {
++      if (!stats) return;
++      const fmt = new Intl.NumberFormat(en ? "en-US" : "zh-CN");
++      const totalEl = $("#dl-total");
++      if (totalEl && Number(stats.total) > 0) {
++        totalEl.textContent = en
++          ? "All versions: " + fmt.format(stats.total) + " downloads"
++          : "全版本累计下载 " + fmt.format(stats.total) + " 次";
++        totalEl.hidden = false;
++      }
++      if (!Array.isArray(stats.per_asset)) return;
++      const counts = new Map();
++      for (const item of stats.per_asset) {
++        if (item && item.asset_id && Number(item.count) > 0) {
++          counts.set(item.asset_id, Number(item.count));
++        }
++      }
++      for (const el of packages) {
++        const n = counts.get(el.dataset.assetId);
++        if (!n) continue;
++        const countEl = el.querySelector(".pkg-count");
++        if (countEl) {
++          countEl.textContent = en
++            ? fmt.format(n) + (n === 1 ? " download" : " downloads")
++            : fmt.format(n) + " 次下载";
++          countEl.hidden = false;
++        }
++      }
++    })
++    .catch(() => {});
++}
++
+ if ($("#editor")) {
+   const frame = $("#frame");
+   const shots = document.querySelectorAll("[data-shot]");

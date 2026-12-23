@@ -1,0 +1,749 @@
+From f50a677cadea39dab0a777a26e3451e3ff43e6bd Mon Sep 17 00:00:00 2001
+From: liangshengsheng12333
+ <337343742+liangshengsheng12333@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 23:01:40 +0800
+Subject: [PATCH] feat(editor): expose immutable clip audio keyframe snapshots
+ via C ABI and Rust SDK
+
+Add a read-only snapshot entry point for clip audio keyframes so editor
+UIs (such as Oak Editor) can inspect and display base audio_gain and
+built-in Volume/Pan effect keyframe curves alongside the existing
+upsert/remove APIs.
+
+- Share target resolution in editor_commands::audio_keyframes for
+  base audio_gain (-1 / None), Volume volume_in, and Pan panning_in
+  (including disabled effects), returning None for invalid targets and
+  an empty snapshot for valid static targets.
+- Export quercus_editor_clip_audio_keyframes_snapshot reusing the
+  existing EditorParamHandle / quercus_editor_params_keyframe_* /
+  quercus_editor_params_release surface without changing existing POD
+  layouts (787 -> 788 C ABI functions).
+- Add EditorSession::clip_audio_keyframes with RAII handle cleanup and
+  strict keyframe decoding (rejecting non-finite values, malformed
+  records, and unknown interpolation modes).
+- Refresh generated quercus_engine.h and docs/c-api/reference.md and add
+  unit, SDK, and .ove persistence roundtrip tests.
+
+Signed-off-by: liangshengsheng12333 <337343742+liangshengsheng12333@users.noreply.github.com>
+---
+ .../src/edit/tests/effects.rs                 | 99 +++++++++++++++++++
+ crates/quercus-engine-rs/src/editor/audio.rs  | 24 ++++-
+ crates/quercus-engine-rs/src/editor/params.rs | 65 ++++++++++++
+ .../src/editor/params/raw.rs                  |  7 ++
+ .../src/editor/params/tests.rs                | 44 +++++++++
+ crates/quercus-engine-rs/tests/audio_e2e.rs   | 44 +++++++++
+ .../quercus-engine/include/quercus_engine.h   |  3 +-
+ .../src/editor_commands/audio_keyframes.rs    | 78 +++++++++++++--
+ .../quercus-engine/src/editor_params/abi.rs   | 51 +++++++++-
+ .../src/editor_params/snapshot.rs             | 57 ++++++++---
+ docs/c-api/reference.md                       | 20 ++--
+ tooling/gen_c_api_docs.py                     |  2 +-
+ 12 files changed, 464 insertions(+), 30 deletions(-)
+
+diff --git a/crates/quercus-engine-rs/src/edit/tests/effects.rs b/crates/quercus-engine-rs/src/edit/tests/effects.rs
+index a253a293..c40dca27 100644
+--- a/crates/quercus-engine-rs/src/edit/tests/effects.rs
++++ b/crates/quercus-engine-rs/src/edit/tests/effects.rs
+@@ -98,6 +98,105 @@ fn effect_commands_undo_redo_and_static_parameter_roundtrip() {
+ 	let _ = fs::remove_file(f.media);
+ }
+ 
++#[test]
++fn clip_audio_keyframes_read_targets_history_and_exact_values() {
++	use crate::editor::KeyframeInterpolation::{Bezier, Hold, Linear};
++	use crate::node::{NodeId, redo, undo, undo_count, undo_index};
++	use crate::types::Rational;
++
++	let _guard = crate::node::UNDO_SERIAL
++		.lock()
++		.unwrap_or_else(|e| e.into_inner());
++	let f = fixture();
++	let s = &f.session;
++	let clip = f.first;
++	for (i, name) in ["volume", "pan", "volume", "eq"].iter().enumerate() {
++		assert!(s.add_clip_audio_effect(clip, &format!("org.olivevideoeditor.Olive.{name}"), i));
++	}
++	let read = |index, input: &str| s.clip_audio_keyframes(clip, index, input).unwrap();
++	for (index, input) in [
++		(None, "audio_gain"),
++		(Some(0), "volume_in"),
++		(Some(1), "panning_in"),
++	] {
++		assert!(read(index, input).is_empty());
++	}
++
++	// Insert the out-of-span key first. A round trip through f32 loses precision.
++	let start = Rational::new(0, 1);
++	let late = Rational::new(1001, 24);
++	let t = Rational::new(1001, 30000);
++	let handles = ((-0.125, 0.375), (0.625, -0.875));
++	for (index, input, time, value, mode) in [
++		(None, "audio_gain", late, 1.0000000001, Linear),
++		(None, "audio_gain", start, 0.25, Hold),
++		(Some(0), "volume_in", t, 1.234567890123, Bezier),
++		(Some(1), "panning_in", t, -0.333333333333, Linear),
++		(Some(2), "volume_in", t, 2.25, Hold),
++	] {
++		assert!(s.upsert_clip_audio_keyframe(
++			clip, index, input, time, value, mode, handles.0, handles.1
++		));
++	}
++	assert!(s.set_clip_audio_effect_enabled(clip, 0, false));
++	assert!(s.set_clip_audio_effect_enabled(clip, 1, false));
++
++	let state = || {
++		(
++			s.snapshot().revision,
++			undo_count(),
++			undo_index(),
++			s.project().modified(),
++		)
++	};
++	let before = state();
++	let gain = read(None, "  audio_gain ");
++	assert_eq!(gain.len(), 2);
++	assert_eq!((gain[0].time, gain[0].interpolation), (start, Hold));
++	assert_eq!((gain[1].time, gain[1].interpolation), (late, Linear));
++	assert_eq!(gain[0].value.pod.unwrap().f[0], 0.25);
++	assert_eq!(gain[1].value.pod.unwrap().f[0], 1.0000000001);
++
++	let check_effect = |index, input: &str, value, mode| {
++		let keys = read(Some(index), input);
++		assert_eq!(keys.len(), 1);
++		let key = &keys[0];
++		assert_eq!(key.time, t);
++		let pod = key.value.pod.unwrap();
++		assert_eq!(pod.kind, 2);
++		assert_eq!(pod.f[0], value);
++		assert_eq!(key.interpolation, mode);
++		assert_eq!((key.bezier_in, key.bezier_out), handles);
++	};
++	check_effect(0, " volume_in ", 1.234567890123, Bezier);
++	check_effect(1, "panning_in", -0.333333333333, Linear);
++	check_effect(2, "volume_in", 2.25, Hold);
++	for (node, index, input) in [
++		(NodeId::INVALID, None, "audio_gain"),
++		(f.source, None, "audio_gain"),
++		(clip, Some(4), "volume_in"),
++		(clip, Some(usize::MAX), "audio_gain"),
++		(clip, None, ""),
++		(clip, None, "  "),
++		(clip, None, "volume_in"),
++		(clip, Some(0), "panning_in"),
++		(clip, Some(1), "volume_in"),
++		(clip, Some(3), "low_gain_db"),
++	] {
++		assert!(s.clip_audio_keyframes(node, index, input).is_none());
++	}
++	assert_eq!(state(), before);
++
++	assert!(s.remove_clip_audio_keyframe(clip, Some(0), "volume_in", t));
++	assert!(read(Some(0), "volume_in").is_empty());
++	check_effect(2, "volume_in", 2.25, Hold);
++	assert!(undo());
++	check_effect(0, "volume_in", 1.234567890123, Bezier);
++	assert!(redo());
++	assert!(read(Some(0), "volume_in").is_empty());
++	let _ = fs::remove_file(f.media);
++}
++
+ #[test]
+ fn clip_audio_keyframes_command_and_session_helpers_roundtrip() {
+ 	let _guard = crate::node::UNDO_SERIAL
+diff --git a/crates/quercus-engine-rs/src/editor/audio.rs b/crates/quercus-engine-rs/src/editor/audio.rs
+index e5a52016..06ceaafc 100644
+--- a/crates/quercus-engine-rs/src/editor/audio.rs
++++ b/crates/quercus-engine-rs/src/editor/audio.rs
+@@ -5,7 +5,7 @@ use std::ffi::c_void;
+ use crate::node::NodeId;
+ use crate::types::TimeRange;
+ 
+-use super::{EditorSession, KeyframeInterpolation, Rational};
++use super::{EditorSession, KeyframeInterpolation, ParameterKeyframe, Rational};
+ 
+ /// One clip audio effect-chain entry.
+ #[derive(Clone, Debug, PartialEq)]
+@@ -757,6 +757,28 @@ impl EditorSession {
+ 		}
+ 	}
+ 
++	/// Returns stored keys in absolute sequence time order, including keys
++	/// outside the clip span and keys on disabled effects. Values are Float
++	/// PODs in `key.value.pod.unwrap().f[0]`. Handles are relative offsets.
++	///
++	/// Use `None` with `"audio_gain"`, or a zero-based effect index with
++	/// `"volume_in"` (Volume) or `"panning_in"` (Pan). Whitespace is trimmed.
++	/// A static target returns `Some(vec![])`. Invalid targets, indices that
++	/// overflow `i32`, and malformed keyframes return `None`.
++	pub fn clip_audio_keyframes(
++		&self,
++		clip: NodeId,
++		effect_index: Option<usize>,
++		input_id: &str,
++	) -> Option<Vec<ParameterKeyframe>> {
++		let index = effect_index
++			.map(i32::try_from)
++			.transpose()
++			.ok()?
++			.unwrap_or(-1);
++		super::params::read_clip_audio_keyframes(self, clip, index, input_id)
++	}
++
+ 	/// Inserts or replaces one audio keyframe on a clip's base gain or built-in
+ 	/// audio effect parameter, as one undo entry.
+ 	///
+diff --git a/crates/quercus-engine-rs/src/editor/params.rs b/crates/quercus-engine-rs/src/editor/params.rs
+index 21680831..105a7d70 100644
+--- a/crates/quercus-engine-rs/src/editor/params.rs
++++ b/crates/quercus-engine-rs/src/editor/params.rs
+@@ -253,6 +253,71 @@ fn convert_value(raw: ValueRaw, text: Option<String>) -> ParameterValue {
+ 	}
+ }
+ 
++/// Snapshot base `audio_gain` (-1) or indexed Volume `volume_in` / Pan
++/// `panning_in`, including disabled effects. Invalid targets return null. Read
++/// parameter 0, element -1 (possibly empty), then release with
++/// `quercus_editor_params_release`.
++pub(super) fn read_clip_audio_keyframes(
++	session: &EditorSession,
++	clip: NodeId,
++	effect_index: i32,
++	input_id: &str,
++) -> Option<Vec<ParameterKeyframe>> {
++	let ptr = unsafe {
++		quercus_editor_clip_audio_keyframes_snapshot(
++			session.ptr,
++			clip.raw(),
++			effect_index,
++			input_id.as_ptr(),
++			input_id.len(),
++		)
++	};
++	if ptr.is_null() {
++		return None;
++	}
++	read_audio_track(ParamsHandle(ptr))
++}
++
++// Unlike a general parameter listing, this single track must be complete.
++fn read_audio_track(handle: ParamsHandle) -> Option<Vec<ParameterKeyframe>> {
++	let count = unsafe { quercus_editor_params_keyframe_count(handle.0, 0, -1) };
++	if count < 0 {
++		return None;
++	}
++	(0..count)
++		.map(|index| {
++			let mut key = KeyframeRaw::default();
++			if !unsafe { quercus_editor_params_keyframe_at(handle.0, 0, -1, index, &mut key) } {
++				return None;
++			}
++			audio_keyframe(key)
++		})
++		.collect()
++}
++
++fn audio_keyframe(key: KeyframeRaw) -> Option<ParameterKeyframe> {
++	if key.time.num < 0
++		|| key.time.den <= 0
++		|| !key.value.has_pod
++		|| key.value.has_text
++		|| key.value.pod.kind != 2 // FLOAT
++		|| !key.value.pod.f[0].is_finite()
++		|| !key.bezier_in_x.is_finite()
++		|| !key.bezier_in_y.is_finite()
++		|| !key.bezier_out_x.is_finite()
++		|| !key.bezier_out_y.is_finite()
++	{
++		return None;
++	}
++	Some(ParameterKeyframe {
++		time: key.time,
++		value: convert_value(key.value, None),
++		interpolation: KeyframeInterpolation::try_from(key.interpolation).ok()?,
++		bezier_in: (key.bezier_in_x, key.bezier_in_y),
++		bezier_out: (key.bezier_out_x, key.bezier_out_y),
++	})
++}
++
+ impl ParameterSnapshot {
+ 	/// Reads an owned snapshot out of a C-side parameter handle.
+ 	///
+diff --git a/crates/quercus-engine-rs/src/editor/params/raw.rs b/crates/quercus-engine-rs/src/editor/params/raw.rs
+index 87b0e2b1..65782846 100644
+--- a/crates/quercus-engine-rs/src/editor/params/raw.rs
++++ b/crates/quercus-engine-rs/src/editor/params/raw.rs
+@@ -54,6 +54,13 @@ pub(crate) struct KeyframeRaw {
+ 	link(name = "quercus_engine", kind = "dylib")
+ )]
+ unsafe extern "C" {
++	pub(crate) fn quercus_editor_clip_audio_keyframes_snapshot(
++		session: *const c_void,
++		clip: u64,
++		effect_index: i32,
++		input_id: *const u8,
++		input_id_len: usize,
++	) -> *mut c_void;
+ 	pub(crate) fn quercus_editor_params_snapshot(session: *mut c_void, node: u64) -> *mut c_void;
+ 	pub(crate) fn quercus_editor_params_release(params: *const c_void);
+ 	pub(crate) fn quercus_editor_params_revision(params: *const c_void) -> i64;
+diff --git a/crates/quercus-engine-rs/src/editor/params/tests.rs b/crates/quercus-engine-rs/src/editor/params/tests.rs
+index 44634771..8924d3ec 100644
+--- a/crates/quercus-engine-rs/src/editor/params/tests.rs
++++ b/crates/quercus-engine-rs/src/editor/params/tests.rs
+@@ -14,6 +14,50 @@ fn float(value: f64) -> NodeValue {
+ 	raw
+ }
+ 
++#[test]
++fn audio_keyframe_rejects_malformed_records_and_unknown_interpolation() {
++	use super::{KeyframeRaw, ValueRaw, audio_keyframe};
++
++	let key = KeyframeRaw {
++		time: Rational { num: 0, den: 1 },
++		value: ValueRaw {
++			has_pod: true,
++			pod: float(1.0),
++			..Default::default()
++		},
++		..Default::default()
++	};
++	assert!(audio_keyframe(key).is_some());
++	assert!(
++		audio_keyframe(KeyframeRaw {
++			interpolation: 3,
++			..key
++		})
++		.is_none()
++	);
++	assert!(
++		audio_keyframe(KeyframeRaw {
++			value: ValueRaw::default(),
++			..key
++		})
++		.is_none()
++	);
++	assert!(
++		audio_keyframe(KeyframeRaw {
++			time: Rational::NULL,
++			..key
++		})
++		.is_none()
++	);
++	assert!(
++		audio_keyframe(KeyframeRaw {
++			bezier_in_y: f64::NAN,
++			..key
++		})
++		.is_none()
++	);
++}
++
+ #[test]
+ fn metadata_and_keyframe_commands_roundtrip_through_native_snapshots() {
+ 	let _guard = crate::node::UNDO_SERIAL
+diff --git a/crates/quercus-engine-rs/tests/audio_e2e.rs b/crates/quercus-engine-rs/tests/audio_e2e.rs
+index 180c9a50..fd01d23d 100644
+--- a/crates/quercus-engine-rs/tests/audio_e2e.rs
++++ b/crates/quercus-engine-rs/tests/audio_e2e.rs
+@@ -1201,6 +1201,50 @@ fn track_audio_effects_parity_isolation_ordering_and_mute_solo() {
+ 	);
+ }
+ 
++#[test]
++fn audio_keyframe_snapshots_roundtrip_exactly_through_ove() {
++	use KeyframeInterpolation::{Bezier, Hold, Linear};
++
++	let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
++	init_render();
++	let src = write_constant_wav_fixture("kf_read_src", 48_000, 0x3, 0.5);
++	let (session, _, clip) = setup_audio_sequence("KeyframeRead", &src.0);
++	assert!(session.add_clip_audio_effect(clip, AUDIO_VOLUME_ID, 0));
++	assert!(session.add_clip_audio_effect(clip, AUDIO_PAN_ID, 1));
++	let targets = [
++		(None, "audio_gain", Rational::new(0, 1), 0.875, Hold),
++		(
++			Some(0),
++			"volume_in",
++			Rational::new(1001, 30_000),
++			1.234567890123,
++			Bezier,
++		),
++		(Some(1), "panning_in", Rational::new(13, 7), -0.625, Linear),
++	];
++	let bezier_in = (-0.125, 0.25);
++	let bezier_out = (0.375, -0.5);
++	for (index, input, time, value, mode) in targets {
++		assert!(session.upsert_clip_audio_keyframe(
++			clip, index, input, time, value, mode, bezier_in, bezier_out,
++		));
++	}
++	let (_ove, reopened, _, clip) =
++		save_and_reopen_sequence_and_clip(session, "kf_read_proj", "KeyframeRead");
++	for (index, input, time, value, mode) in targets {
++		let keys = reopened
++			.clip_audio_keyframes(clip, index, input)
++			.expect(input);
++		assert_eq!(keys.len(), 1, "{input}");
++		let key = &keys[0];
++		assert_eq!(key.time, time, "{input}");
++		assert_eq!(key.value.pod.unwrap().f[0], value, "{input}");
++		assert_eq!(key.interpolation, mode, "{input}");
++		assert_eq!(key.bezier_in, bezier_in, "{input}");
++		assert_eq!(key.bezier_out, bezier_out, "{input}");
++	}
++}
++
+ #[test]
+ fn audio_keyframe_base_gain_ramp_persists_and_matches_across_render_paths() {
+ 	let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+diff --git a/crates/quercus-engine/include/quercus_engine.h b/crates/quercus-engine/include/quercus_engine.h
+index f6559e09..736c5db4 100644
+--- a/crates/quercus-engine/include/quercus_engine.h
++++ b/crates/quercus-engine/include/quercus_engine.h
+@@ -11,7 +11,7 @@
+ extern "C" {
+ #endif
+ 
+-/* 63 POD structs, 16 enums, 787 functions. */
++/* 63 POD structs, 16 enums, 788 functions. */
+ 
+ /* 3x3 color matrix returned by the colormath helpers. */
+ typedef struct QuercusMat3 { float v[3][3]; } QuercusMat3;
+@@ -1144,6 +1144,7 @@ int32_t quercus_editor_captions_v1(const void* session, uint64_t sequence, uint8
+ bool quercus_editor_clip_audio_effect_info(const void* session, uint64_t clip, int32_t index, QuercusClipAudioEffectInfo* out);
+ bool quercus_editor_clip_audio_effect_param(const void* session, uint64_t clip, int32_t index, const uint8_t* input, size_t input_len, double* out);
+ bool quercus_editor_clip_audio_effect_sidechain_track(const void* session, uint64_t clip, int32_t index, uint64_t* out_track);
++void* quercus_editor_clip_audio_keyframes_snapshot(const void* session, uint64_t clip, int32_t effect_index, const uint8_t* input_id, size_t input_id_len);
+ bool quercus_editor_clip_audio_state(const void* session, uint64_t clip, QuercusClipAudioState* out);
+ int32_t quercus_editor_clip_media_filename(const void* session, uint64_t clip, uint8_t* buf, size_t buf_len);
+ bool quercus_editor_clip_sync_info(const void* session, uint64_t clip, ClipSyncInfo* out);
+diff --git a/crates/quercus-engine/src/editor_commands/audio_keyframes.rs b/crates/quercus-engine/src/editor_commands/audio_keyframes.rs
+index 5eab6668..28f750dc 100644
+--- a/crates/quercus-engine/src/editor_commands/audio_keyframes.rs
++++ b/crates/quercus-engine/src/editor_commands/audio_keyframes.rs
+@@ -97,6 +97,33 @@ fn resolve_target(
+ 	}
+ }
+ 
++impl AudioKeyframeTarget {
++	/// A valid static effect may have no stored track yet.
++	fn track<'a>(&self, clip: &'a ClipBlockBehavior) -> Option<&'a KeyframeTrack> {
++		match self {
++			Self::BaseGain => Some(&clip.core.audio_gain_keyframes),
++			Self::Effect { index, input_id } => clip
++				.core
++				.audio_effects
++				.get(*index)?
++				.keyframe_track(input_id),
++		}
++	}
++}
++
++/// Borrow the stored, time-ordered keys without creating a track or evaluating
++/// the effect. Disabled effects retain their keys, just like enabled effects.
++pub(crate) fn clip_audio_keyframes<'a>(
++	graph: &'a Graph,
++	clip: NodeId,
++	effect_index: Option<usize>,
++	input_id: &str,
++) -> Option<&'a [Keyframe]> {
++	let clip = clip_behavior(graph, clip)?;
++	let (target, _) = resolve_target(clip, effect_index, input_id).ok()?;
++	Some(target.track(clip).map_or(&[], KeyframeTrack::keys))
++}
++
+ /// Validates a scalar keyframe value against `bounds` (`(min, max)`) and checks
+ /// that all four Bezier handle coordinates are finite.
+ fn validate_value_and_handles(
+@@ -199,13 +226,7 @@ pub fn upsert_clip_audio_keyframe(
+ 				.ok_or_else(|| "audio keyframe: the node is not a clip".to_string())?;
+ 			let (target, bounds) = resolve_target(clip_node, effect_index, input_id)?;
+ 			validate_value_and_handles(input_id, value, bounds, bezier_in, bezier_out)?;
+-			let old = match &target {
+-				AudioKeyframeTarget::BaseGain => Some(clip_node.core.audio_gain_keyframes.clone()),
+-				AudioKeyframeTarget::Effect { index, input_id } => clip_node.core.audio_effects
+-					[*index]
+-					.keyframe_track(input_id)
+-					.cloned(),
+-			};
++			let old = target.track(clip_node).cloned();
+ 			let mut new = old.clone().unwrap_or_default();
+ 			new.set_key(Keyframe {
+ 				time,
+@@ -812,6 +833,49 @@ mod tests {
+ 		let vol = AUDIO_VOLUME_INPUT;
+ 		let pan = AUDIO_PAN_INPUT;
+ 
++		// Both successful and failed snapshots must leave clean state and observers alone.
++		unsafe {
++			use crate::editor_params::*;
++			let read = |session, index, id: &[u8]| {
++				quercus_editor_clip_audio_keyframes_snapshot(
++					session,
++					clip.identity(),
++					index,
++					id.as_ptr(),
++					id.len(),
++				)
++				.cast::<EditorParamHandle>()
++			};
++			let session = session_ptr.cast_const().cast();
++			assert!(read(ptr::null(), -1, gain.as_bytes()).is_null());
++			assert!(read(session, -2, gain.as_bytes()).is_null());
++			assert!(read(session, i32::MIN, gain.as_bytes()).is_null());
++			assert!(read(session, -1, &invalid_utf8).is_null());
++			assert!(
++				quercus_editor_clip_audio_keyframes_snapshot(
++					session,
++					clip.identity(),
++					-1,
++					ptr::null(),
++					0,
++				)
++				.is_null()
++			);
++			for (index, input, count) in [(-1, gain, 1), (0, vol, 0), (1, pan, 0)] {
++				let snapshot = read(session, index, input.as_bytes());
++				assert!(!snapshot.is_null());
++				assert_eq!(quercus_editor_params_count(snapshot), 1);
++				assert_eq!(quercus_editor_params_revision(snapshot), baseline_revision);
++				let mut param = QuercusParam::default();
++				assert!(quercus_editor_params_at(snapshot, 0, &mut param));
++				assert_eq!(param.value_type, 2);
++				assert_eq!(param.track_count, 1);
++				assert_eq!(quercus_editor_params_keyframe_count(snapshot, 0, -1), count);
++				quercus_editor_params_release(snapshot);
++			}
++		}
++		assert_unchanged("audio keyframe snapshots");
++
+ 		// Null session.
+ 		assert!(!unsafe {
+ 			quercus_editor_upsert_clip_audio_keyframe(
+diff --git a/crates/quercus-engine/src/editor_params/abi.rs b/crates/quercus-engine/src/editor_params/abi.rs
+index 2c24904f..0b265929 100644
+--- a/crates/quercus-engine/src/editor_params/abi.rs
++++ b/crates/quercus-engine/src/editor_params/abi.rs
+@@ -1,13 +1,16 @@
+ //! C ABI for immutable parameter and keyframe snapshots.
+ 
++use std::ffi::c_void;
++
+ use quercus_node::id::NodeId;
+ use quercus_node::value::QuercusNodeValue;
+ 
+-use crate::codec::copy_str_out;
++use crate::codec::{copy_str_out, str_arg};
+ use crate::coretypes::QuercusRational;
+ use crate::editor::EditorSessionHandle;
+ use crate::editor_params::snapshot::{
+ 	Param, ParamKeyframe, ParamProperty, ParamSnapshot, ParamValue, build,
++	build_clip_audio_keyframes,
+ };
+ use crate::handle::NativeMirror;
+ 
+@@ -218,6 +221,52 @@ pub unsafe extern "C" fn quercus_editor_params_snapshot(
+ 		.unwrap_or(std::ptr::null_mut())
+ }
+ 
++/// Captures the stored keys for base `audio_gain` (index -1), Volume
++/// `volume_in` or Pan `panning_in` (zero-based effect index), even if disabled.
++/// Surrounding whitespace is trimmed. Invalid targets return null. A valid
++/// target always has one Float parameter at index 0, scalar element -1, with
++/// zero or more keys in time order. Release with `quercus_editor_params_release`.
++///
++/// # Safety
++/// `session` must be null or a live editor session. A non-null `input_id`
++/// must be readable for `input_id_len` bytes for the duration of this call.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn quercus_editor_clip_audio_keyframes_snapshot(
++	session: *const c_void,
++	clip: u64,
++	effect_index: i32,
++	input_id: *const u8,
++	input_id_len: usize,
++) -> *mut c_void {
++	let Some(session) = (unsafe { session.cast::<EditorSessionHandle>().as_ref() }) else {
++		return std::ptr::null_mut();
++	};
++	let Some(clip) = NodeId::from_identity(clip) else {
++		return std::ptr::null_mut();
++	};
++	let effect_index = match effect_index {
++		-1 => None,
++		0.. => Some(effect_index as usize),
++		_ => return std::ptr::null_mut(),
++	};
++	let Some(input_id) = (unsafe { str_arg(input_id, input_id_len) }) else {
++		return std::ptr::null_mut();
++	};
++	let project = session
++		.inner
++		.lock()
++		.unwrap_or_else(|e| e.into_inner())
++		.project
++		.clone();
++	build_clip_audio_keyframes(&project, clip, effect_index, input_id)
++		.map(|snapshot| {
++			crate::handle::into_ffi(EditorParamHandle { snapshot })
++				.cast_mut()
++				.cast()
++		})
++		.unwrap_or(std::ptr::null_mut())
++}
++
+ /// Returns the undo revision captured by this parameter snapshot, or zero for null.
+ ///
+ /// # Safety
+diff --git a/crates/quercus-engine/src/editor_params/snapshot.rs b/crates/quercus-engine/src/editor_params/snapshot.rs
+index 3e75f424..fb0c6111 100644
+--- a/crates/quercus-engine/src/editor_params/snapshot.rs
++++ b/crates/quercus-engine/src/editor_params/snapshot.rs
+@@ -67,6 +67,51 @@ fn value(declared: ValueType, value: &NodeValue) -> ParamValue {
+ 	}
+ }
+ 
++fn capture_key(declared: ValueType, key: &keyframe::Keyframe) -> ParamKeyframe {
++	ParamKeyframe {
++		time: QuercusRational::from_native(&key.time),
++		value: value(declared, &key.value),
++		interpolation: match key.interpolation {
++			keyframe::Interpolation::Hold => 0,
++			keyframe::Interpolation::Linear => 1,
++			keyframe::Interpolation::Bezier => 2,
++		},
++		bezier_in: key.bezier_in,
++		bezier_out: key.bezier_out,
++	}
++}
++
++/// Capture only the requested scalar track, including an empty track for a
++/// valid static target. No static or evaluated value is synthesized.
++pub(super) fn build_clip_audio_keyframes(
++	project: &ProjectRef,
++	clip: NodeId,
++	effect_index: Option<usize>,
++	input_id: &str,
++) -> Option<ParamSnapshot> {
++	let input_id = input_id.trim();
++	let revision = global::index().unwrap_or(0);
++	let guard = crate::editor_commands::lock(project);
++	let keys =
++		crate::editor_commands::clip_audio_keyframes(&guard.graph, clip, effect_index, input_id)?;
++	let keys = keys
++		.iter()
++		.map(|key| capture_key(ValueType::Float, key))
++		.collect();
++	Some(ParamSnapshot {
++		revision,
++		params: vec![Param {
++			input_id: input_id.into(),
++			label: input_id.into(),
++			value_type: ValueType::Float.to_cpp_discriminant(),
++			flags: 0,
++			properties: Vec::new(),
++			values: Vec::new(),
++			tracks: vec![(-1, keys)],
++		}],
++	})
++}
++
+ /// Captures visible parameters, excluding stream inputs, hidden inputs and the
+ /// structural enabled toggle. Behavior labels and combo strings are preserved;
+ /// application language-pack substitution remains an app concern.
+@@ -180,17 +225,7 @@ pub(crate) fn build(project: &ProjectRef, node: NodeId) -> Option<ParamSnapshot>
+ 					let keys = track
+ 						.keys()
+ 						.iter()
+-						.map(|key| ParamKeyframe {
+-							time: QuercusRational::from_native(&key.time),
+-							value: self::value(input.value_type, &key.value),
+-							interpolation: match key.interpolation {
+-								keyframe::Interpolation::Hold => 0,
+-								keyframe::Interpolation::Linear => 1,
+-								keyframe::Interpolation::Bezier => 2,
+-							},
+-							bezier_in: key.bezier_in,
+-							bezier_out: key.bezier_out,
+-						})
++						.map(|key| capture_key(input.value_type, key))
+ 						.collect();
+ 					(*element, keys)
+ 				})
+diff --git a/docs/c-api/reference.md b/docs/c-api/reference.md
+index 6bfe54a2..6d932725 100644
+--- a/docs/c-api/reference.md
++++ b/docs/c-api/reference.md
+@@ -5,9 +5,9 @@
+ | Property | Value |
+ | --- | --- |
+ | Source header | `crates/quercus-engine/include/quercus_engine.h` |
+-| Header SHA-256 | `6d99707426a33bea6298a5a4471069fb222a25e0848717c6da6cce59022fc5b8` |
+-| Header lines | 1663 |
+-| Functions | 787 |
++| Header SHA-256 | `38c43ffbac68852cf6e9be4d4d9f52964c91d7dbd6995e89267eb0092d4c709e` |
++| Header lines | 1664 |
++| Functions | 788 |
+ | Modules | 26 |
+ | Named POD structs | 63 |
+ | Additional inline structs | 1 (`QuercusMat3`) |
+@@ -40,7 +40,7 @@ python3 tooling/gen_c_header.py --check     # verify the source header
+ | Module | Functions |
+ | --- | ---: |
+ | [`core`](#module-core) | 118 |
+-| [`editor`](#module-editor) | 118 |
++| [`editor`](#module-editor) | 119 |
+ | [`project`](#module-project) | 28 |
+ | [`footage`](#module-footage) | 13 |
+ | [`sequence`](#module-sequence) | 11 |
+@@ -65,7 +65,7 @@ python3 tooling/gen_c_header.py --check     # verify the source header
+ | [`generator`](#module-generator) | 1 |
+ | [`folder`](#module-folder) | 3 |
+ | [`video`](#module-video) | 5 |
+-| **Total** | **787** |
++| **Total** | **788** |
+ 
+ ## Enums (16)
+ 
+@@ -2030,7 +2030,7 @@ int32_t quercus_core_videoparams_effective_width(const VideoParams* params);
+ bool quercus_core_videoparams_is_valid(const VideoParams* params);
+ ```
+ <a id="module-editor"></a>
+-## Module: `editor` (118 functions)
++## Module: `editor` (119 functions)
+ 
+ ### `quercus_editor_add_audio_bus_effect` — Appends an effect to the current sequence's master-bus chain at `index` (clamped to the chain length) as one undo entry.
+ ```c
+@@ -2092,6 +2092,10 @@ bool quercus_editor_clip_audio_effect_param(const void* session, uint64_t clip,
+ ```c
+ bool quercus_editor_clip_audio_effect_sidechain_track(const void* session, uint64_t clip, int32_t index, uint64_t* out_track);
+ ```
++### `quercus_editor_clip_audio_keyframes_snapshot` — Snapshot base `audio_gain` (-1) or indexed Volume `volume_in` / Pan `panning_in`, including disabled effects. Invalid targets return null. Read parameter 0, element -1 (possibly empty), then release with `quercus_editor_params_release`.
++```c
++void* quercus_editor_clip_audio_keyframes_snapshot(const void* session, uint64_t clip, int32_t effect_index, const uint8_t* input_id, size_t input_id_len);
++```
+ ### `quercus_editor_clip_audio_state` — Read the audio mix state and effect chain of one clip.
+ ```c
+ bool quercus_editor_clip_audio_state(const void* session, uint64_t clip, QuercusClipAudioState* out);
+@@ -4786,6 +4790,6 @@ Summaries are harvested from contiguous `///` blocks in the Rust SDK by matching
+ 
+ | Item | Documented | Total |
+ | --- | ---: | ---: |
+-| Functions (Rust SDK summary) | 718 | 787 |
+-| Functions (neutral fallback) | 69 | 787 |
++| Functions (Rust SDK summary) | 719 | 788 |
++| Functions (neutral fallback) | 69 | 788 |
+ | Types and callbacks (Rust SDK summary) | 70 | 93 |
+diff --git a/tooling/gen_c_api_docs.py b/tooling/gen_c_api_docs.py
+index e9dc118d..18dcc5a7 100644
+--- a/tooling/gen_c_api_docs.py
++++ b/tooling/gen_c_api_docs.py
+@@ -39,7 +39,7 @@
+ # Counts asserted by the header's own provenance line and by the task that
+ # introduced this reference. Any drift means either the header or this parser
+ # is wrong; fail loudly instead of publishing an incomplete reference.
+-EXPECTED_FUNCTIONS = 787
++EXPECTED_FUNCTIONS = 788
+ EXPECTED_NAMED_STRUCTS = 63
+ EXPECTED_ENUMS = 16
+ EXPECTED_CALLBACKS = 13

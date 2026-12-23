@@ -1,0 +1,1454 @@
+From 1a979abce436761dda2eb7c381e6b348d1067692 Mon Sep 17 00:00:00 2001
+From: liangshengsheng12333
+ <337343742+liangshengsheng12333@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 23:01:44 +0800
+Subject: [PATCH] feat(audio): support multichannel 5.1 sequence audio params,
+ preview, BS.1770-4 loudness, and E2E verification
+
+Close the multichannel and 5.1 surround audio preview, export-inheritance,
+DSP, loudness-weighting, and end-to-end verification gaps tracked under #51:
+
+- Expose sequence audio parameter read/write via C ABI
+  (quercus_sequence_audio_params / quercus_sequence_set_audio_params) and
+  Rust SDK (Project::sequence_audio_params / sequence_set_audio_params)
+  with strict C ABI boundary validation (sample_rate > 0, layout != 0,
+  bit 63 clear), plus channel layout mask constants in quercus-engine-rs.
+- Update generated quercus_engine.h, docs/c-api/reference.md, and
+  tooling/gen_c_api_docs.py (EXPECTED_FUNCTIONS 787 -> 789).
+- Make PreviewSession::request_audio honor the sequence or source footage
+  sample rate and channel layout instead of hardcoding stereo (0x3), read
+  DefaultSequenceAudioLayout in SequenceBehavior::set_default_parameters,
+  and align export/render inheritance and fallback handling.
+- Fix PanNode::process_samples and apply_animated_pan to pass mono through
+  cleanly, clamp pan to finite [-1, 1], and preserve surround channels
+  (ch 2..).
+- Add BS.1770-4 bitmask-aware channel weighting in
+  measure_loudness_with_layout (LFE = 0.0 for LUFS while keeping true peak,
+  surround Ls/Rs/BL/BR = 1.41) and wire it into loudness measurement and
+  normalization.
+- Add multichannel 5.1 (0x60F side and 0x3F back) preview, render, export,
+  .ove roundtrip, downmix/upmix, effect chain, and runtime-guarded 5.1 AAC
+  E2E tests in audio_e2e.rs.
+
+Signed-off-by: liangshengsheng12333 <337343742+liangshengsheng12333@users.noreply.github.com>
+---
+ crates/quercus-engine-rs/src/audio.rs         |  14 +
+ crates/quercus-engine-rs/src/node.rs          |  34 ++
+ crates/quercus-engine-rs/src/node/tests.rs    |  24 ++
+ crates/quercus-engine-rs/src/preview.rs       |  29 +-
+ crates/quercus-engine-rs/tests/audio_e2e.rs   | 399 +++++++++++++++++-
+ .../quercus-engine/include/quercus_engine.h   |   4 +-
+ crates/quercus-engine/src/editor/audio.rs     |  39 +-
+ crates/quercus-engine/src/node.rs             | 104 +++++
+ crates/quercus-engine/src/node/tests.rs       |  54 +++
+ crates/quercus-engine/src/preview_audio.rs    |  12 +-
+ crates/quercus-node/src/nodes/pan.rs          |  72 +++-
+ crates/quercus-node/src/sequence.rs           |  10 +-
+ crates/quercus-render/src/audio.rs            | 157 ++++++-
+ crates/quercus-render/src/eval/audio.rs       |   5 +-
+ crates/quercus-render/src/eval/tests.rs       |   6 +-
+ crates/quercus-task/src/export.rs             |  19 +-
+ crates/quercus-task/src/nodeops.rs            |  13 +-
+ docs/c-api/reference.md                       |  24 +-
+ tooling/gen_c_api_docs.py                     |   2 +-
+ 19 files changed, 958 insertions(+), 63 deletions(-)
+
+diff --git a/crates/quercus-engine-rs/src/audio.rs b/crates/quercus-engine-rs/src/audio.rs
+index 0a42d8bc..ebbf8d78 100644
+--- a/crates/quercus-engine-rs/src/audio.rs
++++ b/crates/quercus-engine-rs/src/audio.rs
+@@ -124,6 +124,20 @@ pub enum SampleFormat {
+ 	F64 = 11,
+ }
+ 
++/// FFmpeg native channel-layout bitmask for mono (`AV_CH_LAYOUT_MONO`: FC).
++pub const CHANNEL_LAYOUT_MONO: u64 = 0x4;
++/// FFmpeg native channel-layout bitmask for stereo (`AV_CH_LAYOUT_STEREO`: FL | FR).
++pub const CHANNEL_LAYOUT_STEREO: u64 = 0x3;
++/// FFmpeg native channel-layout bitmask for 5.1 surround with side channels
++/// (`AV_CH_LAYOUT_5POINT1`: FL | FR | FC | LFE | SL | SR).
++pub const CHANNEL_LAYOUT_5POINT1: u64 = 0x60F;
++/// FFmpeg native channel-layout bitmask for 5.1 surround with back channels
++/// (`AV_CH_LAYOUT_5POINT1_BACK`: FL | FR | FC | LFE | BL | BR).
++pub const CHANNEL_LAYOUT_5POINT1_BACK: u64 = 0x3F;
++/// FFmpeg native channel-layout bitmask for 7.1 surround
++/// (`AV_CH_LAYOUT_7POINT1`: FL | FR | FC | LFE | BL | BR | SL | SR).
++pub const CHANNEL_LAYOUT_7POINT1: u64 = 0x63F;
++
+ /// Audio stream parameters. `repr(C)` mirror of the engine's
+ /// `QuercusAudioParams`; passed by value over the ABI.
+ #[repr(C)]
+diff --git a/crates/quercus-engine-rs/src/node.rs b/crates/quercus-engine-rs/src/node.rs
+index 9105568f..623880f2 100644
+--- a/crates/quercus-engine-rs/src/node.rs
++++ b/crates/quercus-engine-rs/src/node.rs
+@@ -145,6 +145,17 @@ unsafe extern "C" {
+ 		den: i32,
+ 	) -> bool;
+ 	fn quercus_sequence_set_interlaced(project: *const c_void, id: u64, interlaced: bool) -> bool;
++	fn quercus_sequence_audio_params(
++		project: *const c_void,
++		id: u64,
++		out: *mut StreamAudioParams,
++	) -> bool;
++	fn quercus_sequence_set_audio_params(
++		project: *const c_void,
++		id: u64,
++		sample_rate: i32,
++		channel_layout: u64,
++	) -> bool;
+ 	fn quercus_node_label(project: *const c_void, id: u64, buf: *mut u8, buf_len: usize) -> i32;
+ 	fn quercus_node_set_label(
+ 		project: *const c_void,
+@@ -930,6 +941,29 @@ impl Project {
+ 		unsafe { quercus_sequence_set_pixel_aspect(self.ptr, sequence.0, num, den) }
+ 	}
+ 
++	/// Returns the sequence's primary audio stream parameters (sample rate,
++	/// FFmpeg channel-layout mask, and sample format), or `None` when the token
++	/// is not a sequence or has no audio stream parameters.
++	pub fn sequence_audio_params(&self, sequence: NodeId) -> Option<StreamAudioParams> {
++		let mut out = StreamAudioParams::default();
++		unsafe { quercus_sequence_audio_params(self.ptr, sequence.0, &mut out) }.then_some(out)
++	}
++
++	/// Sets the sequence's output audio sample rate (Hz, must be positive) and
++	/// FFmpeg native channel-layout bitmask (non-zero, bit 63 clear, such as
++	/// [`crate::audio::CHANNEL_LAYOUT_STEREO`] or
++	/// [`crate::audio::CHANNEL_LAYOUT_5POINT1`]).
++	pub fn sequence_set_audio_params(
++		&self,
++		sequence: NodeId,
++		sample_rate: i32,
++		channel_layout: u64,
++	) -> bool {
++		unsafe {
++			quercus_sequence_set_audio_params(self.ptr, sequence.0, sample_rate, channel_layout)
++		}
++	}
++
+ 	/// Returns the node's user-visible label (set on import/creation or via
+ 	/// [`Project::node_set_label`]).
+ 	///
+diff --git a/crates/quercus-engine-rs/src/node/tests.rs b/crates/quercus-engine-rs/src/node/tests.rs
+index 18db931e..ab5991d9 100644
+--- a/crates/quercus-engine-rs/src/node/tests.rs
++++ b/crates/quercus-engine-rs/src/node/tests.rs
+@@ -60,6 +60,30 @@ fn node_label_and_sequence_params() {
+ 	assert_eq!(project.sequence_frame_rate(seq), Rational::new(24, 1));
+ 	assert_eq!(project.sequence_geometry(seq), Some((1920, 1080)));
+ 	assert!(!project.sequence_set_video_params(NodeId::INVALID, 1, 1, 1, 1));
++
++	// Default audio params (48 kHz stereo) + 5.1 round-trip and validation.
++	let default_audio = project.sequence_audio_params(seq).expect("default audio");
++	assert_eq!(default_audio.sample_rate, 48_000);
++	assert_eq!(
++		default_audio.channel_layout,
++		crate::audio::CHANNEL_LAYOUT_STEREO
++	);
++	assert!(project.sequence_set_audio_params(seq, 44_100, crate::audio::CHANNEL_LAYOUT_5POINT1));
++	let surround = project.sequence_audio_params(seq).expect("5.1 audio");
++	assert_eq!(surround.sample_rate, 44_100);
++	assert_eq!(
++		surround.channel_layout,
++		crate::audio::CHANNEL_LAYOUT_5POINT1
++	);
++	assert!(!project.sequence_set_audio_params(seq, 0, crate::audio::CHANNEL_LAYOUT_5POINT1));
++	assert!(!project.sequence_set_audio_params(seq, 48_000, 0));
++	assert!(!project.sequence_set_audio_params(seq, 48_000, 1u64 << 63));
++	assert!(!project.sequence_set_audio_params(
++		folder,
++		48_000,
++		crate::audio::CHANNEL_LAYOUT_5POINT1
++	));
++	assert_eq!(project.sequence_audio_params(folder), None);
+ 	assert!(undo_clear());
+ }
+ 
+diff --git a/crates/quercus-engine-rs/src/preview.rs b/crates/quercus-engine-rs/src/preview.rs
+index ee725337..65aec581 100644
+--- a/crates/quercus-engine-rs/src/preview.rs
++++ b/crates/quercus-engine-rs/src/preview.rs
+@@ -480,15 +480,38 @@ impl PreviewSession {
+ 		})
+ 	}
+ 
+-	/// Requests an audio block beginning at the current preview time. The block
+-	/// uses 48 kHz stereo and the same captured range for result correlation.
++	/// Requests an audio block beginning at the current preview time.
++	///
++	/// Uses the sequence's configured sample rate and channel layout for
++	/// program preview (or the footage's first audio stream for source
++	/// preview), falling back to 48 kHz stereo when unspecified.
+ 	pub fn request_audio(&self, duration_seconds: f64) -> Option<PreviewAudioRequest> {
+ 		if !duration_seconds.is_finite() || duration_seconds <= 0.0 {
+ 			return None;
+ 		}
++		let project = self.session.project();
++		let audio_params = match self.kind {
++			PreviewKind::Program => project.sequence_audio_params(self.viewer),
++			PreviewKind::Source => project.footage_audio_params(self.viewer, 0),
++		};
++		let (sample_rate, channel_layout) = match audio_params {
++			Some(params) => (
++				if params.sample_rate > 0 {
++					params.sample_rate
++				} else {
++					48_000
++				},
++				if params.channel_layout != 0 {
++					params.channel_layout
++				} else {
++					audio::CHANNEL_LAYOUT_STEREO
++				},
++			),
++			None => (48_000, audio::CHANNEL_LAYOUT_STEREO),
++		};
+ 		let range = TimeRange::new(self.time, self.time + Rational::from_f64(duration_seconds));
+ 		let task =
+-			crate::task::render_audio(&self.session.project(), self.viewer, range, 48_000, 0x3)?;
++			crate::task::render_audio(&project, self.viewer, range, sample_rate, channel_layout)?;
+ 		Some(PreviewAudioRequest {
+ 			task,
+ 			range,
+diff --git a/crates/quercus-engine-rs/tests/audio_e2e.rs b/crates/quercus-engine-rs/tests/audio_e2e.rs
+index 180c9a50..6a563119 100644
+--- a/crates/quercus-engine-rs/tests/audio_e2e.rs
++++ b/crates/quercus-engine-rs/tests/audio_e2e.rs
+@@ -1,6 +1,8 @@
+ #![cfg(any(feature = "engine-rlib", feature = "engine-cdylib"))]
+ 
+-use quercus_engine_rs::audio::SampleFormat;
++use quercus_engine_rs::audio::{
++	CHANNEL_LAYOUT_5POINT1, CHANNEL_LAYOUT_5POINT1_BACK, CHANNEL_LAYOUT_STEREO, SampleFormat,
++};
+ use quercus_engine_rs::codec::{Codec, EncoderSession, EncodingParams as CodecParams, Format};
+ use quercus_engine_rs::edit::EditCommand;
+ use quercus_engine_rs::editor::{EditorSession, KeyframeInterpolation, TrackKind};
+@@ -19,7 +21,10 @@ use std::sync::Mutex;
+ 
+ const AUDIO_VOLUME_ID: &str = "org.olivevideoeditor.Olive.volume";
+ const AUDIO_PAN_ID: &str = "org.olivevideoeditor.Olive.pan";
++const AUDIO_EQ_ID: &str = "org.olivevideoeditor.Olive.eq";
++const AUDIO_COMPRESSOR_ID: &str = "org.olivevideoeditor.Olive.compressor";
+ const AUDIO_LIMITER_ID: &str = "org.olivevideoeditor.Olive.limiter";
++const AUDIO_GATE_ID: &str = "org.olivevideoeditor.Olive.gate";
+ const AUDIO_DUCKING_ID: &str = "org.olivevideoeditor.Olive.ducking";
+ 
+ static SERIAL: Mutex<()> = Mutex::new(());
+@@ -1846,3 +1851,395 @@ fn explicit_sidechain_ducking_with_keyframed_source_track_e2e() {
+ 		"reopened project mismatch: early=({r_early_l},{early_l}) late=({r_late_l},{late_l})"
+ 	);
+ }
++
++fn write_multichannel_wav_fixture(
++	tag: &str,
++	sample_rate: i32,
++	channel_layout: u64,
++	channel_tones: &[(f32, f32)],
++) -> TempFile {
++	let file = temp_path(tag, "wav");
++	let channels = channel_layout.count_ones() as usize;
++	assert_eq!(channels, channel_tones.len());
++	let mut params = CodecParams::new();
++	params
++		.set_filename(file.0.to_str().expect("utf-8 temp path"))
++		.expect("set wav filename");
++	params.format = Format::WAV as i32;
++	params.audio_enabled = 1;
++	params.audio_codec = Codec::PCM as i32;
++	params.audio_sample_rate = sample_rate;
++	params.audio_channel_layout = channel_layout;
++	params.audio_sample_format = SampleFormat::F32 as i32;
++
++	let session = EncoderSession::create(&params).expect("create multichannel wav encoder");
++	session.open().expect("open multichannel wav encoder");
++	let mut samples = Vec::with_capacity(sample_rate as usize * channels);
++	for frame in 0..sample_rate as usize {
++		for &(freq_hz, amp) in channel_tones {
++			let v = if amp == 0.0 {
++				0.0
++			} else {
++				(frame as f32 * freq_hz * TAU / sample_rate as f32).sin() * amp
++			};
++			samples.push(v);
++		}
++	}
++	session
++		.write_audio(&samples, sample_rate)
++		.expect("write multichannel wav samples");
++	session.flush().expect("flush multichannel wav encoder");
++	session.close().expect("close multichannel wav encoder");
++	file
++}
++
++fn render_preview_block_one_sec(session: &EditorSession, sequence: NodeId) -> AudioBlock {
++	let preview_session = EditorSession::from_project(session.project()).expect("preview session");
++	let mut program =
++		PreviewSession::program(preview_session, sequence, (16, 16)).expect("program preview");
++	program
++		.seek(Rational::new(0, 1))
++		.expect("seek preview to 0");
++	let preview_req = program.request_audio(1.0).expect("request preview audio");
++	assert!(preview_req.wait(), "preview audio wait");
++	preview_req.take().expect("take preview").block
++}
++
++#[test]
++fn multichannel_51_preview_render_export_and_channel_isolation() {
++	let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
++	init_render();
++
++	// Distinct frequency and amplitude per channel: FL, FR, FC, LFE, Ls, Rs.
++	let tones: [(f32, f32); 6] = [
++		(220.0, 0.60),
++		(330.0, 0.50),
++		(440.0, 0.40),
++		(80.0, 0.30),
++		(550.0, 0.20),
++		(660.0, 0.10),
++	];
++
++	for (tag, layout) in [
++		("51_side", CHANNEL_LAYOUT_5POINT1),
++		("51_back", CHANNEL_LAYOUT_5POINT1_BACK),
++	] {
++		let src = write_multichannel_wav_fixture(tag, 48_000, layout, &tones);
++		let (session, sequence, _clip) = setup_audio_sequence(tag, &src.0);
++		assert!(
++			session
++				.project()
++				.sequence_set_audio_params(sequence, 48_000, layout)
++		);
++		let seq_params = session
++			.project()
++			.sequence_audio_params(sequence)
++			.expect("sequence audio params");
++		assert_eq!(seq_params.sample_rate, 48_000);
++		assert_eq!(seq_params.channel_layout, layout);
++
++		// 1. PreviewSession::program respects the sequence's 5.1 layout (not stereo).
++		let preview_block = render_preview_block_one_sec(&session, sequence);
++		let info = preview_block.info();
++		assert_eq!(info.sample_rate, 48_000);
++		assert_eq!(info.channel_layout, layout);
++		assert_eq!(info.channel_count, 6);
++		assert_eq!(preview_block.frame_count(), 48_000);
++
++		let preview_samples = preview_block.samples();
++		assert_all_finite(&preview_samples, tag);
++		let levels = preview_block.levels();
++		assert_eq!(levels.channels.len(), 6);
++		assert!(!levels.silence);
++
++		let (ss, se) = frame_range(48_000, 0.1, 0.9);
++		for (ch, &(_freq, amp)) in tones.iter().enumerate() {
++			let expected_rms = amp / 2.0f32.sqrt();
++			let got_rms = channel_rms(&preview_samples, 6, ch, ss, se);
++			let got_peak = levels.channels[ch].peak_linear as f32;
++			assert!(
++				(got_rms - expected_rms).abs() < 0.015,
++				"{tag} ch{ch}: rms {got_rms:.4} != expected {expected_rms:.4}"
++			);
++			assert!(
++				(got_peak - amp).abs() < 0.02,
++				"{tag} ch{ch}: level peak {got_peak:.4} != expected {amp:.4}"
++			);
++		}
++
++		// 2. Preview matches task::render_audio and WAV export (both explicit and inherited 0 layout).
++		let rendered = render_sequence_block(&session.project(), sequence, 48_000, layout);
++		let render_samples = rendered.samples();
++		assert!(
++			max_abs_diff(&preview_samples, &render_samples) < 1e-6,
++			"{tag}: preview and render_audio diverged"
++		);
++
++		let explicit_wav = export_and_decode_wav(
++			&session.project(),
++			sequence,
++			&format!("{tag}_exp"),
++			48_000,
++			layout,
++		);
++		assert_eq!(explicit_wav.info().channel_count, 6);
++		assert!(
++			max_abs_diff(&render_samples, &explicit_wav.samples()) < 1e-3,
++			"{tag}: explicit 5.1 WAV export diverged from render_audio"
++		);
++
++		// Inherited export (audio_sample_rate = 0, audio_channel_layout = 0) must use sequence 5.1.
++		let inherited_wav = temp_path(&format!("{tag}_inh"), "wav");
++		export_audio_only(
++			&session.project(),
++			sequence,
++			&inherited_wav.0,
++			Format::WAV,
++			Codec::PCM,
++			0,
++			0,
++			0,
++		);
++		let decoded_inherited = decode_audio_file(&inherited_wav.0, 48_000, layout);
++		assert_eq!(decoded_inherited.info().channel_count, 6);
++		assert_eq!(decoded_inherited.frame_count(), 48_000);
++		assert!(
++			max_abs_diff(&render_samples, &decoded_inherited.samples()) < 1e-3,
++			"{tag}: inherited 5.1 WAV export diverged from render_audio"
++		);
++
++		// 3. Save .ove and reopen: sequence 5.1 audio params survive round-trip.
++		let (_ove, reopened, reopened_seq, _reopened_clip) =
++			save_and_reopen_sequence_and_clip(session, &format!("{tag}_ove"), tag);
++		let reopened_params = reopened
++			.project()
++			.sequence_audio_params(reopened_seq)
++			.expect("reopened sequence audio params");
++		assert_eq!(reopened_params.sample_rate, 48_000);
++		assert_eq!(reopened_params.channel_layout, layout);
++		let reopened_preview = render_preview_block_one_sec(&reopened, reopened_seq);
++		assert_eq!(reopened_preview.info().channel_count, 6);
++		assert_eq!(reopened_preview.info().channel_layout, layout);
++		assert!(
++			max_abs_diff(&preview_samples, &reopened_preview.samples()) < 1e-6,
++			"{tag}: reopened 5.1 preview diverged"
++		);
++	}
++
++	// 4. 5.1 -> stereo downmix and stereo -> 5.1 upmix produce finite, audible audio.
++	let src_51 = write_multichannel_wav_fixture("dm_51", 48_000, CHANNEL_LAYOUT_5POINT1, &tones);
++	let (s_dm, seq_dm, _) = setup_audio_sequence("Downmix51", &src_51.0);
++	let downmixed = render_sequence_block(&s_dm.project(), seq_dm, 48_000, CHANNEL_LAYOUT_STEREO);
++	assert_eq!(downmixed.info().channel_count, 2);
++	assert_eq!(downmixed.frame_count(), 48_000);
++	assert_all_finite(&downmixed.samples(), "5.1->stereo");
++	assert!(!downmixed.levels().silence);
++
++	let src_st = write_wav_fixture("um_st", 48_000, CHANNEL_LAYOUT_STEREO, 440.0, 0.5);
++	let (s_um, seq_um, _) = setup_audio_sequence("Upmix51", &src_st.0);
++	assert!(
++		s_um.project()
++			.sequence_set_audio_params(seq_um, 48_000, CHANNEL_LAYOUT_5POINT1)
++	);
++	let upmixed = render_preview_block_one_sec(&s_um, seq_um);
++	assert_eq!(upmixed.info().channel_count, 6);
++	assert_eq!(upmixed.info().channel_layout, CHANNEL_LAYOUT_5POINT1);
++	assert_eq!(upmixed.frame_count(), 48_000);
++	assert_all_finite(&upmixed.samples(), "stereo->5.1");
++	assert!(!upmixed.levels().silence);
++
++	// 5. Runtime-probed optional 5.1 AAC/M4A export check (skips gracefully if codec lacks 5.1).
++	let probe_m4a = temp_path("51_aac_probe", "m4a");
++	let mut probe = CodecParams::new();
++	probe
++		.set_filename(probe_m4a.0.to_str().expect("utf-8 probe path"))
++		.expect("probe filename");
++	probe.format = Format::MPEG4Audio as i32;
++	probe.audio_enabled = 1;
++	probe.audio_codec = Codec::AAC as i32;
++	probe.audio_sample_rate = 48_000;
++	probe.audio_channel_layout = CHANNEL_LAYOUT_5POINT1;
++	probe.audio_bit_rate = 384_000;
++	let aac_51_supported = EncoderSession::create(&probe)
++		.and_then(|enc| {
++			let ok = enc.open().is_ok();
++			let _ = enc.close();
++			ok.then_some(true)
++		})
++		.unwrap_or(false);
++	if aac_51_supported {
++		let m4a = temp_path("51_aac_out", "m4a");
++		export_audio_only(
++			&s_dm.project(),
++			seq_dm,
++			&m4a.0,
++			Format::MPEG4Audio,
++			Codec::AAC,
++			48_000,
++			CHANNEL_LAYOUT_5POINT1,
++			384_000,
++		);
++		let decoded_m4a = decode_audio_file(&m4a.0, 48_000, CHANNEL_LAYOUT_5POINT1);
++		assert_eq!(decoded_m4a.info().channel_count, 6);
++		assert_eq!(decoded_m4a.frame_count(), 48_000);
++		assert_all_finite(&decoded_m4a.samples(), "5.1 AAC decode");
++		assert!(!decoded_m4a.levels().silence);
++	}
++}
++
++#[test]
++fn multichannel_51_effects_loudness_and_normalize() {
++	let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
++	init_render();
++
++	// 1. Clip Pan + built-in DSP chain (EQ, Compressor, Limiter, Gate) on 5.1.
++	let tones: [(f32, f32); 6] = [
++		(440.0, 0.50),
++		(440.0, 0.50),
++		(440.0, 0.40),
++		(80.0, 0.35),
++		(440.0, 0.30),
++		(440.0, 0.25),
++	];
++	let src = write_multichannel_wav_fixture("fx_51", 48_000, CHANNEL_LAYOUT_5POINT1, &tones);
++	let (session, sequence, clip) = setup_audio_sequence("Effects51", &src.0);
++	assert!(
++		session
++			.project()
++			.sequence_set_audio_params(sequence, 48_000, CHANNEL_LAYOUT_5POINT1)
++	);
++
++	// Base clip pan hard right: silences FL (ch 0), preserves FR (ch 1) and FC/LFE/Ls/Rs (ch 2..5).
++	assert!(session.set_clip_pan(clip, 1.0));
++	let panned = render_preview_block_one_sec(&session, sequence);
++	let panned_samples = panned.samples();
++	let (ss, se) = frame_range(48_000, 0.1, 0.9);
++	assert!(channel_peak(&panned_samples, 6, 0, ss, se) < 1e-3);
++	for (ch, &(_f, amp)) in tones.iter().enumerate().skip(1) {
++		let rms = channel_rms(&panned_samples, 6, ch, ss, se);
++		let expected = amp / 2.0f32.sqrt();
++		assert!(
++			(rms - expected).abs() < 0.02,
++			"pan ch{ch}: rms {rms:.4} != {expected:.4}"
++		);
++	}
++
++	// Reset clip pan and exercise Pan effect, keyframed Pan, EQ, Compressor, Gate, and Limiter on 5.1.
++	assert!(session.set_clip_pan(clip, 0.0));
++	assert!(session.add_clip_audio_effect(clip, AUDIO_PAN_ID, 0));
++	assert!(session.set_clip_audio_effect_param(clip, 0, "panning_in", -1.0));
++	let fx_panned = render_preview_block_one_sec(&session, sequence).samples();
++	assert!(channel_peak(&fx_panned, 6, 1, ss, se) < 1e-3);
++	assert!(channel_rms(&fx_panned, 6, 0, ss, se) > 0.3);
++	assert!(channel_rms(&fx_panned, 6, 2, ss, se) > 0.2);
++	assert!(channel_rms(&fx_panned, 6, 4, ss, se) > 0.15);
++
++	// Keyframed Pan effect (hard left -> hard right) must preserve surround channels 2..5.
++	assert!(session.upsert_clip_audio_keyframe(
++		clip,
++		Some(0),
++		"panning_in",
++		Rational::new(0, 1),
++		-1.0,
++		KeyframeInterpolation::Hold,
++		(0.0, 0.0),
++		(0.0, 0.0),
++	));
++	assert!(session.upsert_clip_audio_keyframe(
++		clip,
++		Some(0),
++		"panning_in",
++		Rational::new(1, 2),
++		1.0,
++		KeyframeInterpolation::Hold,
++		(0.0, 0.0),
++		(0.0, 0.0),
++	));
++	let kf_panned = render_preview_block_one_sec(&session, sequence).samples();
++	let (es, ee) = frame_range(48_000, 0.1, 0.4);
++	let (ls, le) = frame_range(48_000, 0.6, 0.9);
++	assert!(channel_peak(&kf_panned, 6, 1, es, ee) < 1e-3);
++	assert!(channel_peak(&kf_panned, 6, 0, ls, le) < 1e-3);
++	assert!(channel_rms(&kf_panned, 6, 4, es, ee) > 0.15);
++	assert!(channel_rms(&kf_panned, 6, 4, ls, le) > 0.15);
++
++	// Stack EQ + Compressor + Gate + Master-bus Limiter on 5.1.
++	assert!(session.remove_clip_audio_effect(clip, 0));
++	assert!(session.add_clip_audio_effect(clip, AUDIO_EQ_ID, 0));
++	assert!(session.set_clip_audio_effect_param(clip, 0, "low_gain_db", 2.0));
++	assert!(session.add_clip_audio_effect(clip, AUDIO_COMPRESSOR_ID, 1));
++	assert!(session.add_clip_audio_effect(clip, AUDIO_GATE_ID, 2));
++	assert!(session.add_audio_bus_effect(AUDIO_LIMITER_ID, 0));
++	assert!(session.set_audio_bus_effect_param(0, "ceiling_db", -12.0));
++	let limited = render_preview_block_one_sec(&session, sequence).samples();
++	assert_all_finite(&limited, "5.1 full DSP chain");
++	let ceiling = 10f32.powf(-12.0 / 20.0);
++	for ch in 0..6 {
++		let peak = channel_peak(&limited, 6, ch, 0, 48_000);
++		assert!(
++			peak <= ceiling + 0.01,
++			"5.1 limiter ch{ch} peak {peak:.4} exceeded ceiling {ceiling:.4}"
++		);
++	}
++
++	// 2. Loudness on LFE-only 5.1 clip: LFE is excluded from BS.1770 LUFS, still metered by peak.
++	let lfe_only = write_multichannel_wav_fixture(
++		"lfe_only_51",
++		48_000,
++		CHANNEL_LAYOUT_5POINT1,
++		&[
++			(0.0, 0.0),
++			(0.0, 0.0),
++			(0.0, 0.0),
++			(80.0, 0.5),
++			(0.0, 0.0),
++			(0.0, 0.0),
++		],
++	);
++	let (s_lfe, seq_lfe, _) = setup_audio_sequence("LfeOnly51", &lfe_only.0);
++	assert!(
++		s_lfe
++			.project()
++			.sequence_set_audio_params(seq_lfe, 48_000, CHANNEL_LAYOUT_5POINT1)
++	);
++	let lfe_loudness = s_lfe
++		.measure_loudness(one_sec())
++		.expect("measure LFE-only 5.1 loudness");
++	assert_eq!(lfe_loudness.integrated_lufs, f64::NEG_INFINITY);
++	assert!(lfe_loudness.peak_dbfs.is_finite() && lfe_loudness.peak_dbfs > -10.0);
++	assert_eq!(s_lfe.normalize_loudness(one_sec(), -14.0, Some(-1.0)), None);
++
++	// 3. Loudness normalization on a quiet 5.1 mix converges to -14 LUFS with true-peak guard.
++	let quiet_51 = write_multichannel_wav_fixture(
++		"quiet_51",
++		48_000,
++		CHANNEL_LAYOUT_5POINT1,
++		&[
++			(1_000.0, 0.05),
++			(1_000.0, 0.05),
++			(1_000.0, 0.04),
++			(80.0, 0.08),
++			(1_000.0, 0.03),
++			(1_000.0, 0.03),
++		],
++	);
++	let (s_norm, seq_norm, _) = setup_audio_sequence("Norm51", &quiet_51.0);
++	assert!(
++		s_norm
++			.project()
++			.sequence_set_audio_params(seq_norm, 48_000, CHANNEL_LAYOUT_5POINT1)
++	);
++	let before = s_norm.measure_loudness(one_sec()).expect("before 5.1");
++	assert!(before.integrated_lufs < -18.0);
++	let norm = s_norm
++		.normalize_loudness(one_sec(), -14.0, Some(-1.0))
++		.expect("normalize 5.1");
++	assert!(norm.applied);
++	let after = s_norm.measure_loudness(one_sec()).expect("after 5.1");
++	assert!(
++		(after.integrated_lufs - (-14.0)).abs() < 0.3,
++		"normalized 5.1 LUFS {:.2} != -14.0",
++		after.integrated_lufs
++	);
++	assert!(after.peak_dbfs <= -0.95);
++}
+diff --git a/crates/quercus-engine/include/quercus_engine.h b/crates/quercus-engine/include/quercus_engine.h
+index f6559e09..bb39fd2c 100644
+--- a/crates/quercus-engine/include/quercus_engine.h
++++ b/crates/quercus-engine/include/quercus_engine.h
+@@ -11,7 +11,7 @@
+ extern "C" {
+ #endif
+ 
+-/* 63 POD structs, 16 enums, 787 functions. */
++/* 63 POD structs, 16 enums, 789 functions. */
+ 
+ /* 3x3 color matrix returned by the colormath helpers. */
+ typedef struct QuercusMat3 { float v[3][3]; } QuercusMat3;
+@@ -1529,12 +1529,14 @@ int32_t quercus_render_textengine_font_option_count(void);
+ int32_t quercus_render_textengine_font_option_display_at(int32_t index, uint8_t* buf, size_t buf_len);
+ int32_t quercus_render_textengine_font_option_family_at(int32_t index, uint8_t* buf, size_t buf_len);
+ void quercus_render_textengine_install(void);
++bool quercus_sequence_audio_params(const void* project, uint64_t id, StreamAudioParams* out);
+ uint64_t quercus_sequence_create(const void* project, const uint8_t* name, size_t name_len);
+ Rational quercus_sequence_frame_rate(const void* project, uint64_t id);
+ bool quercus_sequence_geometry(const void* project, uint64_t id, int32_t* width, int32_t* height);
+ int32_t quercus_sequence_interlaced(const void* project, uint64_t id);
+ Rational quercus_sequence_length(const void* project, uint64_t id);
+ Rational quercus_sequence_playhead(const void* project, uint64_t id);
++bool quercus_sequence_set_audio_params(const void* project, uint64_t id, int32_t sample_rate, uint64_t channel_layout);
+ bool quercus_sequence_set_interlaced(const void* project, uint64_t id, bool interlaced);
+ bool quercus_sequence_set_pixel_aspect(const void* project, uint64_t id, int32_t num, int32_t den);
+ bool quercus_sequence_set_video_params(const void* project, uint64_t id, int32_t width, int32_t height, int32_t frame_rate_num, int32_t frame_rate_den);
+diff --git a/crates/quercus-engine/src/editor/audio.rs b/crates/quercus-engine/src/editor/audio.rs
+index d3b3b0b4..86e9e692 100644
+--- a/crates/quercus-engine/src/editor/audio.rs
++++ b/crates/quercus-engine/src/editor/audio.rs
+@@ -262,6 +262,27 @@ pub struct QuercusLoudnessNormalization {
+ 	pub applied: bool,
+ }
+ 
++/// Measure an owned rendered audio buffer using BS.1770-4 layout weights when
++/// a channel layout mask is available, falling back to uniform weights otherwise.
++fn measure_buffer_loudness(
++	audio: &crate::preview_audio::AudioBufferData,
++) -> quercus_render::audio::LoudnessMeasurement {
++	let rate = audio.sample_rate.max(1) as u32;
++	if audio.channel_layout != 0 {
++		quercus_render::audio::measure_loudness_with_layout(
++			&audio.samples,
++			rate,
++			audio.channel_layout,
++		)
++	} else {
++		quercus_render::audio::measure_loudness(
++			&audio.samples,
++			rate,
++			audio.channel_count.max(1) as u16,
++		)
++	}
++}
++
+ /// The session's current sequence, or `None` when none is selected.
+ fn current_sequence(session: &EditorSessionHandle) -> Option<NodeId> {
+ 	let state = session.inner.lock().unwrap_or_else(|e| e.into_inner());
+@@ -310,11 +331,7 @@ pub unsafe extern "C" fn quercus_editor_measure_loudness(
+ 	let Ok(audio) = crate::preview_audio::render_sequence_audio(project, sequence, range) else {
+ 		return false;
+ 	};
+-	let measured = quercus_render::audio::measure_loudness(
+-		&audio.samples,
+-		audio.sample_rate.max(1) as u32,
+-		audio.channel_count.max(1) as u16,
+-	);
++	let measured = measure_buffer_loudness(&audio);
+ 	*out = QuercusLoudness {
+ 		integrated_lufs: measured.integrated_lufs,
+ 		peak_dbfs: measured.peak_dbfs,
+@@ -391,11 +408,7 @@ pub unsafe extern "C" fn quercus_editor_normalize_loudness(
+ 		else {
+ 			return false;
+ 		};
+-		let measured = quercus_render::audio::measure_loudness(
+-			&audio.samples,
+-			audio.sample_rate.max(1) as u32,
+-			audio.channel_count.max(1) as u16,
+-		);
++		let measured = measure_buffer_loudness(&audio);
+ 		let Some(norm) = quercus_render::audio::normalization_gain(measured, target_lufs, ceiling)
+ 		else {
+ 			return false;
+@@ -502,11 +515,7 @@ pub unsafe extern "C" fn quercus_editor_normalize_clip_loudness(
+ 		if !old_gain.is_finite() || old_gain <= 0.0 {
+ 			return false;
+ 		}
+-		let measured = quercus_render::audio::measure_loudness(
+-			&audio.samples,
+-			audio.sample_rate.max(1) as u32,
+-			audio.channel_count.max(1) as u16,
+-		);
++		let measured = measure_buffer_loudness(&audio);
+ 		let Some(norm) = quercus_render::audio::normalization_gain(measured, target_lufs, ceiling)
+ 		else {
+ 			return false;
+diff --git a/crates/quercus-engine/src/node.rs b/crates/quercus-engine/src/node.rs
+index f4d864fd..e154e60d 100644
+--- a/crates/quercus-engine/src/node.rs
++++ b/crates/quercus-engine/src/node.rs
+@@ -2227,6 +2227,110 @@ pub unsafe extern "C" fn quercus_sequence_set_interlaced(
+ 	.unwrap_or(false)
+ }
+ 
++/// Reads the sequence's primary audio stream parameters into `*out`.
++///
++/// The values come from the sequence's first audio stream (sample rate in Hz,
++/// FFmpeg-style channel-layout bitmask, and sample format discriminant). A
++/// sequence with no audio stream fails without writing `*out`. Pair with
++/// `quercus_sequence_set_audio_params`.
++///
++/// # Returns
++///
++/// `false` — writing nothing — for a null handle, null `out`, malformed or
++/// non-sequence `id`, or a sequence with no audio stream parameters; `true`
++/// otherwise.
++///
++/// # Safety
++///
++/// `project` must be null or a live handle owned by the caller; `out` must be
++/// null or writable for one `QuercusStreamAudioParams`.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn quercus_sequence_audio_params(
++	project: *const ProjectHandle,
++	id: u64,
++	out: *mut QuercusStreamAudioParams,
++) -> bool {
++	if out.is_null() {
++		return false;
++	}
++	let Some(id) = NodeId::from_identity(id) else {
++		return false;
++	};
++	let params = with_project(project, |g| {
++		g.graph
++			.get(id)
++			.and_then(|e| e.behavior.as_any())
++			.and_then(|a| a.downcast_ref::<SequenceBehavior>())
++			.and_then(|s| s.audio_params.first())
++			.map(QuercusStreamAudioParams::from_native)
++	})
++	.flatten();
++	match params {
++		Some(v) => {
++			unsafe { out.write(v) };
++			true
++		}
++		None => false,
++	}
++}
++
++/// Sets the sequence's output audio sample rate and channel layout mask.
++///
++/// `sample_rate` is in Hz (must be positive) and `channel_layout` is a
++/// non-zero FFmpeg native channel-layout bitmask with bit 63 clear (for
++/// example `0x4` mono, `0x3` stereo, `0x60F` 5.1, `0x3F` 5.1 back, `0x63F`
++/// 7.1). When the sequence has no audio stream yet, one is created with
++/// `F32Planar` sample format; otherwise the first stream's sample rate and
++/// channel layout are overwritten while preserving its format. This is a
++/// direct graph write: not undoable, and it does not set the project's
++/// modified flag.
++///
++/// # Returns
++///
++/// `false` for a null handle, a malformed/non-sequence `id`, a non-positive
++/// `sample_rate`, or an invalid/zero `channel_layout`; `true` otherwise.
++///
++/// # Safety
++///
++/// `project` must be null or a live handle owned by the caller for the duration
++/// of the call.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn quercus_sequence_set_audio_params(
++	project: *const ProjectHandle,
++	id: u64,
++	sample_rate: i32,
++	channel_layout: u64,
++) -> bool {
++	if sample_rate <= 0 || channel_layout == 0 || (channel_layout & (1u64 << 63)) != 0 {
++		return false;
++	}
++	let Some(id) = NodeId::from_identity(id) else {
++		return false;
++	};
++	with_project_mut(project, |g| {
++		let Some(s) = g
++			.graph
++			.get_mut(id)
++			.and_then(|e| e.behavior.as_any_mut())
++			.and_then(|a| a.downcast_mut::<SequenceBehavior>())
++		else {
++			return false;
++		};
++		if let Some(a) = s.audio_params.first_mut() {
++			a.sample_rate = sample_rate;
++			a.channel_layout = channel_layout;
++		} else {
++			s.audio_params.push(quercus_node::value::AudioParams {
++				sample_rate,
++				channel_layout,
++				format: quercus_core::SampleFormat::F32Planar as i32,
++			});
++		}
++		true
++	})
++	.unwrap_or(false)
++}
++
+ /// Whether the process-wide undo stack can undo right now.
+ ///
+ /// The stack is global — shared by all projects and by this crate's editing entry
+diff --git a/crates/quercus-engine/src/node/tests.rs b/crates/quercus-engine/src/node/tests.rs
+index efa37bef..722f1642 100644
+--- a/crates/quercus-engine/src/node/tests.rs
++++ b/crates/quercus-engine/src/node/tests.rs
+@@ -163,6 +163,60 @@ fn node_label_and_sequence_params() {
+ 			1
+ 		));
+ 
++		// Default audio params (48 kHz stereo) + 5.1 round-trip and boundary validation.
++		let mut audio = QuercusStreamAudioParams::default();
++		assert!(quercus_sequence_audio_params(project, seq, &mut audio));
++		assert_eq!(audio.sample_rate, 48_000);
++		assert_eq!(audio.channel_layout, 0x3);
++		assert!(quercus_sequence_set_audio_params(
++			project, seq, 44_100, 0x60F
++		));
++		assert!(quercus_sequence_audio_params(project, seq, &mut audio));
++		assert_eq!(audio.sample_rate, 44_100);
++		assert_eq!(audio.channel_layout, 0x60F);
++
++		// Invalid inputs rejected at the C ABI boundary without mutating state or `*out`.
++		let sentinel = QuercusStreamAudioParams {
++			sample_rate: 99,
++			channel_layout: 0x1,
++			format: 7,
++		};
++		let mut out = sentinel;
++		assert!(!quercus_sequence_audio_params(
++			project,
++			seq,
++			std::ptr::null_mut()
++		));
++		assert!(!quercus_sequence_audio_params(
++			std::ptr::null(),
++			seq,
++			&mut out
++		));
++		assert!(!quercus_sequence_audio_params(project, folder, &mut out));
++		assert_eq!(out.sample_rate, sentinel.sample_rate);
++		assert_eq!(out.channel_layout, sentinel.channel_layout);
++		assert!(!quercus_sequence_set_audio_params(project, seq, 0, 0x60F));
++		assert!(!quercus_sequence_set_audio_params(project, seq, -1, 0x60F));
++		assert!(!quercus_sequence_set_audio_params(project, seq, 48_000, 0));
++		assert!(!quercus_sequence_set_audio_params(
++			project,
++			seq,
++			48_000,
++			1u64 << 63
++		));
++		assert!(!quercus_sequence_set_audio_params(
++			project, folder, 48_000, 0x60F
++		));
++		assert!(!quercus_sequence_set_audio_params(
++			std::ptr::null(),
++			seq,
++			48_000,
++			0x60F
++		));
++		assert!(quercus_sequence_audio_params(project, seq, &mut audio));
++		assert_eq!(audio.sample_rate, 44_100);
++		assert_eq!(audio.channel_layout, 0x60F);
++
+ 		quercus_project_release(project);
+ 		assert!(quercus_undo::global::clear().is_ok());
+ 	}
+diff --git a/crates/quercus-engine/src/preview_audio.rs b/crates/quercus-engine/src/preview_audio.rs
+index 78a21182..04860759 100644
+--- a/crates/quercus-engine/src/preview_audio.rs
++++ b/crates/quercus-engine/src/preview_audio.rs
+@@ -581,7 +581,17 @@ pub(crate) fn sequence_audio_params(project: &Project, sequence: NodeId) -> (i32
+ 	else {
+ 		return (48_000, 0x3);
+ 	};
+-	(params.sample_rate.max(1), params.channel_layout.max(1))
++	let sample_rate = if params.sample_rate > 0 {
++		params.sample_rate
++	} else {
++		48_000
++	};
++	let channel_layout = if params.channel_layout != 0 {
++		params.channel_layout
++	} else {
++		0x3
++	};
++	(sample_rate, channel_layout)
+ }
+ 
+ /// Mix one sequence range through the normal public preview-audio path,
+diff --git a/crates/quercus-node/src/nodes/pan.rs b/crates/quercus-node/src/nodes/pan.rs
+index 830f5933..ebd946cc 100644
+--- a/crates/quercus-node/src/nodes/pan.rs
++++ b/crates/quercus-node/src/nodes/pan.rs
+@@ -144,6 +144,11 @@ impl NodeBehavior for PanNode {
+ 				.value_at_time(PANNING_INPUT, -1, range.in_())
+ 				.to_double(),
+ 		};
++		let pan_val = if pan_val.is_finite() {
++			pan_val.clamp(-1.0, 1.0)
++		} else {
++			0.0
++		};
+ 
+ 		for c in 0..output.channels {
+ 			for i in 0..output.sample_count {
+@@ -152,15 +157,19 @@ impl NodeBehavior for PanNode {
+ 			}
+ 		}
+ 
+-		if pan_val > 0.0 {
+-			for i in 0..output.sample_count {
+-				let v = output.sample_value(0, i);
+-				output.set_sample_value(0, i, v * (1.0 - pan_val));
+-			}
+-		} else if pan_val < 0.0 {
+-			for i in 0..output.sample_count {
+-				let v = output.sample_value(1, i);
+-				output.set_sample_value(1, i, v * (1.0 - pan_val.abs()));
++		// Stereo balance applies to L/R (channels 0 and 1); mono passes
++		// through untouched and surround channels (2..) pass through intact.
++		if output.channels >= 2 {
++			if pan_val > 0.0 {
++				for i in 0..output.sample_count {
++					let v = output.sample_value(0, i);
++					output.set_sample_value(0, i, v * (1.0 - pan_val));
++				}
++			} else if pan_val < 0.0 {
++				for i in 0..output.sample_count {
++					let v = output.sample_value(1, i);
++					output.set_sample_value(1, i, v * (1.0 - pan_val.abs()));
++				}
+ 			}
+ 		}
+ 	}
+@@ -347,6 +356,51 @@ mod tests {
+ 		assert_eq!(out.sample_value(1, 0), 1.0);
+ 	}
+ 
++	#[test]
++	fn process_samples_mono_passes_through_and_surround_preserves_extra_channels() {
++		let (core, behavior) = create();
++		let range = TimeRange::new(Rational::new(0, 1), Rational::new(1, 1));
++
++		// Mono must pass through untouched for both positive and negative pan.
++		for pan in [-1.0, 0.5, 1.0] {
++			let buf = planar(1, 2, &[0.5, -0.25]);
++			let inputs = std::collections::BTreeMap::from([
++				(SAMPLES_INPUT.to_string(), NodeValue::Samples(buf)),
++				(PANNING_INPUT.to_string(), NodeValue::Float(pan)),
++			]);
++			let mut out = planar(1, 2, &[0.0, 0.0]);
++			behavior.process_samples(&core, &inputs, range, &mut out);
++			assert_eq!(out.sample_value(0, 0), 0.5);
++			assert_eq!(out.sample_value(0, 1), -0.25);
++		}
++
++		// 5.1 (6 channels): pan right attenuates FL (ch 0) and preserves FR..Rs (ch 1..5).
++		let buf = planar(6, 1, &[0.6, 0.5, 0.4, 0.3, 0.2, 0.1]);
++		let inputs = std::collections::BTreeMap::from([
++			(SAMPLES_INPUT.to_string(), NodeValue::Samples(buf)),
++			(PANNING_INPUT.to_string(), NodeValue::Float(1.0)),
++		]);
++		let mut out = planar(6, 1, &[0.0; 6]);
++		behavior.process_samples(&core, &inputs, range, &mut out);
++		assert_eq!(out.sample_value(0, 0), 0.0);
++		assert!((out.sample_value(1, 0) - 0.5).abs() < 1e-6);
++		assert!((out.sample_value(2, 0) - 0.4).abs() < 1e-6);
++		assert!((out.sample_value(3, 0) - 0.3).abs() < 1e-6);
++		assert!((out.sample_value(4, 0) - 0.2).abs() < 1e-6);
++		assert!((out.sample_value(5, 0) - 0.1).abs() < 1e-6);
++
++		// Out-of-range pan clamps instead of inverting phase.
++		let buf = planar(2, 1, &[0.8, 0.8]);
++		let inputs = std::collections::BTreeMap::from([
++			(SAMPLES_INPUT.to_string(), NodeValue::Samples(buf)),
++			(PANNING_INPUT.to_string(), NodeValue::Float(2.0)),
++		]);
++		let mut out = planar(2, 1, &[0.0; 2]);
++		behavior.process_samples(&core, &inputs, range, &mut out);
++		assert_eq!(out.sample_value(0, 0), 0.0);
++		assert!((out.sample_value(1, 0) - 0.8).abs() < 1e-6);
++	}
++
+ 	#[test]
+ 	fn duplicate_clones() {
+ 		let (core, behavior) = create();
+diff --git a/crates/quercus-node/src/sequence.rs b/crates/quercus-node/src/sequence.rs
+index f2342c53..09db8975 100644
+--- a/crates/quercus-node/src/sequence.rs
++++ b/crates/quercus-node/src/sequence.rs
+@@ -134,6 +134,10 @@ impl SequenceBehavior {
+ 		let width = config.get_int(None, "DefaultSequenceWidth", 1920);
+ 		let height = config.get_int(None, "DefaultSequenceHeight", 1080);
+ 		let sample_rate = config.get_int(None, "DefaultSequenceAudioFrequency", 48000);
++		let channel_layout = u64::try_from(config.get_int(None, "DefaultSequenceAudioLayout", 3))
++			.ok()
++			.filter(|&mask| mask != 0 && (mask & (1u64 << 63)) == 0)
++			.unwrap_or(0x3);
+ 		// The canonical setting is the "num/den" string
+ 		// `DefaultSequenceFrameRate` (a frame DURATION; the rate is
+ 		// den/num, see quercus-task's footage import). The `...Num`/`...Den`
+@@ -161,9 +165,9 @@ impl SequenceBehavior {
+ 			..Default::default()
+ 		}];
+ 		self.audio_params = vec![AudioParams {
+-			sample_rate,
+-			channel_layout: 0x3, // stereo
+-			format: 4,           // f32
++			sample_rate: if sample_rate > 0 { sample_rate } else { 48000 },
++			channel_layout,
++			format: 4, // f32
+ 		}];
+ 	}
+ 
+diff --git a/crates/quercus-render/src/audio.rs b/crates/quercus-render/src/audio.rs
+index c0027b4c..15eaac1a 100644
+--- a/crates/quercus-render/src/audio.rs
++++ b/crates/quercus-render/src/audio.rs
+@@ -16,14 +16,17 @@
+ 
+ //! Audio loudness analysis and the sequence master-bus effect setting.
+ //!
+-//! [`measure_loudness`] approximates EBU R128 / ITU-R BS.1770 integrated
+-//! loudness from an interleaved f32 buffer: K-weighting (high shelf +
+-//! high pass), 400 ms blocks with 75 % overlap, the -70 LUFS absolute gate
+-//! and the -10 dB relative gate, then the gated mean power. It is a
+-//! measurement approximation, not a certified R128 meter:
++//! [`measure_loudness`] and [`measure_loudness_with_layout`] approximate
++//! EBU R128 / ITU-R BS.1770 integrated loudness from an interleaved f32
++//! buffer: K-weighting (high shelf + high pass), 400 ms blocks with 75 %
++//! overlap, the -70 LUFS absolute gate and the -10 dB relative gate, then
++//! the gated mean power. It is a measurement approximation, not a certified
++//! R128 meter:
+ //!
+-//! - channel weights are all 1.0 because the API receives a channel count,
+-//!   not a channel layout (surround weights are therefore omitted);
++//! - [`measure_loudness`] uses uniform 1.0 channel weights because it takes
++//!   only a channel count; [`measure_loudness_with_layout`] applies
++//!   BS.1770-4 per-channel weights (LFE = 0.0, surround Ls/Rs = 1.41,
++//!   front/center = 1.0) from an FFmpeg native channel-layout bitmask;
+ //! - the reported peak is a 4x oversampled cubic-interpolation peak, not a
+ //!   spec-compliant 4x FIR true-peak meter;
+ //! - a buffer shorter than one 400 ms block is measured as one block
+@@ -370,8 +373,40 @@ fn k_weighting(rate: f64) -> (Biquad, Biquad) {
+ 	(shelf, high_pass)
+ }
+ 
++/// FFmpeg native channel-mask bits for ITU-R BS.1770-4 loudness weighting.
++const AV_CH_LOW_FREQUENCY: u64 = 1 << 3;
++const AV_CH_BACK_LEFT: u64 = 1 << 4;
++const AV_CH_BACK_RIGHT: u64 = 1 << 5;
++const AV_CH_SIDE_LEFT: u64 = 1 << 9;
++const AV_CH_SIDE_RIGHT: u64 = 1 << 10;
++const AV_CH_LOW_FREQUENCY_2: u64 = 1 << 35;
++
++/// Derive ITU-R BS.1770-4 per-channel power weights in FFmpeg native ascending
++/// bit order for `channel_layout`: LFE channels get `0.0` (excluded from
++/// integrated loudness), surround left/right (`BL`/`BR`/`SL`/`SR`) get `1.41`
++/// (~+1.5 dB), and front/center/other channels get `1.0`.
++fn bs1770_channel_weights(channel_layout: u64) -> Vec<f64> {
++	let mut weights = Vec::with_capacity(channel_layout.count_ones() as usize);
++	let mut remaining = channel_layout;
++	while remaining != 0 {
++		let bit = remaining & remaining.wrapping_neg();
++		let weight = if (bit & (AV_CH_LOW_FREQUENCY | AV_CH_LOW_FREQUENCY_2)) != 0 {
++			0.0
++		} else if (bit & (AV_CH_BACK_LEFT | AV_CH_BACK_RIGHT | AV_CH_SIDE_LEFT | AV_CH_SIDE_RIGHT))
++			!= 0
++		{
++			1.41
++		} else {
++			1.0
++		};
++		weights.push(weight);
++		remaining &= remaining - 1;
++	}
++	weights
++}
++
+ /// Approximate integrated loudness (LUFS) and true peak (dBFS) of an
+-/// interleaved f32 buffer.
++/// interleaved f32 buffer with uniform channel weights (`1.0`).
+ ///
+ /// `samples` is interleaved by `channels`; `rate` is the sample rate in
+ /// Hz. The buffer is K-weighted, split into 400 ms blocks with 75 %
+@@ -380,6 +415,43 @@ fn k_weighting(rate: f64) -> (Biquad, Biquad) {
+ /// Silence returns `f64::NEG_INFINITY` for both fields.
+ pub fn measure_loudness(samples: &[f32], rate: u32, channels: u16) -> LoudnessMeasurement {
+ 	let channels = channels as usize;
++	if channels == 0 {
++		return LoudnessMeasurement {
++			integrated_lufs: f64::NEG_INFINITY,
++			peak_dbfs: f64::NEG_INFINITY,
++		};
++	}
++	let weights = vec![1.0f64; channels];
++	measure_loudness_weighted(samples, rate, &weights)
++}
++
++/// Approximate integrated loudness (LUFS) and true peak (dBFS) of an
++/// interleaved f32 buffer using ITU-R BS.1770-4 channel weights derived from
++/// an FFmpeg native `channel_layout` bitmask.
++///
++/// Channels follow FFmpeg's ascending bit order (`0x3` = stereo, `0x60F` =
++/// 5.1 side, `0x3F` = 5.1 back): LFE channels are excluded from integrated
++/// loudness (`G_i = 0.0`) while still included in `peak_dbfs`, surround
++/// channels (`BL`/`BR`/`SL`/`SR`) carry `G_i = 1.41` (+1.5 dB), and
++/// front/center channels carry `G_i = 1.0`. Mono (`0x4`) and stereo (`0x3`)
++/// match [`measure_loudness`] identically.
++pub fn measure_loudness_with_layout(
++	samples: &[f32],
++	rate: u32,
++	channel_layout: u64,
++) -> LoudnessMeasurement {
++	if channel_layout == 0 {
++		return LoudnessMeasurement {
++			integrated_lufs: f64::NEG_INFINITY,
++			peak_dbfs: f64::NEG_INFINITY,
++		};
++	}
++	let weights = bs1770_channel_weights(channel_layout);
++	measure_loudness_weighted(samples, rate, &weights)
++}
++
++fn measure_loudness_weighted(samples: &[f32], rate: u32, weights: &[f64]) -> LoudnessMeasurement {
++	let channels = weights.len();
+ 	if channels == 0 || rate == 0 || samples.len() < channels {
+ 		return LoudnessMeasurement {
+ 			integrated_lufs: f64::NEG_INFINITY,
+@@ -395,16 +467,21 @@ pub fn measure_loudness(samples: &[f32], rate: u32, channels: u16) -> LoudnessMe
+ 		f64::NEG_INFINITY
+ 	};
+ 
+-	// K-weight each channel into a planar buffer for block analysis.
++	// K-weight each weighted channel into a planar buffer for block analysis.
+ 	let (shelf_coeffs, high_pass_coeffs) = k_weighting(rate_f);
+-	let mut planar = vec![vec![0.0f64; frames]; channels];
+-	for channel in 0..channels {
++	let mut planar = vec![Vec::new(); channels];
++	for (channel, &weight) in weights.iter().enumerate() {
++		if weight <= 0.0 {
++			continue;
++		}
+ 		let mut shelf = shelf_coeffs;
+ 		let mut high_pass = high_pass_coeffs;
++		let mut lane = Vec::with_capacity(frames);
+ 		for frame in 0..frames {
+ 			let x = f64::from(samples[frame * channels + channel]);
+-			planar[channel][frame] = high_pass.process(shelf.process(x));
++			lane.push(high_pass.process(shelf.process(x)));
+ 		}
++		planar[channel] = lane;
+ 	}
+ 
+ 	let block_frames = (rate_f * 0.4).round().max(1.0) as usize;
+@@ -431,12 +508,15 @@ pub fn measure_loudness(samples: &[f32], rate: u32, channels: u16) -> LoudnessMe
+ 	for start in starts {
+ 		let end = (start + block_len).min(frames);
+ 		let mut sum = 0.0f64;
+-		for channel in 0..channels {
++		for (channel, &weight) in weights.iter().enumerate() {
++			if weight <= 0.0 {
++				continue;
++			}
+ 			let mut square_sum = 0.0f64;
+ 			for value in &planar[channel][start..end] {
+ 				square_sum += value * value;
+ 			}
+-			sum += square_sum / (end - start) as f64;
++			sum += weight * (square_sum / (end - start) as f64);
+ 		}
+ 		powers.push(sum);
+ 	}
+@@ -516,6 +596,55 @@ mod tests {
+ 		// Invalid geometry is also silence, not a panic.
+ 		let measured = measure_loudness(&[], 0, 0);
+ 		assert_eq!(measured.integrated_lufs, f64::NEG_INFINITY);
++		let zero_layout = measure_loudness_with_layout(&vec![0.5f32; 48_000], 48_000, 0);
++		assert_eq!(zero_layout.integrated_lufs, f64::NEG_INFINITY);
++		assert_eq!(zero_layout.peak_dbfs, f64::NEG_INFINITY);
++	}
++
++	#[test]
++	fn measure_loudness_with_layout_applies_bs1770_51_weights() {
++		let rate = 48_000;
++		let tone = sine(1_000.0, 0.25, rate, 1.0);
++		let frames = tone.len();
++
++		// Stereo matches measure_loudness identically.
++		let mut stereo = Vec::with_capacity(frames * 2);
++		for &s in &tone {
++			stereo.extend_from_slice(&[s, s]);
++		}
++		assert_eq!(
++			measure_loudness_with_layout(&stereo, rate, 0x3),
++			measure_loudness(&stereo, rate, 2)
++		);
++
++		let single_ch_51 = |active_ch: usize| -> Vec<f32> {
++			let mut buf = vec![0.0f32; frames * 6];
++			for (f, &s) in tone.iter().enumerate() {
++				buf[f * 6 + active_ch] = s;
++			}
++			buf
++		};
++
++		// Test both FFmpeg 5.1 side (0x60F) and 5.1 back (0x3F).
++		for layout in [0x60Fu64, 0x3Fu64] {
++			// Channel 0 (FL): weight 1.0.
++			let fl = measure_loudness_with_layout(&single_ch_51(0), rate, layout);
++			// Channel 3 (LFE): weight 0.0 (excluded from LUFS, still metered by true peak).
++			let lfe = measure_loudness_with_layout(&single_ch_51(3), rate, layout);
++			assert_eq!(lfe.integrated_lufs, f64::NEG_INFINITY);
++			assert!(
++				(lfe.peak_dbfs - fl.peak_dbfs).abs() < 0.01,
++				"LFE must still contribute to true peak"
++			);
++			// Channel 4 (Ls / BL or SL): weight 1.41 (+1.492 dB vs FL).
++			let ls = measure_loudness_with_layout(&single_ch_51(4), rate, layout);
++			let expected_delta = 10.0 * 1.41f64.log10();
++			assert!(
++				((ls.integrated_lufs - fl.integrated_lufs) - expected_delta).abs() < 1e-6,
++				"layout 0x{layout:x}: surround delta {} != {expected_delta}",
++				ls.integrated_lufs - fl.integrated_lufs
++			);
++		}
+ 	}
+ 
+ 	#[test]
+diff --git a/crates/quercus-render/src/eval/audio.rs b/crates/quercus-render/src/eval/audio.rs
+index ea515d1a..4fff141b 100644
+--- a/crates/quercus-render/src/eval/audio.rs
++++ b/crates/quercus-render/src/eval/audio.rs
+@@ -361,6 +361,9 @@ fn apply_animated_pan(
+ 	first_sample: i64,
+ 	rate: u32,
+ ) {
++	if channels < 2 {
++		return;
++	}
+ 	let fallback = effect_param(effect, quercus_node::block::AUDIO_PAN_INPUT, 0.0);
+ 	let rate_i64 = i64::from(rate);
+ 	for frame in 0..frames {
+@@ -370,7 +373,7 @@ fn apply_animated_pan(
+ 		let base = frame * channels;
+ 		if pan > 0.0 {
+ 			buf[base] = finite_f32_sample(f64::from(sanitize_f32(buf[base])) * (1.0 - pan));
+-		} else if pan < 0.0 && channels >= 2 {
++		} else if pan < 0.0 {
+ 			buf[base + 1] =
+ 				finite_f32_sample(f64::from(sanitize_f32(buf[base + 1])) * (1.0 - pan.abs()));
+ 		}
+diff --git a/crates/quercus-render/src/eval/tests.rs b/crates/quercus-render/src/eval/tests.rs
+index 2a373374..09ed3b44 100644
+--- a/crates/quercus-render/src/eval/tests.rs
++++ b/crates/quercus-render/src/eval/tests.rs
+@@ -3558,11 +3558,11 @@ fn clip_animated_volume_and_pan_effects_ramp_channels() {
+ 		assert!((quad[base + 3] - 1.0).abs() < 1e-6, "ch3 untouched");
+ 	}
+ 
+-	// Mono audio: negative pan is a no-op (no channel 1), positive pan attenuates
+-	// channel 0 identically to `pan.rs::process_samples`.
++	// Mono audio: panning balances L/R only, so a 1-channel buffer passes
++	// through untouched identically to `pan.rs::process_samples`.
+ 	let mut mono = vec![1.0f32; 5];
+ 	process_clip_audio(&mut mono, 5, 1, &clip_pan, 0, 4, None);
+-	for (frame, want) in [1.0f32, 1.0, 1.0, 0.5, 0.0].into_iter().enumerate() {
++	for (frame, want) in [1.0f32, 1.0, 1.0, 1.0, 1.0].into_iter().enumerate() {
+ 		assert!(
+ 			(mono[frame] - want).abs() < 1e-6,
+ 			"mono pan frame {frame}: got {}, want {want}",
+diff --git a/crates/quercus-task/src/export.rs b/crates/quercus-task/src/export.rs
+index 99ca6fc0..0c08128b 100644
+--- a/crates/quercus-task/src/export.rs
++++ b/crates/quercus-task/src/export.rs
+@@ -206,8 +206,23 @@ impl ExportTask {
+ 			crate::nodeops::pixel_format_from_code(self.encoding_params.video_pixel_format);
+ 		params.audio_enabled = self.encoding_params.audio_enabled as i32;
+ 		params.audio_codec = self.encoding_params.audio_codec;
+-		params.audio_sample_rate = self.encoding_params.audio_sample_rate;
+-		params.audio_channel_layout = self.encoding_params.audio_channel_layout;
++		if self.encoding_params.audio_enabled {
++			let (seq_rate, seq_layout) =
++				nodeops::sequence_audio_params(&self.viewer_node.0, self.viewer_node.1);
++			params.audio_sample_rate = if self.encoding_params.audio_sample_rate > 0 {
++				self.encoding_params.audio_sample_rate
++			} else {
++				seq_rate
++			};
++			params.audio_channel_layout = if self.encoding_params.audio_channel_layout != 0 {
++				self.encoding_params.audio_channel_layout
++			} else {
++				seq_layout
++			};
++		} else {
++			params.audio_sample_rate = self.encoding_params.audio_sample_rate;
++			params.audio_channel_layout = self.encoding_params.audio_channel_layout;
++		}
+ 		params.subtitles_enabled = self.encoding_params.subtitles_enabled as i32;
+ 		params.export_length_num = self.encoding_params.export_length_num;
+ 		params.export_length_den = self.encoding_params.export_length_den;
+diff --git a/crates/quercus-task/src/nodeops.rs b/crates/quercus-task/src/nodeops.rs
+index 4fb5c674..9b6be827 100644
+--- a/crates/quercus-task/src/nodeops.rs
++++ b/crates/quercus-task/src/nodeops.rs
+@@ -437,7 +437,18 @@ pub fn sequence_audio_params(project: &ProjectRef, sequence: NodeId) -> (i32, u6
+ 		return (48000, 0x3);
+ 	};
+ 	match seq.audio_params.first() {
+-		Some(a) => (a.sample_rate, a.channel_layout),
++		Some(a) => (
++			if a.sample_rate > 0 {
++				a.sample_rate
++			} else {
++				48000
++			},
++			if a.channel_layout != 0 {
++				a.channel_layout
++			} else {
++				0x3
++			},
++		),
+ 		None => (48000, 0x3),
+ 	}
+ }
+diff --git a/docs/c-api/reference.md b/docs/c-api/reference.md
+index 6bfe54a2..5859c807 100644
+--- a/docs/c-api/reference.md
++++ b/docs/c-api/reference.md
+@@ -5,9 +5,9 @@
+ | Property | Value |
+ | --- | --- |
+ | Source header | `crates/quercus-engine/include/quercus_engine.h` |
+-| Header SHA-256 | `6d99707426a33bea6298a5a4471069fb222a25e0848717c6da6cce59022fc5b8` |
+-| Header lines | 1663 |
+-| Functions | 787 |
++| Header SHA-256 | `d5ec1dc6acc7eca6f60a5826270c7fb914485db165994177283d5aa76501ded7` |
++| Header lines | 1665 |
++| Functions | 789 |
+ | Modules | 26 |
+ | Named POD structs | 63 |
+ | Additional inline structs | 1 (`QuercusMat3`) |
+@@ -43,7 +43,7 @@ python3 tooling/gen_c_header.py --check     # verify the source header
+ | [`editor`](#module-editor) | 118 |
+ | [`project`](#module-project) | 28 |
+ | [`footage`](#module-footage) | 13 |
+-| [`sequence`](#module-sequence) | 11 |
++| [`sequence`](#module-sequence) | 13 |
+ | [`track`](#module-track) | 18 |
+ | [`tracklist`](#module-tracklist) | 3 |
+ | [`block`](#module-block) | 21 |
+@@ -65,7 +65,7 @@ python3 tooling/gen_c_header.py --check     # verify the source header
+ | [`generator`](#module-generator) | 1 |
+ | [`folder`](#module-folder) | 3 |
+ | [`video`](#module-video) | 5 |
+-| **Total** | **787** |
++| **Total** | **789** |
+ 
+ ## Enums (16)
+ 
+@@ -2675,8 +2675,12 @@ bool quercus_footage_video_params(const void* project, uint64_t id, int32_t ordi
+ int32_t quercus_footage_video_stream_count(const void* project, uint64_t id);
+ ```
+ <a id="module-sequence"></a>
+-## Module: `sequence` (11 functions)
++## Module: `sequence` (13 functions)
+ 
++### `quercus_sequence_audio_params` — Returns the sequence's primary audio stream parameters (sample rate, FFmpeg channel-layout mask, and sample format), or `None` when the token is not a sequence or has no audio stream parameters.
++```c
++bool quercus_sequence_audio_params(const void* project, uint64_t id, StreamAudioParams* out);
++```
+ ### `quercus_sequence_create` — Creates a sequence with the default 2V+2A track layout, mounted in the bin root. (Creation itself is not undoable, like the app.)
+ ```c
+ uint64_t quercus_sequence_create(const void* project, const uint8_t* name, size_t name_len);
+@@ -2701,6 +2705,10 @@ Rational quercus_sequence_length(const void* project, uint64_t id);
+ ```c
+ Rational quercus_sequence_playhead(const void* project, uint64_t id);
+ ```
++### `quercus_sequence_set_audio_params` — Sets the sequence's output audio sample rate (Hz, must be positive) and FFmpeg native channel-layout bitmask (non-zero, bit 63 clear, such as `crate::audio::CHANNEL_LAYOUT_STEREO` or `crate::audio::CHANNEL_LAYOUT_5POINT1`).
++```c
++bool quercus_sequence_set_audio_params(const void* project, uint64_t id, int32_t sample_rate, uint64_t channel_layout);
++```
+ ### `quercus_sequence_set_interlaced` — Sets the sequence's interlaced flag (true when it was a sequence).
+ ```c
+ bool quercus_sequence_set_interlaced(const void* project, uint64_t id, bool interlaced);
+@@ -4786,6 +4794,6 @@ Summaries are harvested from contiguous `///` blocks in the Rust SDK by matching
+ 
+ | Item | Documented | Total |
+ | --- | ---: | ---: |
+-| Functions (Rust SDK summary) | 718 | 787 |
+-| Functions (neutral fallback) | 69 | 787 |
++| Functions (Rust SDK summary) | 720 | 789 |
++| Functions (neutral fallback) | 69 | 789 |
+ | Types and callbacks (Rust SDK summary) | 70 | 93 |
+diff --git a/tooling/gen_c_api_docs.py b/tooling/gen_c_api_docs.py
+index e9dc118d..367fddcf 100644
+--- a/tooling/gen_c_api_docs.py
++++ b/tooling/gen_c_api_docs.py
+@@ -39,7 +39,7 @@
+ # Counts asserted by the header's own provenance line and by the task that
+ # introduced this reference. Any drift means either the header or this parser
+ # is wrong; fail loudly instead of publishing an incomplete reference.
+-EXPECTED_FUNCTIONS = 787
++EXPECTED_FUNCTIONS = 789
+ EXPECTED_NAMED_STRUCTS = 63
+ EXPECTED_ENUMS = 16
+ EXPECTED_CALLBACKS = 13

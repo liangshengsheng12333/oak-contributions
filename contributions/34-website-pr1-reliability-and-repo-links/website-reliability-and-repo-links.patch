@@ -1,0 +1,1100 @@
+From d7efb56a3994bc341891cd405b1dfb0fd44e7627 Mon Sep 17 00:00:00 2001
+From: liangshengsheng12333
+ <337343742+liangshengsheng12333@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 15:05:16 +0800
+Subject: [PATCH] Fix release sync persistence, report validation, admin form
+ safety, and repo links
+
+---
+ README.md            |   4 +-
+ main.go              |  23 +++-
+ main_test.go         | 304 +++++++++++++++++++++++++++++++++++++++++++
+ releases.go          | 126 ++++++++++++++----
+ reports.go           |  64 +++++++--
+ storage.go           |  90 ++++++++++++-
+ web/demo.html        |   2 +-
+ web/index.html       |   8 +-
+ web/static/icons.svg |   3 +
+ web/static/site.js   |  50 ++++---
+ 10 files changed, 607 insertions(+), 67 deletions(-)
+
+diff --git a/README.md b/README.md
+index 9f8ee75..fb18406 100644
+--- a/README.md
++++ b/README.md
+@@ -1,6 +1,6 @@
+ # Oak Video Editor 官网
+ 
+-[Oak](https://github.com/OakVideoEditorCommunity/oak) 是一款从 Olive 分支发展而来的开源桌面视频编辑器，支持 Windows、macOS 和 Linux。0.5 系列以 Rust 重写，桌面应用、命令行工具和后台工作进程共享 [Quercus 引擎](https://github.com/OakVideoEditorCommunity/quercus-engine)。
++[Oak](https://github.com/OakVideoEditorCommunity/oak-editor) 是一款从 Olive 分支发展而来的开源桌面视频编辑器，支持 Windows、macOS 和 Linux。0.5 系列以 Rust 重写，桌面应用、命令行工具和后台工作进程共享 [Quercus 引擎](https://github.com/OakVideoEditorCommunity/quercus-engine)。
+ 
+ 剪辑时可以用代理素材降低预览负担，在多轨时间线上分别处理画面、对白和配乐。OpenFX 支持扩展效果，OpenColorIO 与 LUT 用于管理色彩转换。工程编辑记录默认写入 SQLite，也支持 PostgreSQL。OpenTimelineIO 和 Final Cut Pro XML 用于与其他剪辑软件交换序列。具体功能以对应版本为准。
+ 
+@@ -51,7 +51,7 @@ Compose 启动 website 和 PostgreSQL 16。宿主机的 3000 与 8081 均映射
+ - GET /api/v1/docs、/api/v1/docs/versions 和 /api/v1/docs/{version}/{lang}/{slug} 读取本地文档，版本可省略。
+ - 管理接口使用 Authorization Bearer 令牌。POST /api/admin/releases/sync 接受空对象或包含 tag 的 JSON，GET /api/admin/releases/sync/status 查看结果。
+ 
+-启动时先加载 releases.json，随后每 30 分钟刷新 GitHub 最近 100 条发布记录，忽略草稿与调试包。刷新失败保留当前列表。自动刷新只更新元数据，管理员触发同步后才镜像缺失的安装包。若需更新离线快照，仅保留公开版本及必要字段。
++启用 PostgreSQL 且库中已有发布记录时，启动优先从数据库加载以保留存量版本、UUID 和 R2 键；未配数据库或空库时才加载内置 releases.json。随后每 30 分钟刷新 GitHub 最近 100 条发布记录，忽略草稿与调试包。刷新失败保留当前列表。自动刷新只更新元数据，管理员触发同步后才镜像缺失的安装包。若需更新离线快照，仅保留公开版本及必要字段。
+ 
+ ## 验证
+ 
+diff --git a/main.go b/main.go
+index 50ac3f1..6f9c863 100644
+--- a/main.go
++++ b/main.go
+@@ -8,6 +8,7 @@ import (
+ 	"io/fs"
+ 	"log"
+ 	"net/http"
++	"net/url"
+ 	"os"
+ 	"strings"
+ 	"time"
+@@ -41,6 +42,18 @@ func env(key, fallback string) string {
+ 	return fallback
+ }
+ 
++func repoURL(owner, repo string) string {
++	return "https://github.com/" + url.PathEscape(owner) + "/" + url.PathEscape(repo)
++}
++
++func editorRepoURL() string {
++	return repoURL(env("GITHUB__OWNER", "OakVideoEditorCommunity"), "oak-editor")
++}
++
++func releaseRepoURL() string {
++	return repoURL(env("GITHUB__OWNER", "OakVideoEditorCommunity"), env("GITHUB__REPO", "oak"))
++}
++
+ func routes() http.Handler {
+ 	m := http.NewServeMux()
+ 	assets, _ := fs.Sub(files, "web/static")
+@@ -71,7 +84,10 @@ func routes() http.Handler {
+ 					return
+ 				}
+ 				list := catalog.Load().Releases
+-				current := list[0]
++				var current Release
++				if len(list) > 0 {
++					current = list[0]
++				}
+ 				if v := r.PathValue("version"); v != "" {
+ 					found := false
+ 					for _, rel := range list {
+@@ -96,7 +112,7 @@ func routes() http.Handler {
+ 					"Shots": []string{"Summit", "Forest", "Sunrise", "Glacier"},
+ 					"EN":    base == "/en", "Base": base, "Alt": alt + strings.TrimPrefix(r.URL.Path, base),
+ 					"Path": path, "Release": current, "List": list,
+-					"Repo": "https://github.com/OakVideoEditorCommunity/oak",
++					"Repo": editorRepoURL(), "ReleaseRepo": releaseRepoURL(),
+ 				}); err != nil {
+ 
+ 					log.Print(err)
+@@ -109,8 +125,7 @@ func routes() http.Handler {
+ 
+ func main() {
+ 	setupStorage()
+-	data, _ := files.ReadFile("releases.json")
+-	if err := publish(data); err != nil {
++	if err := bootstrapCatalog(); err != nil {
+ 		log.Fatal(err)
+ 	}
+ 	go func() {
+diff --git a/main_test.go b/main_test.go
+index ec8bf7f..2f6ad80 100644
+--- a/main_test.go
++++ b/main_test.go
+@@ -8,8 +8,13 @@ import (
+ 	"net/http/httptest"
+ 	"os"
+ 	"path/filepath"
++	"regexp"
+ 	"strings"
+ 	"testing"
++	"time"
++	"unicode/utf8"
++
++	"github.com/google/uuid"
+ )
+ 
+ func site(t *testing.T) http.Handler {
+@@ -44,6 +49,35 @@ func TestPages(t *testing.T) {
+ 	if w := get(h, "/zh/docs/zh/setup"); w.Header().Get("Location") != "https://docs.oakvideoeditor.org/zh/setup" {
+ 		t.Fatal(w.Header())
+ 	}
++	for _, base := range []string{"/en", "/zh"} {
++		w := get(h, base)
++		if w.Code != http.StatusTemporaryRedirect || w.Header().Get("Location") != base+"/" {
++			t.Errorf("%s: got %d -> %q", base, w.Code, w.Header().Get("Location"))
++		}
++	}
++	home := get(h, "/").Body.String()
++	for _, want := range []string{
++		"https://github.com/OakVideoEditorCommunity/oak-editor",
++		"https://github.com/OakVideoEditorCommunity/oak-editor/blob/main/CONTRIBUTING.md",
++	} {
++		if !strings.Contains(home, want) {
++			t.Errorf("home missing %q", want)
++		}
++	}
++	download := get(h, "/download").Body.String()
++	if !strings.Contains(download, "https://github.com/OakVideoEditorCommunity/oak/releases/tag/") {
++		t.Error("download page missing release repo tag link")
++	}
++	adminHTML := get(h, "/admin").Body.String()
++	if strings.Contains(adminHTML, `name="token"`) || !strings.Contains(adminHTML, `id="admin-token"`) || !strings.Contains(adminHTML, `method="post"`) {
++		t.Error("unsafe admin form")
++	}
++	reportHTML := get(h, "/bug-report").Body.String()
++	for _, want := range []string{`method="post"`, `action="/api/v1/bug-reports"`, `enctype="multipart/form-data"`, `maxlength="255"`} {
++		if !strings.Contains(reportHTML, want) {
++			t.Errorf("bug-report form missing %q", want)
++		}
++	}
+ 	if get(h, "/releases/missing").Code != 404 {
+ 		t.Fatal("unknown release")
+ 	}
+@@ -53,6 +87,71 @@ func TestPages(t *testing.T) {
+ 	}
+ }
+ 
++func TestIcons(t *testing.T) {
++	svg, err := files.ReadFile("web/static/icons.svg")
++	if err != nil {
++		t.Fatal(err)
++	}
++	symRe := regexp.MustCompile(`id="([^"]+)"`)
++	symbols := map[string]bool{}
++	for _, m := range symRe.FindAllStringSubmatch(string(svg), -1) {
++		symbols[m[1]] = true
++	}
++	refRe := regexp.MustCompile(`template "i" "([^"]+)"`)
++	required := map[string]bool{"play": true, "pause": true}
++	for _, name := range []string{"web/index.html", "web/intro.html", "web/demo.html"} {
++		raw, err := files.ReadFile(name)
++		if err != nil {
++			t.Fatal(err)
++		}
++		for _, m := range refRe.FindAllStringSubmatch(string(raw), -1) {
++			required[m[1]] = true
++		}
++	}
++	for icon := range required {
++		if !symbols[icon] {
++			t.Errorf("missing icon symbol %q in web/static/icons.svg", icon)
++		}
++	}
++}
++
++func TestRefreshValidation(t *testing.T) {
++	site(t)
++	data, err := files.ReadFile("releases.json")
++	if err != nil {
++		t.Fatal(err)
++	}
++	altPayload := []byte(`[{"tag_name":"v0.9.9-test","body":"new","published_at":"2026-12-20T00:00:00Z","assets":[{"name":"oak-0.9.9-setup.exe","size":123,"browser_download_url":"https://github.com/OakVideoEditorCommunity/oak/releases/download/v0.9.9-test/oak-0.9.9-setup.exe"}]}]`)
++	altSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		w.Header().Set("Content-Type", "application/json")
++		w.Write(altPayload)
++	}))
++	defer altSrv.Close()
++	prev := githubAPIBase
++	defer func() { githubAPIBase = prev }()
++
++	githubAPIBase = altSrv.URL
++	before := catalog.Load()
++	if _, err := refresh("v9.9.9-missing", true); err == nil || !strings.Contains(err.Error(), "not found") {
++		t.Fatalf("expected missing tag error, got %v", err)
++	}
++	if catalog.Load() != before {
++		t.Fatal("missing tag mutated catalog")
++	}
++
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		w.Header().Set("Content-Type", "application/json")
++		w.Write(data)
++	}))
++	defer srv.Close()
++	githubAPIBase = srv.URL
++	tag := before.Releases[0].Tag
++	msg, err := refresh(tag, true)
++	if err != nil || !strings.Contains(msg, "R2 mirror disabled") {
++		t.Fatalf("unexpected mirror-disabled result: msg=%q err=%v", msg, err)
++	}
++}
++
+ func TestReleases(t *testing.T) {
+ 	h := site(t)
+ 	list := catalog.Load()
+@@ -127,6 +226,80 @@ func checkReports(t *testing.T, h http.Handler) {
+ 
+ func TestReports(t *testing.T) { checkReports(t, site(t)) }
+ 
++func postReport(t *testing.T, h http.Handler, title, version, content, email, logName string) *httptest.ResponseRecorder {
++	t.Helper()
++	var body bytes.Buffer
++	form := multipart.NewWriter(&body)
++	form.WriteField("title", title)
++	form.WriteField("version", version)
++	form.WriteField("content", content)
++	if email != "" {
++		form.WriteField("email", email)
++	}
++	if logName != "" {
++		f, _ := form.CreateFormFile("log", logName)
++		f.Write([]byte("sample log"))
++	}
++	form.Close()
++	req := httptest.NewRequest("POST", "/api/v1/bug-reports", &body)
++	req.Header.Set("Content-Type", form.FormDataContentType())
++	w := httptest.NewRecorder()
++	h.ServeHTTP(w, req)
++	return w
++}
++
++func TestReportValidationAndSorting(t *testing.T) {
++	h := site(t)
++	if w := postReport(t, h, strings.Repeat("a", 256), "0.5.2", "steps", "", ""); w.Code != 400 {
++		t.Errorf("long title: got %d", w.Code)
++	}
++	if w := postReport(t, h, "ok", strings.Repeat("a", 256), "steps", "", ""); w.Code != 400 {
++		t.Errorf("long version: got %d", w.Code)
++	}
++	if w := postReport(t, h, "ok", "0.5.2", "steps", strings.Repeat("a", 250)+"@example.com", ""); w.Code != 400 {
++		t.Errorf("long email: got %d", w.Code)
++	}
++	if sanitizeFilename(`..\..\evil.log`, "log") != "evil.log" || sanitizeFilename("", "log") != "log" {
++		t.Error("sanitizeFilename")
++	}
++
++	w1 := postReport(t, h, strings.Repeat("中", 255), "0.5.2", "older", "", strings.Repeat("x", 300)+".log")
++	if w1.Code != 201 {
++		t.Fatalf("first valid report: %d %s", w1.Code, w1.Body.String())
++	}
++	var r1 struct{ ID string }
++	if err := json.Unmarshal(w1.Body.Bytes(), &r1); err != nil {
++		t.Fatal(err)
++	}
++	time.Sleep(10 * time.Millisecond)
++	w2 := postReport(t, h, "newer report", strings.Repeat("版", 100), "newer", "", "")
++	if w2.Code != 201 {
++		t.Fatalf("second valid report: %d %s", w2.Code, w2.Body.String())
++	}
++	var r2 struct{ ID string }
++	if err := json.Unmarshal(w2.Body.Bytes(), &r2); err != nil {
++		t.Fatal(err)
++	}
++
++	req := httptest.NewRequest("GET", "/api/admin/bug-reports", nil)
++	req.Header.Set("Authorization", "Bearer test-only")
++	w := httptest.NewRecorder()
++	h.ServeHTTP(w, req)
++	var list struct {
++		Reports []map[string]any `json:"reports"`
++	}
++	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &list) != nil || len(list.Reports) < 2 {
++		t.Fatalf("list reports: %d %s", w.Code, w.Body.String())
++	}
++	if list.Reports[0]["id"] != r2.ID || list.Reports[1]["id"] != r1.ID {
++		t.Errorf("reports not sorted newest-first: %v, %v", list.Reports[0]["id"], list.Reports[1]["id"])
++	}
++	fn, _ := list.Reports[1]["log_filename"].(string)
++	if utf8.RuneCountInString(fn) > 255 || !strings.HasSuffix(fn, ".log") {
++		t.Errorf("unsanitized filename: %q", fn)
++	}
++}
++
+ func TestPostgres(t *testing.T) {
+ 	dsn := os.Getenv("OAK_TEST_DATABASE")
+ 	if dsn == "" {
+@@ -146,6 +319,137 @@ func TestPostgres(t *testing.T) {
+ 	if w.Code != 302 || strings.Contains(get(h, "/api/v1/stats/downloads").Body.String(), `"total":0`) {
+ 		t.Error("missing download")
+ 	}
++	if _, err := db.Exec("UPDATE releases SET release_notes='db-newer-notes',version='Oak Preview',is_prerelease=false WHERE id=$1", first); err != nil {
++		t.Fatal(err)
++	}
++	if err := bootstrapCatalog(); err != nil {
++		t.Fatal(err)
++	}
++	foundNotes := false
++	for _, rel := range catalog.Load().Releases {
++		if rel.ID == first {
++			if rel.Notes == "db-newer-notes" && rel.Version == strings.TrimPrefix(rel.Tag, "v") && rel.Pre == strings.Contains(rel.Tag, "-") {
++				foundNotes = true
++			}
++		}
++	}
++	if !foundNotes {
++		t.Error("bootstrapCatalog overwrote database release notes or failed to normalize version/prerelease")
++	}
++
++	asset := catalog.Load().Releases[0].Assets[0]
++	if _, err := db.Exec("UPDATE release_assets SET r2_key='releases/old/key' WHERE id=$1", asset.ID); err != nil {
++		t.Fatal(err)
++	}
++	data, err := files.ReadFile("releases.json")
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := publish(data); err != nil {
++		t.Fatal(err)
++	}
++	var key string
++	if err := db.QueryRow("SELECT coalesce(r2_key,'') FROM release_assets WHERE id=$1", asset.ID).Scan(&key); err != nil || key != "releases/old/key" {
++		t.Errorf("unchanged asset lost r2_key: key=%q err=%v", key, err)
++	}
++	var raw []map[string]any
++	if err := json.Unmarshal(data, &raw); err != nil {
++		t.Fatal(err)
++	}
++	mutated := false
++	for _, rel := range raw {
++		if rel["tag_name"] != catalog.Load().Releases[0].Tag {
++			continue
++		}
++		for _, item := range rel["assets"].([]any) {
++			m := item.(map[string]any)
++			if m["name"] == asset.Filename {
++				m["size"] = asset.Size + 1
++				mutated = true
++			}
++		}
++	}
++	if !mutated {
++		t.Fatal("failed to locate test asset in releases.json")
++	}
++	mutatedData, err := json.Marshal(raw)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := publish(mutatedData); err != nil {
++		t.Fatal(err)
++	}
++	if err := db.QueryRow("SELECT coalesce(r2_key,'') FROM release_assets WHERE id=$1", asset.ID).Scan(&key); err != nil || key != "" {
++		t.Errorf("changed asset kept stale r2_key: key=%q err=%v", key, err)
++	}
++
++	// Verify withdrawn asset does not resurrect on restart while preserving download logs.
++	withdrawn := catalog.Load().Releases[0].Assets[len(catalog.Load().Releases[0].Assets)-1]
++	if _, err := db.Exec("INSERT INTO download_logs(id,asset_id) VALUES ($1,$2)", uuid.New(), withdrawn.ID); err != nil {
++		t.Fatal(err)
++	}
++	var trimmed []map[string]any
++	if err := json.Unmarshal(data, &trimmed); err != nil {
++		t.Fatal(err)
++	}
++	for _, rel := range trimmed {
++		if rel["tag_name"] != catalog.Load().Releases[0].Tag {
++			continue
++		}
++		kept := []any{}
++		for _, item := range rel["assets"].([]any) {
++			if item.(map[string]any)["name"] != withdrawn.Filename {
++				kept = append(kept, item)
++			}
++		}
++		rel["assets"] = kept
++	}
++	trimmedData, err := json.Marshal(trimmed)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := publish(trimmedData); err != nil {
++		t.Fatal(err)
++	}
++	if err := bootstrapCatalog(); err != nil {
++		t.Fatal(err)
++	}
++	for _, a := range catalog.Load().Releases[0].Assets {
++		if a.ID == withdrawn.ID {
++			t.Error("withdrawn asset resurrected after bootstrapCatalog")
++		}
++	}
++	var logCount int
++	if err := db.QueryRow("SELECT count(*) FROM download_logs WHERE asset_id=$1", withdrawn.ID).Scan(&logCount); err != nil || logCount == 0 {
++		t.Errorf("withdrawn asset lost download logs: count=%d err=%v", logCount, err)
++	}
++	if _, err := db.Exec("UPDATE release_assets SET sync_status='removed'"); err != nil {
++		t.Fatal(err)
++	}
++	if err := bootstrapCatalog(); err != nil {
++		t.Fatal(err)
++	}
++	if len(catalog.Load().Releases) != 0 {
++		t.Error("all-removed database fell back to stale snapshot")
++	}
++	if get(h, "/").Code != 200 || get(h, "/download").Code != 200 || get(h, "/api/v1/update/latest").Code != 404 {
++		t.Error("empty catalog handling failed")
++	}
++	if err := publish(data); err != nil {
++		t.Fatal(err)
++	}
++
++	nullID := uuid.NewString()
++	if _, err := db.Exec(`INSERT INTO bug_reports(id,title,app_version,content,log_key,log_filename) VALUES ($1,'null filename','0.5.2','body','bug-reports/x/log',NULL)`, nullID); err != nil {
++		t.Fatal(err)
++	}
++	req := httptest.NewRequest("GET", "/api/admin/bug-reports", nil)
++	req.Header.Set("Authorization", "Bearer test-only")
++	rec := httptest.NewRecorder()
++	h.ServeHTTP(rec, req)
++	if rec.Code != 200 || strings.Contains(rec.Body.String(), "<nil>") || !strings.Contains(rec.Body.String(), `"log_filename":"log"`) {
++		t.Errorf("null filename handling failed: %d %s", rec.Code, rec.Body.String())
++	}
+ 	checkReports(t, h)
+ }
+ 
+diff --git a/releases.go b/releases.go
+index 455d765..6d68f5c 100644
+--- a/releases.go
++++ b/releases.go
+@@ -4,6 +4,7 @@ import (
+ 	"encoding/json"
+ 	"fmt"
+ 	"io"
++	"log"
+ 	"net/http"
+ 	"net/url"
+ 	"sort"
+@@ -52,8 +53,51 @@ type Catalog struct {
+ }
+ 
+ var catalog atomic.Pointer[Catalog]
++var githubAPIBase = "https://api.github.com"
+ var formats = []struct{ ext, name string }{{".exe", "windows"}, {".msi", "windows"}, {".dmg", "macos"}, {".pkg", "macos"}, {".appimage", "appimage"}, {".deb", "debian"}, {".rpm", "fedora"}, {".pkg.tar.zst", "arch"}}
+ 
++func sortAssets(assets []Asset) {
++	sort.SliceStable(assets, func(i, j int) bool {
++		rank := func(s string) int {
++			for k, f := range formats {
++				if s == f.name {
++					return k
++				}
++			}
++			return len(formats)
++		}
++		return rank(assets[i].Platform) < rank(assets[j].Platform)
++	})
++}
++
++func bootstrapCatalog() error {
++	if db != nil {
++		c, hasRows, err := loadCatalogFromDB()
++		if err == nil && hasRows {
++			catalog.Store(c)
++			return nil
++		}
++		if err != nil {
++			log.Print("load releases from db: ", err)
++			data, readErr := files.ReadFile("releases.json")
++			if readErr != nil {
++				return readErr
++			}
++			c, parseErr := parseCatalog(data)
++			if parseErr != nil {
++				return parseErr
++			}
++			catalog.Store(c)
++			return nil
++		}
++	}
++	data, err := files.ReadFile("releases.json")
++	if err != nil {
++		return err
++	}
++	return publish(data)
++}
++
+ func classify(name string) (string, string) {
+ 	n := strings.ToLower(name)
+ 	if strings.Contains(n, "debug") || strings.Contains(n, "symbols") {
+@@ -79,7 +123,7 @@ func classify(name string) (string, string) {
+ 	return "", ""
+ }
+ 
+-func publish(data []byte) error {
++func parseCatalog(data []byte) (*Catalog, error) {
+ 	var raw []struct {
+ 		Tag               string `json:"tag_name"`
+ 		Body              string
+@@ -93,7 +137,7 @@ func publish(data []byte) error {
+ 		}
+ 	}
+ 	if err := json.Unmarshal(data, &raw); err != nil {
+-		return err
++		return nil, err
+ 	}
+ 	c := new(Catalog)
+ 	for _, src := range raw {
+@@ -111,23 +155,17 @@ func publish(data []byte) error {
+ 		if len(rel.Assets) == 0 {
+ 			continue
+ 		}
+-		sort.SliceStable(rel.Assets, func(i, j int) bool {
+-			rank := func(s string) int {
+-				for k, f := range formats {
+-					if s == f.name {
+-						return k
+-					}
+-				}
+-				return len(formats)
+-			}
+-			return rank(rel.Assets[i].Platform) < rank(rel.Assets[j].Platform)
+-		})
++		sortAssets(rel.Assets)
+ 		c.Releases = append(c.Releases, rel)
+ 	}
+ 	if len(c.Releases) == 0 {
+-		return fmt.Errorf("no published packages")
++		return nil, fmt.Errorf("no published packages")
+ 	}
+ 	sort.SliceStable(c.Releases, func(i, j int) bool { return c.Releases[i].Date.After(c.Releases[j].Date) })
++	return c, nil
++}
++
++func storeCatalog(c *Catalog) error {
+ 	if db != nil {
+ 		if err := persist(c); err != nil {
+ 			return err
+@@ -137,6 +175,14 @@ func publish(data []byte) error {
+ 	return nil
+ }
+ 
++func publish(data []byte) error {
++	c, err := parseCatalog(data)
++	if err != nil {
++		return err
++	}
++	return storeCatalog(c)
++}
++
+ func selectAsset(rel Release, q url.Values) *Asset {
+ 	p, id, arch := strings.ToLower(q.Get("platform")), q.Get("asset_id"), q.Get("arch")
+ 	for _, a := range rel.Assets {
+@@ -164,6 +210,10 @@ func releaseAPI(w http.ResponseWriter, r *http.Request) {
+ 		stats(w, c)
+ 		return
+ 	case "/api/v1/update/latest":
++		if len(list) == 0 {
++			http.NotFound(w, r)
++			return
++		}
+ 		rel := list[0]
+ 		for _, v := range list {
+ 			if !v.Pre {
+@@ -243,8 +293,8 @@ func startSync(tag string, mirror bool) bool {
+ 	}
+ 	syncState.running = true
+ 	go func() {
+-		result := "ok"
+-		if err := refresh(tag, mirror); err != nil {
++		result, err := refresh(tag, mirror)
++		if err != nil {
+ 			result = err.Error()
+ 		}
+ 		syncState.Lock()
+@@ -257,11 +307,21 @@ func startSync(tag string, mirror bool) bool {
+ 	return true
+ }
+ 
+-func refresh(tag string, mirror bool) error {
+-	endpoint := "https://api.github.com/repos/" + url.PathEscape(env("GITHUB__OWNER", "OakVideoEditorCommunity")) + "/" + url.PathEscape(env("GITHUB__REPO", "oak")) + "/releases?per_page=100"
++func hasReleaseTag(rels []Release, tag string) bool {
++	for _, r := range rels {
++		if r.Tag == tag {
++			return true
++		}
++	}
++	return false
++}
++
++func refresh(tag string, mirror bool) (string, error) {
++	tag = strings.TrimSpace(tag)
++	endpoint := githubAPIBase + "/repos/" + url.PathEscape(env("GITHUB__OWNER", "OakVideoEditorCommunity")) + "/" + url.PathEscape(env("GITHUB__REPO", "oak")) + "/releases?per_page=100"
+ 	req, err := http.NewRequest("GET", endpoint, nil)
+ 	if err != nil {
+-		return err
++		return "", err
+ 	}
+ 	if tok := env("GITHUB__TOKEN", ""); tok != "" {
+ 		req.Header.Set("Authorization", "Bearer "+tok)
+@@ -269,21 +329,35 @@ func refresh(tag string, mirror bool) error {
+ 	client := http.Client{Timeout: 20 * time.Second}
+ 	res, err := client.Do(req)
+ 	if err != nil {
+-		return err
++		return "", err
+ 	}
+ 	defer res.Body.Close()
+ 	if res.StatusCode != 200 {
+-		return fmt.Errorf("GitHub: %s", res.Status)
++		return "", fmt.Errorf("GitHub: %s", res.Status)
+ 	}
+ 	data, err := io.ReadAll(io.LimitReader(res.Body, 16<<20))
+ 	if err != nil {
+-		return err
++		return "", err
+ 	}
+-	if err = publish(data); err != nil {
+-		return err
++	c, err := parseCatalog(data)
++	if err != nil {
++		return "", err
+ 	}
+-	if mirror && store != nil {
++	if tag != "" && !hasReleaseTag(c.Releases, tag) {
++		return "", fmt.Errorf("release tag %q not found", tag)
++	}
++	if err = storeCatalog(c); err != nil {
++		return "", err
++	}
++	rels := catalog.Load().Releases
++	if mirror {
++		if store == nil {
++			if tag != "" {
++				return fmt.Sprintf("metadata refreshed for %s (R2 mirror disabled)", tag), nil
++			}
++			return fmt.Sprintf("metadata refreshed (%d releases; R2 mirror disabled)", len(rels)), nil
++		}
+ 		return mirrorAssets(tag, data)
+ 	}
+-	return nil
++	return fmt.Sprintf("metadata refreshed (%d releases)", len(rels)), nil
+ }
+diff --git a/reports.go b/reports.go
+index b5e4e37..5888c55 100644
+--- a/reports.go
++++ b/reports.go
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"crypto/subtle"
+ 	"crypto/tls"
++	"database/sql"
+ 	"encoding/json"
+ 	"fmt"
+ 	"io"
+@@ -13,8 +14,10 @@ import (
+ 	"net/smtp"
+ 	"os"
+ 	"path/filepath"
++	"sort"
+ 	"strings"
+ 	"time"
++	"unicode/utf8"
+ 
+ 	"github.com/google/uuid"
+ 	"github.com/minio/minio-go/v7"
+@@ -33,6 +36,35 @@ func admin(next http.HandlerFunc) http.HandlerFunc {
+ }
+ 
+ func directory() string { return env("DATA_DIR", "data") }
++
++func sanitizeFilename(name, fallback string) string {
++	normalized := strings.ReplaceAll(strings.TrimSpace(name), "\\", "/")
++	base := filepath.Base(normalized)
++	if base == "" || base == "." || base == ".." || base == "/" || base == string(filepath.Separator) {
++		return fallback
++	}
++	if utf8.RuneCountInString(base) <= 255 {
++		return base
++	}
++	ext := filepath.Ext(base)
++	extRunes := []rune(ext)
++	if len(extRunes) > 32 {
++		extRunes = nil
++	}
++	stem := []rune(strings.TrimSuffix(base, string(extRunes)))
++	maxStem := 255 - len(extRunes)
++	if len(stem) > maxStem {
++		stem = stem[:maxStem]
++	}
++	return string(stem) + string(extRunes)
++}
++
++func parseReportTime(v any) time.Time {
++	s, _ := v.(string)
++	t, _ := time.Parse(time.RFC3339Nano, s)
++	return t
++}
++
+ func submit(w http.ResponseWriter, r *http.Request) {
+ 	r.Body = http.MaxBytesReader(w, r.Body, 21<<20)
+ 	if r.ParseMultipartForm(2<<20) != nil {
+@@ -42,9 +74,13 @@ func submit(w http.ResponseWriter, r *http.Request) {
+ 	defer r.MultipartForm.RemoveAll()
+ 	id := uuid.NewString()
+ 	data := object{"id": id, "created_at": time.Now().UTC()}
+-	for name, limit := range map[string]int{"title": 1024, "version": 256, "content": 65536, "email": 1024} {
++	for _, name := range []string{"title", "version", "content", "email"} {
+ 		v := strings.TrimSpace(r.PostFormValue(name))
+-		if len(v) > limit || v == "" && name != "email" {
++		tooLong := utf8.RuneCountInString(v) > 255
++		if name == "content" {
++			tooLong = len(v) > 65536
++		}
++		if tooLong || v == "" && name != "email" {
+ 			http.Error(w, "invalid "+name, 400)
+ 			return
+ 		}
+@@ -111,7 +147,7 @@ func submit(w http.ResponseWriter, r *http.Request) {
+ 			http.Error(w, "upload failed", 503)
+ 			return
+ 		}
+-		data[kind+"_filename"] = h.Filename
++		data[kind+"_filename"] = sanitizeFilename(h.Filename, kind)
+ 		data[kind+"_key"] = key
+ 	}
+ 	var err error
+@@ -163,17 +199,25 @@ func reports(w http.ResponseWriter, r *http.Request) {
+ 				items = append(items, item)
+ 			}
+ 		}
++		sort.SliceStable(items, func(i, j int) bool {
++			return parseReportTime(items[i]["created_at"]).After(parseReportTime(items[j]["created_at"]))
++		})
+ 	}
+ 	for _, item := range items {
+ 		for _, k := range []string{"screenshot", "log"} {
+-			if key, ok := item[k+"_key"].(string); ok {
++			if key, ok := item[k+"_key"].(string); ok && key != "" {
++				name, _ := item[k+"_filename"].(string)
++				if name == "" {
++					name = k
++				}
+ 				link := fmt.Sprintf("/api/v1/bug-reports/%s/files/%s", item["id"], k)
+ 				if store != nil {
+-					if u, err := signed(key, fmt.Sprint(item[k+"_filename"])); err == nil {
++					if u, err := signed(key, name); err == nil {
+ 						link = u
+ 					}
+ 				}
+ 				item[k+"_url"] = link
++				item[k+"_filename"] = name
+ 			}
+ 			delete(item, k+"_key")
+ 		}
+@@ -189,9 +233,13 @@ func attachment(w http.ResponseWriter, r *http.Request) {
+ 	}
+ 	w.Header().Set("Cache-Control", "private, no-store")
+ 	if store != nil {
+-		var key, name string
+-		if db.QueryRowContext(r.Context(), "SELECT "+kind+"_key,"+kind+"_filename FROM bug_reports WHERE id=$1", id).Scan(&key, &name) == nil {
+-			if u, err := signed(key, name); err == nil {
++		var key, name sql.NullString
++		if db.QueryRowContext(r.Context(), "SELECT "+kind+"_key,"+kind+"_filename FROM bug_reports WHERE id=$1", id).Scan(&key, &name) == nil && key.Valid && key.String != "" {
++			filename := name.String
++			if filename == "" {
++				filename = kind
++			}
++			if u, err := signed(key.String, filename); err == nil {
+ 				http.Redirect(w, r, u, 302)
+ 				return
+ 			}
+diff --git a/storage.go b/storage.go
+index 9b49f9b..f325e08 100644
+--- a/storage.go
++++ b/storage.go
+@@ -9,9 +9,11 @@ import (
+ 	"mime"
+ 	"net/http"
+ 	"net/url"
++	"sort"
++	"strings"
+ 	"time"
+ 
+-	_ "github.com/lib/pq"
++	"github.com/lib/pq"
+ 	"github.com/minio/minio-go/v7"
+ 	"github.com/minio/minio-go/v7/pkg/credentials"
+ )
+@@ -57,12 +59,71 @@ func signed(key, name string) (string, error) {
+ }
+ 
+ // Preserve UUIDs and mirrored object keys from the original SeaORM tables.
++func loadCatalogFromDB() (*Catalog, bool, error) {
++	rows, err := db.Query("SELECT id,version,tag_name,coalesce(release_notes,''),is_prerelease,published_at FROM releases ORDER BY published_at DESC NULLS LAST")
++	if err != nil {
++		return nil, false, err
++	}
++	defer rows.Close()
++	var rels []Release
++	index := map[string]int{}
++	for rows.Next() {
++		var r Release
++		var published sql.NullTime
++		if err := rows.Scan(&r.ID, &r.Version, &r.Tag, &r.Notes, &r.Pre, &published); err != nil {
++			return nil, false, err
++		}
++		r.Version = strings.TrimPrefix(r.Tag, "v")
++		r.Pre = r.Pre || strings.Contains(r.Tag, "-")
++		if published.Valid {
++			r.Date = published.Time
++		}
++		index[r.ID] = len(rels)
++		rels = append(rels, r)
++	}
++	if err := rows.Err(); err != nil {
++		return nil, false, err
++	}
++	if len(rels) == 0 {
++		return nil, false, nil
++	}
++	assetRows, err := db.Query("SELECT id,release_id,platform,coalesce(arch,''),filename,github_url,coalesce(r2_key,''),coalesce(size_bytes,0),sync_status FROM release_assets WHERE sync_status<>'removed'")
++	if err != nil {
++		return nil, true, err
++	}
++	defer assetRows.Close()
++	for assetRows.Next() {
++		var a Asset
++		var relID string
++		if err := assetRows.Scan(&a.ID, &relID, &a.Platform, &a.Arch, &a.Filename, &a.URL, &a.Key, &a.Size, &a.Status); err != nil {
++			return nil, true, err
++		}
++		if idx, ok := index[relID]; ok {
++			rels[idx].Assets = append(rels[idx].Assets, a)
++		}
++	}
++	if err := assetRows.Err(); err != nil {
++		return nil, true, err
++	}
++	c := &Catalog{Releases: []Release{}}
++	for _, r := range rels {
++		if len(r.Assets) == 0 {
++			continue
++		}
++		sortAssets(r.Assets)
++		c.Releases = append(c.Releases, r)
++	}
++	sort.SliceStable(c.Releases, func(i, j int) bool { return c.Releases[i].Date.After(c.Releases[j].Date) })
++	return c, true, nil
++}
++
+ func persist(c *Catalog) error {
+ 	tx, err := db.Begin()
+ 	if err != nil {
+ 		return err
+ 	}
+ 	defer tx.Rollback()
++	activeIDs := []string{}
+ 	for i := range c.Releases {
+ 		r := &c.Releases[i]
+ 		err = tx.QueryRow("SELECT id FROM releases WHERE tag_name=$1 LIMIT 1", r.Tag).Scan(&r.ID)
+@@ -81,10 +142,21 @@ func persist(c *Catalog) error {
+ 				return err
+ 			}
+ 			err = tx.QueryRow(`INSERT INTO release_assets(id,release_id,platform,arch,filename,github_url,size_bytes,sync_status)
+- VALUES ($1,$2,$3,$4,$5,$6,$7,'ready') ON CONFLICT(id) DO UPDATE SET platform=$3,arch=$4,github_url=$6,size_bytes=$7,updated_at=now() RETURNING coalesce(r2_key,'')`, a.ID, r.ID, a.Platform, a.Arch, a.Filename, a.URL, a.Size).Scan(&a.Key)
++ VALUES ($1,$2,$3,$4,$5,$6,$7,'ready') ON CONFLICT(id) DO UPDATE SET
++ platform=$3,arch=$4,sync_status='ready',
++ r2_key=CASE WHEN release_assets.github_url IS DISTINCT FROM EXCLUDED.github_url OR release_assets.size_bytes IS DISTINCT FROM EXCLUDED.size_bytes THEN NULL ELSE release_assets.r2_key END,
++ r2_etag=CASE WHEN release_assets.github_url IS DISTINCT FROM EXCLUDED.github_url OR release_assets.size_bytes IS DISTINCT FROM EXCLUDED.size_bytes THEN NULL ELSE release_assets.r2_etag END,
++ synced_at=CASE WHEN release_assets.github_url IS DISTINCT FROM EXCLUDED.github_url OR release_assets.size_bytes IS DISTINCT FROM EXCLUDED.size_bytes THEN NULL ELSE release_assets.synced_at END,
++ github_url=$6,size_bytes=$7,updated_at=now() RETURNING coalesce(r2_key,'')`, a.ID, r.ID, a.Platform, a.Arch, a.Filename, a.URL, a.Size).Scan(&a.Key)
+ 			if err != nil {
+ 				return err
+ 			}
++			activeIDs = append(activeIDs, a.ID)
++		}
++	}
++	if len(activeIDs) > 0 {
++		if _, err = tx.Exec("UPDATE release_assets SET sync_status='removed',updated_at=now() WHERE sync_status<>'removed' AND NOT (id::text = ANY($1))", pq.Array(activeIDs)); err != nil {
++			return err
+ 		}
+ 	}
+ 	return tx.Commit()
+@@ -122,14 +194,16 @@ func stats(w http.ResponseWriter, c *Catalog) {
+ 	respond(w, object{"total": total, "per_asset": items})
+ }
+ 
+-func mirrorAssets(tag string, data []byte) error {
++func mirrorAssets(tag string, data []byte) (string, error) {
+ 	var failures []error
++	mirrored, skipped := 0, 0
+ 	for _, r := range catalog.Load().Releases {
+ 		if tag != "" && tag != r.Tag {
+ 			continue
+ 		}
+ 		for _, a := range r.Assets {
+ 			if a.Key != "" {
++				skipped++
+ 				continue
+ 			}
+ 			var err error
+@@ -140,10 +214,18 @@ func mirrorAssets(tag string, data []byte) error {
+ 			}
+ 			if err != nil {
+ 				failures = append(failures, fmt.Errorf("%s failed", a.Filename))
++			} else {
++				mirrored++
+ 			}
+ 		}
+ 	}
+-	return errors.Join(append(failures, publish(data))...)
++	if err := publish(data); err != nil {
++		failures = append(failures, err)
++	}
++	if len(failures) > 0 {
++		return "", errors.Join(failures...)
++	}
++	return fmt.Sprintf("mirrored %d, skipped %d", mirrored, skipped), nil
+ }
+ 
+ func mirrorOne(id string, a Asset) error {
+diff --git a/web/demo.html b/web/demo.html
+index 0d6f4bb..d6d434e 100644
+--- a/web/demo.html
++++ b/web/demo.html
+@@ -16,5 +16,5 @@
+ <div class="timeline"><div class="toolbar">{{template "i" "mouse-pointer-2"}}{{template "i" "scissors"}}{{template "i" "magnet"}}{{template "i" "layers"}}<span>Alpine Journey</span>{{template "i" "zoom-in"}}</div>
+ <div class="tracks"><div>V1<br>A1</div><div class="strip">{{range $i,$s:=.Shots}}<button data-shot="{{$i}}"><span class="shot s{{$i}}"></span>{{$s}}.mov</button>{{end}}<div class="wave"></div><b id="cursor"></b></div></div></div>
+ </div>
+-<figcaption>{{if .EN}}Interactive concept · Select a shot<span> or adjust the color</span>{{else}}交互示意 · 点击素材切换镜头<span>，拖动滑块调色</span>{{end}} <a href="/static/editor.png" target="_blank">{{if .EN}}See actual screenshot{{else}}查看实机截图{{end}} ↗</a></figcaption>
++<figcaption>{{if .EN}}Interactive concept · Select a shot<span> or adjust the color</span>{{else}}交互示意 · 点击素材切换镜头<span>，拖动滑块调色</span>{{end}} <a href="/static/editor.png" target="_blank" rel="noopener">{{if .EN}}See actual screenshot{{else}}查看实机截图{{end}} ↗</a></figcaption>
+ </figure>{{end}}
+diff --git a/web/index.html b/web/index.html
+index 87a11b0..ec20411 100644
+--- a/web/index.html
++++ b/web/index.html
+@@ -16,7 +16,7 @@
+ <main>
+ {{if eq .Path "/"}}
+ <section class="hero">
+-<a class="badge" href="{{.Base}}/releases/{{.Release.Tag}}"><b></b>{{.Release.Tag}} <span></span>{{if .EN}}Release notes{{else}}查看更新{{end}}{{template "i" "chevron-right"}}</a>
++{{if .Release.Tag}}<a class="badge" href="{{.Base}}/releases/{{.Release.Tag}}"><b></b>{{.Release.Tag}} <span></span>{{if .EN}}Release notes{{else}}查看更新{{end}}{{template "i" "chevron-right"}}</a>{{end}}
+ <h1>Oak Video Editor</h1>
+ <p>{{if .EN}}Free, open-source video editing for Windows, macOS and Linux.{{else}}自由开源的跨平台视频编辑器，<wbr>专注每一帧的创作。{{end}}</p>
+ <div class="actions"><a class="btn primary" href="{{.Base}}/download">{{template "i" "download"}}{{if .EN}}Download Oak{{else}}免费下载{{end}}</a><a class="btn" href="{{.Repo}}">{{template "git"}}GitHub{{template "i" "arrow-up-right"}}</a></div>
+@@ -25,15 +25,15 @@ <h1>Oak Video Editor</h1>
+ {{template "intro" .}}
+ {{else if eq .Path "/download"}}
+ <section class="page"><h1>{{if .EN}}Download Oak{{else}}下载 Oak{{end}}</h1>
+-<div class="row"><select id="version" aria-label="Version">{{range .List}}<option value="{{$.Base}}/releases/{{.Tag}}" {{if eq $.Release.ID .ID}}selected{{end}}>{{.Tag}}</option>{{end}}</select>{{.Release.Date.Format "2006-01-02"}} <a href="{{.Repo}}/releases/tag/{{.Release.Tag}}">GitHub ↗</a></div>
++{{if .Release.Tag}}<div class="row"><select id="version" aria-label="Version">{{range .List}}<option value="{{$.Base}}/releases/{{.Tag}}" {{if eq $.Release.ID .ID}}selected{{end}}>{{.Tag}}</option>{{end}}</select>{{.Release.Date.Format "2006-01-02"}} <a href="{{.ReleaseRepo}}/releases/tag/{{.Release.Tag}}">GitHub ↗</a></div>{{end}}
+ {{if .Release.Pre}}<p>{{if .EN}}Preview build. Back up your projects before testing.{{else}}这是预览版本，试用前请备份工程。{{end}}</p>{{end}}
+ <div class="panel">{{range .Release.Assets}}
+ <a class="package" href="/api/v1/releases/{{$.Release.ID}}/download?asset_id={{.ID}}"><strong>{{.Label}}</strong><span>{{.Filename}}</span><small>{{.MB}}</small>{{template "i" "download"}}</a>{{end}}</div>
+ <h2>{{if .EN}}Release notes{{else}}更新说明{{end}}</h2><div class="notes">{{markdown .Release.Notes}}</div></section>
+ {{else if eq .Path "/bug-report"}}
+ <section class="page"><h1>{{if .EN}}Report a bug{{else}}反馈问题{{end}}</h1><p>{{if .EN}}Remove private information from attachments before uploading.{{else}}请在上传前移除附件中的个人信息。{{end}}</p>
+-<form id="report" class="panel"><label>{{if .EN}}Title{{else}}问题标题{{end}}<input required name="title"></label><label>{{if .EN}}Version{{else}}软件版本{{end}}<input required name="version" placeholder="{{.Release.Tag}}"></label><label>{{if .EN}}Steps to reproduce, expected and actual results{{else}}复现步骤、预期结果和实际表现{{end}}<textarea rows="6" name="content" required></textarea></label><label>{{if .EN}}Email (optional){{else}}邮箱（选填）{{end}}<input type="email" name="email"></label><label>{{if .EN}}Screenshot{{else}}截图{{end}} ≤ 10 MB<input type="file" name="screenshot" accept="image/*"></label><label>{{if .EN}}Log{{else}}日志{{end}} ≤ 10 MB<input type="file" name="log"></label><button class="btn primary">{{if .EN}}Submit{{else}}提交反馈{{end}}</button><output></output></form></section>
++<form id="report" class="panel" method="post" action="/api/v1/bug-reports" enctype="multipart/form-data"><label>{{if .EN}}Title{{else}}问题标题{{end}}<input required name="title" maxlength="255"></label><label>{{if .EN}}Version{{else}}软件版本{{end}}<input required name="version" maxlength="255" placeholder="{{.Release.Tag}}"></label><label>{{if .EN}}Steps to reproduce, expected and actual results{{else}}复现步骤、预期结果和实际表现{{end}}<textarea rows="6" name="content" maxlength="65536" required></textarea></label><label>{{if .EN}}Email (optional){{else}}邮箱（选填）{{end}}<input type="email" name="email" maxlength="255"></label><label>{{if .EN}}Screenshot{{else}}截图{{end}} ≤ 10 MB<input type="file" name="screenshot" accept="image/*"></label><label>{{if .EN}}Log{{else}}日志{{end}} ≤ 10 MB<input type="file" name="log"></label><button class="btn primary">{{if .EN}}Submit{{else}}提交反馈{{end}}</button><output></output></form></section>
+ {{else}}
+-<section class="page"><h1>Oak Admin</h1><form class="panel" id="admin"><input type="password" name="token" placeholder="Admin token" required><button class="btn">Reports</button> <button class="btn" value="sync">Sync releases</button> <button class="btn" value="status">Status</button><div class="results" aria-live="polite"></div></form></section>
++<section class="page"><h1>Oak Admin</h1><form class="panel" id="admin" method="post"><input id="admin-token" type="password" autocomplete="off" placeholder="Admin token" required><button class="btn">Reports</button> <button class="btn" value="sync">Sync releases</button> <button class="btn" value="status">Status</button><div class="results" aria-live="polite"></div></form></section>
+ {{end}}</main>
+ <footer>{{template "brand" .}}<small>© Oak Video Editor Community</small><a href="{{.Base}}/bug-report">{{if .EN}}Report a bug{{else}}问题反馈{{end}}</a><a href="{{.Repo}}">GitHub ↗</a></footer></body></html>
+diff --git a/web/static/icons.svg b/web/static/icons.svg
+index 6ac15fb..601ab0b 100644
+--- a/web/static/icons.svg
++++ b/web/static/icons.svg
+@@ -124,6 +124,9 @@
+   <path d="M7 16h10" />
+   <path d="M8 12h.01" />
+   <rect width="20" height="16" x="2" y="4" rx="2" />
++</symbol><symbol id="panel-left" viewBox="0 0 24 24">
++  <rect width="18" height="18" x="3" y="3" rx="2" />
++  <path d="M9 3v18" />
+ </symbol><symbol id="panels-top-left" viewBox="0 0 24 24">
+   <rect width="18" height="18" x="3" y="3" rx="2" />
+   <path d="M3 9h18" />
+diff --git a/web/static/site.js b/web/static/site.js
+index 74e68ca..e6730bd 100644
+--- a/web/static/site.js
++++ b/web/static/site.js
+@@ -18,6 +18,7 @@ if ($("#editor")) {
+   const controls = document.querySelectorAll(".adjust input");
+   let position = 0,
+     last,
++    timer = null,
+     playing = false;
+   const pad = (n) => String(Math.floor(n)).padStart(2, "0");
+   function draw() {
+@@ -34,25 +35,35 @@ if ($("#editor")) {
+     position = ((index + 4) % 4) * 4;
+     draw();
+   }
+-  shots.forEach((b) => (b.onclick = () => seek(Number(b.dataset.shot))));
+-  $("#next").onclick = () => seek(Math.floor(position / 4) + 1);
+-  $("#prev").onclick = () => seek(Math.floor(position / 4) - 1);
+-  $("#play").onclick = () => {
+-    playing = !playing;
+-    last = performance.now();
++  function setPlaying(next) {
++    playing = next;
++    if (playing) {
++      last = performance.now();
++      if (!timer) {
++        timer = setInterval(() => {
++          const now = performance.now();
++          position = (position + (now - last) / 1000) % 16;
++          last = now;
++          draw();
++        }, 1000 / 24);
++      }
++    } else if (timer) {
++      clearInterval(timer);
++      timer = null;
++    }
+     $("#play use").setAttribute(
+       "href",
+       "/static/icons.svg#" + (playing ? "pause" : "play"),
+     );
+     $("#play").setAttribute("aria-label", playing ? "Pause" : "Play");
+-  };
+-  setInterval(() => {
+-    if (!playing) return;
+-    const now = performance.now();
+-    position = (position + (now - last) / 1000) % 16;
+-    last = now;
+-    draw();
+-  }, 1000 / 24);
++  }
++  shots.forEach((b) => (b.onclick = () => seek(Number(b.dataset.shot))));
++  $("#next").onclick = () => seek(Math.floor(position / 4) + 1);
++  $("#prev").onclick = () => seek(Math.floor(position / 4) - 1);
++  $("#play").onclick = () => setPlaying(!playing);
++  document.addEventListener("visibilitychange", () => {
++    if (document.hidden && playing) setPlaying(false);
++  });
+   if (document.fullscreenEnabled) {
+     $("#full").onclick = () =>
+       document.fullscreenElement
+@@ -91,14 +102,15 @@ if (form)
+   form.onsubmit = async (event) => {
+     event.preventDefault();
+     const output = $("form output, .results");
+-    const action = event.submitter?.value;
++    const submitter = event.submitter;
++    const action = submitter?.value;
+     const data = new FormData(form);
+     const report = form.id === "report";
+     let url = report ? "/api/v1/bug-reports" : "/api/admin/bug-reports";
+     if (action)
+       url = "/api/admin/releases/sync" + (action === "status" ? "/status" : "");
+     output.textContent = "…";
+-    event.submitter.disabled = true;
++    if (submitter) submitter.disabled = true;
+     try {
+       const res = await fetch(
+         url,
+@@ -106,7 +118,9 @@ if (form)
+           ? { method: "POST", body: data }
+           : {
+               method: action === "sync" ? "POST" : "GET",
+-              headers: { Authorization: "Bearer " + data.get("token") },
++              headers: {
++                Authorization: "Bearer " + ($("#admin-token")?.value || ""),
++              },
+             },
+       );
+       if (!res.ok) throw new Error(await res.text());
+@@ -144,6 +158,6 @@ if (form)
+     } catch (error) {
+       output.textContent = error.message;
+     } finally {
+-      event.submitter.disabled = false;
++      if (submitter) submitter.disabled = false;
+     }
+   };

@@ -1,0 +1,2895 @@
+From e5054eb9f8c211e1e94db87ac05b6b10f4521cae Mon Sep 17 00:00:00 2001
+From: liangshengsheng12333
+ <337343742+liangshengsheng12333@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 18:50:31 +0800
+Subject: [PATCH 1/2] feat(audio): add track-level audio effect chains UI with
+ Ducking sidechain routing
+
+Expose Quercus Engine's track-level audio effect chains and explicit
+track-level Ducking sidechain routing in Oak Editor.
+
+- Extend AppEngine, MockEngine, and RealEngine with audio_track_options,
+  track_audio_effects, commit_track_audio_effects, and selected_audio_track,
+  staying strictly on the quercus-engine-rs SDK boundary with upfront lock
+  validation and atomic single-undo transaction rollback.
+- Add a dedicated TrackAudioEffectsContent modal supporting multi-track
+  staged drafts across all 7 built-in audio effects, bypass/remove,
+  unknown effect preservation, locked-track protection, and explicit
+  Ducking sidechain source track selection (excluding self and surfacing
+  stale references).
+- Add two entry points: Audio track header context menu ("Track Audio
+  Effects...") and Sequence -> Audio -> Track Audio Effects...
+  (ActionId::TrackAudioEffects, menu_id: 633).
+- Add localized strings across all 8 i18n packs and unit, MockEngine,
+  timeline context menu, and RealEngine integration tests.
+
+Signed-off-by: liangshengsheng12333 <337343742+liangshengsheng12333@users.noreply.github.com>
+---
+ assets/i18n/de.yaml                         |   20 +
+ assets/i18n/en-US.yaml                      |   20 +
+ assets/i18n/es.yaml                         |   20 +
+ assets/i18n/fr.yaml                         |   20 +
+ assets/i18n/ja.yaml                         |   20 +
+ assets/i18n/pt.yaml                         |   20 +
+ assets/i18n/ru.yaml                         |   20 +
+ assets/i18n/zh-CN.yaml                      |   20 +
+ crates/oak-app/src/actions.rs               |    1 +
+ crates/oak-app/src/app.rs                   |    3 +
+ crates/oak-app/src/app/actions.rs           |    1 +
+ crates/oak-app/src/app/dialogs.rs           |   87 ++
+ crates/oak-app/src/app/menu_bar.rs          |    5 +-
+ crates/oak-app/src/app/modal.rs             |   19 +
+ crates/oak-app/src/app/shell.rs             |    8 +
+ crates/oak-app/src/app/tests.rs             |  115 ++
+ crates/oak-app/src/dialogs.rs               |    2 +
+ crates/oak-app/src/dialogs/track_audio.rs   | 1279 +++++++++++++++++++
+ crates/oak-app/src/oakui/engine.rs          |   57 +
+ crates/oak-app/src/oakui/mock.rs            |  183 ++-
+ crates/oak-app/src/oakui/real.rs            |  289 ++++-
+ crates/oak-app/src/panels/timeline.rs       |   50 +-
+ crates/oak-app/src/panels/timeline/tests.rs |   78 +-
+ 23 files changed, 2319 insertions(+), 18 deletions(-)
+ create mode 100644 crates/oak-app/src/dialogs/track_audio.rs
+
+diff --git a/assets/i18n/de.yaml b/assets/i18n/de.yaml
+index 4e0e30692..d28c7f365 100644
+--- a/assets/i18n/de.yaml
++++ b/assets/i18n/de.yaml
+@@ -105,6 +105,25 @@
+ "file.import_subtitles.title": "Import Subtitles"
+ "menu.sequence.subtitle_properties": "Subtitle Style…"
+ "menu.sequence.audio_properties": "Audio Properties…"
++"menu.sequence.track_audio_effects": "Spur-Audioeffekte…"
++"track_audio.title": "Spur-Audioeffekte"
++"track_audio.track": "Audiospur"
++"track_audio.locked_badge": "Gesperrt"
++"track_audio.locked_notice": "Diese Audiospur ist gesperrt. Entsperren Sie sie, um die Effektkette zu bearbeiten."
++"track_audio.no_audio_tracks": "In der aktuellen Sequenz sind keine Audiospuren verfügbar."
++"track_audio.add_effect": "Effekt hinzufügen"
++"track_audio.add_button": "Hinzufügen"
++"track_audio.empty_chain": "Keine Effekte auf dieser Spur."
++"track_audio.unknown_effect": "Unbekannter Effekt (Parameter schreibgeschützt erhalten)"
++"track_audio.sidechain_source": "Sidechain-Quelle"
++"track_audio.sidechain_auto": "Automatisch (Legacy)"
++"track_audio.sidechain_missing": "Fehlende Spur"
++"track_audio.effect.eq": "3-Band-EQ"
++"track_audio.effect.limiter": "Limiter"
++"track_audio.effect.gate": "Noise Gate"
++"track_audio.effect.ducking": "Ducking"
++"track_audio.enabled": "Aktiviert"
++"track_audio.bypassed": "Umgehen"
+ "subtitle.style.title": "Subtitle Style"
+ "subtitle.style.font": "Font Family"
+ "subtitle.style.size": "Font Size"
+@@ -1044,6 +1063,7 @@
+ "timeline.context.show_waveforms": "Wellenformen anzeigen"
+ "timeline.context.add_video_track": "Videospur hinzufügen"
+ "timeline.context.add_audio_track": "Audiospur hinzufügen"
++"timeline.context.track_audio_effects": "Spur-Audioeffekte…"
+ "timeline.context.delete_track": "Löschen"
+ "timeline.context.delete_all_empty": "Alle leeren Spuren löschen"
+ "timeline.context.timecode_drop_frame": "Drop-Frame"
+diff --git a/assets/i18n/en-US.yaml b/assets/i18n/en-US.yaml
+index 2d61b982b..3c5b21071 100644
+--- a/assets/i18n/en-US.yaml
++++ b/assets/i18n/en-US.yaml
+@@ -97,6 +97,25 @@
+ "menu.sequence.remove_track": "Remove Selected Track"
+ "menu.sequence.subtitle_properties": "Subtitle Style…"
+ "menu.sequence.audio_properties": "Audio Properties…"
++"menu.sequence.track_audio_effects": "Track Audio Effects…"
++"track_audio.title": "Track Audio Effects"
++"track_audio.track": "Audio Track"
++"track_audio.locked_badge": "Locked"
++"track_audio.locked_notice": "This audio track is locked. Unlock it to edit its effect chain."
++"track_audio.no_audio_tracks": "No audio tracks available in the current sequence."
++"track_audio.add_effect": "Add Effect"
++"track_audio.add_button": "Add"
++"track_audio.empty_chain": "No effects on this track."
++"track_audio.unknown_effect": "Unknown effect (parameters preserved read-only)"
++"track_audio.sidechain_source": "Sidechain Source"
++"track_audio.sidechain_auto": "Auto (Legacy)"
++"track_audio.sidechain_missing": "Missing track"
++"track_audio.effect.eq": "3-Band EQ"
++"track_audio.effect.limiter": "Limiter"
++"track_audio.effect.gate": "Noise Gate"
++"track_audio.effect.ducking": "Ducking"
++"track_audio.enabled": "Enabled"
++"track_audio.bypassed": "Bypassed"
+ "subtitle.style.title": "Subtitle Style"
+ "subtitle.style.font": "Font Family"
+ "subtitle.style.size": "Font Size"
+@@ -1042,6 +1061,7 @@
+ "timeline.context.show_waveforms": "Show Waveforms"
+ "timeline.context.add_video_track": "Add Video Track"
+ "timeline.context.add_audio_track": "Add Audio Track"
++"timeline.context.track_audio_effects": "Track Audio Effects…"
+ "timeline.context.delete_track": "Delete"
+ "timeline.context.delete_all_empty": "Delete All Empty"
+ "timeline.context.timecode_drop_frame": "Drop Frame"
+diff --git a/assets/i18n/es.yaml b/assets/i18n/es.yaml
+index ec10c1482..ce4604b8f 100644
+--- a/assets/i18n/es.yaml
++++ b/assets/i18n/es.yaml
+@@ -105,6 +105,25 @@
+ "file.import_subtitles.title": "Import Subtitles"
+ "menu.sequence.subtitle_properties": "Subtitle Style…"
+ "menu.sequence.audio_properties": "Audio Properties…"
++"menu.sequence.track_audio_effects": "Efectos de audio de pista…"
++"track_audio.title": "Efectos de audio de pista"
++"track_audio.track": "Pista de audio"
++"track_audio.locked_badge": "Bloqueada"
++"track_audio.locked_notice": "Esta pista de audio está bloqueada. Desbloquéala para editar su cadena de efectos."
++"track_audio.no_audio_tracks": "No hay pistas de audio disponibles en la secuencia actual."
++"track_audio.add_effect": "Añadir efecto"
++"track_audio.add_button": "Añadir"
++"track_audio.empty_chain": "No hay efectos en esta pista."
++"track_audio.unknown_effect": "Efecto desconocido (parámetros conservados en solo lectura)"
++"track_audio.sidechain_source": "Fuente de sidechain"
++"track_audio.sidechain_auto": "Automático (Heredado)"
++"track_audio.sidechain_missing": "Pista no encontrada"
++"track_audio.effect.eq": "Ecualizador de 3 bandas"
++"track_audio.effect.limiter": "Limitador"
++"track_audio.effect.gate": "Puerta de ruido"
++"track_audio.effect.ducking": "Ducking"
++"track_audio.enabled": "Activado"
++"track_audio.bypassed": "Omitido"
+ "subtitle.style.title": "Subtitle Style"
+ "subtitle.style.font": "Font Family"
+ "subtitle.style.size": "Font Size"
+@@ -1044,6 +1063,7 @@
+ "timeline.context.show_waveforms": "Mostrar formas de onda"
+ "timeline.context.add_video_track": "Añadir pista de vídeo"
+ "timeline.context.add_audio_track": "Añadir pista de audio"
++"timeline.context.track_audio_effects": "Efectos de audio de pista…"
+ "timeline.context.delete_track": "Eliminar"
+ "timeline.context.delete_all_empty": "Eliminar todas las pistas vacías"
+ "timeline.context.timecode_drop_frame": "Drop-frame"
+diff --git a/assets/i18n/fr.yaml b/assets/i18n/fr.yaml
+index a111c366f..8c765b495 100644
+--- a/assets/i18n/fr.yaml
++++ b/assets/i18n/fr.yaml
+@@ -105,6 +105,25 @@
+ "file.import_subtitles.title": "Import Subtitles"
+ "menu.sequence.subtitle_properties": "Subtitle Style…"
+ "menu.sequence.audio_properties": "Audio Properties…"
++"menu.sequence.track_audio_effects": "Effets audio de piste…"
++"track_audio.title": "Effets audio de piste"
++"track_audio.track": "Piste audio"
++"track_audio.locked_badge": "Verrouillée"
++"track_audio.locked_notice": "Cette piste audio est verrouillée. Déverrouillez-la pour modifier sa chaîne d'effets."
++"track_audio.no_audio_tracks": "Aucune piste audio disponible dans la séquence actuelle."
++"track_audio.add_effect": "Ajouter un effet"
++"track_audio.add_button": "Ajouter"
++"track_audio.empty_chain": "Aucun effet sur cette piste."
++"track_audio.unknown_effect": "Effet inconnu (paramètres conservés en lecture seule)"
++"track_audio.sidechain_source": "Source de sidechain"
++"track_audio.sidechain_auto": "Automatique (Hérité)"
++"track_audio.sidechain_missing": "Piste manquante"
++"track_audio.effect.eq": "Égaliseur 3 bandes"
++"track_audio.effect.limiter": "Limiteur"
++"track_audio.effect.gate": "Porte de bruit"
++"track_audio.effect.ducking": "Ducking"
++"track_audio.enabled": "Activé"
++"track_audio.bypassed": "Désactivé"
+ "subtitle.style.title": "Subtitle Style"
+ "subtitle.style.font": "Font Family"
+ "subtitle.style.size": "Font Size"
+@@ -1044,6 +1063,7 @@
+ "timeline.context.show_waveforms": "Afficher les formes d'onde"
+ "timeline.context.add_video_track": "Ajouter une piste vidéo"
+ "timeline.context.add_audio_track": "Ajouter une piste audio"
++"timeline.context.track_audio_effects": "Effets audio de piste…"
+ "timeline.context.delete_track": "Supprimer"
+ "timeline.context.delete_all_empty": "Supprimer toutes les pistes vides"
+ "timeline.context.timecode_drop_frame": "Timecode drop frame"
+diff --git a/assets/i18n/ja.yaml b/assets/i18n/ja.yaml
+index c8c4a36e4..fdd410f9e 100644
+--- a/assets/i18n/ja.yaml
++++ b/assets/i18n/ja.yaml
+@@ -105,6 +105,25 @@
+ "file.import_subtitles.title": "Import Subtitles"
+ "menu.sequence.subtitle_properties": "Subtitle Style…"
+ "menu.sequence.audio_properties": "Audio Properties…"
++"menu.sequence.track_audio_effects": "トラックオーディオエフェクト…"
++"track_audio.title": "トラックオーディオエフェクト"
++"track_audio.track": "オーディオトラック"
++"track_audio.locked_badge": "ロック中"
++"track_audio.locked_notice": "このオーディオトラックはロックされています。エフェクトチェーンを編集するにはロックを解除してください。"
++"track_audio.no_audio_tracks": "現在のシーケンスにオーディオトラックがありません。"
++"track_audio.add_effect": "エフェクトを追加"
++"track_audio.add_button": "追加"
++"track_audio.empty_chain": "このトラックにはエフェクトがありません。"
++"track_audio.unknown_effect": "不明なエフェクト（パラメーターは読み取り専用で保持されます）"
++"track_audio.sidechain_source": "サイドチェーンソース"
++"track_audio.sidechain_auto": "自動（レガシー）"
++"track_audio.sidechain_missing": "不明なトラック"
++"track_audio.effect.eq": "3バンド EQ"
++"track_audio.effect.limiter": "リミッター"
++"track_audio.effect.gate": "ノイズゲート"
++"track_audio.effect.ducking": "ダッキング"
++"track_audio.enabled": "有効"
++"track_audio.bypassed": "バイパス"
+ "subtitle.style.title": "Subtitle Style"
+ "subtitle.style.font": "Font Family"
+ "subtitle.style.size": "Font Size"
+@@ -1044,6 +1063,7 @@
+ "timeline.context.show_waveforms": "ウェーブフォームを表示"
+ "timeline.context.add_video_track": "ビデオトラックを追加"
+ "timeline.context.add_audio_track": "オーディオトラックを追加"
++"timeline.context.track_audio_effects": "トラックオーディオエフェクト…"
+ "timeline.context.delete_track": "削除"
+ "timeline.context.delete_all_empty": "空のトラックをすべて削除"
+ "timeline.context.timecode_drop_frame": "ドロップフレーム"
+diff --git a/assets/i18n/pt.yaml b/assets/i18n/pt.yaml
+index 6d7f50864..27ffaee6b 100644
+--- a/assets/i18n/pt.yaml
++++ b/assets/i18n/pt.yaml
+@@ -105,6 +105,25 @@
+ "file.import_subtitles.title": "Import Subtitles"
+ "menu.sequence.subtitle_properties": "Subtitle Style…"
+ "menu.sequence.audio_properties": "Audio Properties…"
++"menu.sequence.track_audio_effects": "Efeitos de áudio da trilha…"
++"track_audio.title": "Efeitos de áudio da trilha"
++"track_audio.track": "Trilha de áudio"
++"track_audio.locked_badge": "Bloqueada"
++"track_audio.locked_notice": "Esta trilha de áudio está bloqueada. Desbloqueie-a para editar sua cadeia de efeitos."
++"track_audio.no_audio_tracks": "Não há trilhas de áudio disponíveis na sequência atual."
++"track_audio.add_effect": "Adicionar efeito"
++"track_audio.add_button": "Adicionar"
++"track_audio.empty_chain": "Nenhum efeito nesta trilha."
++"track_audio.unknown_effect": "Efeito desconhecido (parâmetros preservados como somente leitura)"
++"track_audio.sidechain_source": "Fonte de sidechain"
++"track_audio.sidechain_auto": "Automático (Legado)"
++"track_audio.sidechain_missing": "Trilha ausente"
++"track_audio.effect.eq": "EQ de 3 bandas"
++"track_audio.effect.limiter": "Limitador"
++"track_audio.effect.gate": "Noise Gate"
++"track_audio.effect.ducking": "Ducking"
++"track_audio.enabled": "Ativado"
++"track_audio.bypassed": "Ignorado"
+ "subtitle.style.title": "Subtitle Style"
+ "subtitle.style.font": "Font Family"
+ "subtitle.style.size": "Font Size"
+@@ -1044,6 +1063,7 @@
+ "timeline.context.show_waveforms": "Mostrar formas de onda"
+ "timeline.context.add_video_track": "Adicionar trilha de vídeo"
+ "timeline.context.add_audio_track": "Adicionar trilha de áudio"
++"timeline.context.track_audio_effects": "Efeitos de áudio da trilha…"
+ "timeline.context.delete_track": "Excluir"
+ "timeline.context.delete_all_empty": "Excluir todas as trilhas vazias"
+ "timeline.context.timecode_drop_frame": "Drop-frame"
+diff --git a/assets/i18n/ru.yaml b/assets/i18n/ru.yaml
+index 763fc18ca..dc61e3808 100644
+--- a/assets/i18n/ru.yaml
++++ b/assets/i18n/ru.yaml
+@@ -105,6 +105,25 @@
+ "file.import_subtitles.title": "Import Subtitles"
+ "menu.sequence.subtitle_properties": "Subtitle Style…"
+ "menu.sequence.audio_properties": "Audio Properties…"
++"menu.sequence.track_audio_effects": "Аудиоэффекты дорожки…"
++"track_audio.title": "Аудиоэффекты дорожки"
++"track_audio.track": "Аудиодорожка"
++"track_audio.locked_badge": "Заблокирована"
++"track_audio.locked_notice": "Эта аудиодорожка заблокирована. Разблокируйте её для редактирования цепочки эффектов."
++"track_audio.no_audio_tracks": "В текущей последовательности нет аудиодорожек."
++"track_audio.add_effect": "Добавить эффект"
++"track_audio.add_button": "Добавить"
++"track_audio.empty_chain": "На этой дорожке нет эффектов."
++"track_audio.unknown_effect": "Неизвестный эффект (параметры сохранены только для чтения)"
++"track_audio.sidechain_source": "Источник сайдчейна"
++"track_audio.sidechain_auto": "Авто (Устаревший)"
++"track_audio.sidechain_missing": "Отсутствующая дорожка"
++"track_audio.effect.eq": "3-полосный эквалайзер"
++"track_audio.effect.limiter": "Лимитер"
++"track_audio.effect.gate": "Шумоподавитель"
++"track_audio.effect.ducking": "Дакинг"
++"track_audio.enabled": "Включён"
++"track_audio.bypassed": "Отключён"
+ "subtitle.style.title": "Subtitle Style"
+ "subtitle.style.font": "Font Family"
+ "subtitle.style.size": "Font Size"
+@@ -1044,6 +1063,7 @@
+ "timeline.context.show_waveforms": "Показывать осциллограммы"
+ "timeline.context.add_video_track": "Добавить видеодорожку"
+ "timeline.context.add_audio_track": "Добавить аудиодорожку"
++"timeline.context.track_audio_effects": "Аудиоэффекты дорожки…"
+ "timeline.context.delete_track": "Удалить"
+ "timeline.context.delete_all_empty": "Удалить все пустые дорожки"
+ "timeline.context.timecode_drop_frame": "С пропуском кадров"
+diff --git a/assets/i18n/zh-CN.yaml b/assets/i18n/zh-CN.yaml
+index 8e3d288fc..441ed0e62 100644
+--- a/assets/i18n/zh-CN.yaml
++++ b/assets/i18n/zh-CN.yaml
+@@ -97,6 +97,25 @@
+ "menu.sequence.remove_track": "删除所选轨道"
+ "menu.sequence.subtitle_properties": "字幕样式…"
+ "menu.sequence.audio_properties": "音频属性…"
++"menu.sequence.track_audio_effects": "轨道音频效果…"
++"track_audio.title": "轨道音频效果"
++"track_audio.track": "音频轨道"
++"track_audio.locked_badge": "已锁定"
++"track_audio.locked_notice": "该音频轨道已锁定。请先解锁后再编辑其效果链。"
++"track_audio.no_audio_tracks": "当前序列中没有可用的音频轨道。"
++"track_audio.add_effect": "添加效果"
++"track_audio.add_button": "添加"
++"track_audio.empty_chain": "此轨道上没有效果。"
++"track_audio.unknown_effect": "未知效果（参数以只读方式保留）"
++"track_audio.sidechain_source": "侧链源轨道"
++"track_audio.sidechain_auto": "自动（兼容模式）"
++"track_audio.sidechain_missing": "缺失轨道"
++"track_audio.effect.eq": "三段均衡器"
++"track_audio.effect.limiter": "限制器"
++"track_audio.effect.gate": "噪声门"
++"track_audio.effect.ducking": "闪避"
++"track_audio.enabled": "已启用"
++"track_audio.bypassed": "已旁通"
+ "subtitle.style.title": "字幕样式"
+ "subtitle.style.font": "字体"
+ "subtitle.style.size": "字号"
+@@ -1042,6 +1061,7 @@
+ "timeline.context.show_waveforms": "显示波形"
+ "timeline.context.add_video_track": "新建视频轨"
+ "timeline.context.add_audio_track": "新建音频轨"
++"timeline.context.track_audio_effects": "轨道音频效果…"
+ "timeline.context.delete_track": "删除"
+ "timeline.context.delete_all_empty": "删除所有空轨道"
+ "timeline.context.timecode_drop_frame": "丢帧"
+diff --git a/crates/oak-app/src/actions.rs b/crates/oak-app/src/actions.rs
+index 9db069006..2631e879c 100644
+--- a/crates/oak-app/src/actions.rs
++++ b/crates/oak-app/src/actions.rs
+@@ -216,6 +216,7 @@ define_actions! {
+ 	AudioAddVolume { cpp: "audioaddvolume", i18n: "menu.sequence.audio_add_volume", keys: [], route: Global, menu_id: 628 };
+ 	AudioAddPan { cpp: "audioaddpan", i18n: "menu.sequence.audio_add_pan", keys: [], route: Global, menu_id: 629 };
+ 	AudioProperties { cpp: "audioproperties", i18n: "menu.sequence.audio_properties", keys: [], route: Global, menu_id: 630 };
++	TrackAudioEffects { cpp: "trackaudioeffects", i18n: "menu.sequence.track_audio_effects", keys: [], route: Global, menu_id: 633 };
+ 	SeqCache { cpp: "seqcache", i18n: "menu.sequence.cache", keys: [], route: Global, menu_id: 1060 };
+ 	SeqCacheInOut { cpp: "seqcacheinout", i18n: "menu.sequence.cache_in_out", keys: [], route: Global, menu_id: 1061 };
+ 	SeqCacheClear { cpp: "seqcacheclear", i18n: "menu.sequence.cache_clear", keys: [], route: Global, menu_id: 1062 };
+diff --git a/crates/oak-app/src/app.rs b/crates/oak-app/src/app.rs
+index 2e3d1eea3..340cdd908 100644
+--- a/crates/oak-app/src/app.rs
++++ b/crates/oak-app/src/app.rs
+@@ -485,6 +485,9 @@ impl<E: AppEngine> OakApp<E> {
+ 				crate::panels::timeline::TimelineDialogRequest::Speed { clips } => {
+ 					this.open_clip_speed(clips.clone(), cx);
+ 				}
++				crate::panels::timeline::TimelineDialogRequest::TrackAudioEffects { track_id } => {
++					this.open_track_audio_effects(Some(*track_id), cx);
++				}
+ 			},
+ 		)
+ 		.detach();
+diff --git a/crates/oak-app/src/app/actions.rs b/crates/oak-app/src/app/actions.rs
+index 300958667..f35775d06 100644
+--- a/crates/oak-app/src/app/actions.rs
++++ b/crates/oak-app/src/app/actions.rs
+@@ -291,6 +291,7 @@ impl<E: AppEngine> OakApp<E> {
+ 			A::ConvertText => self.open_transfer(None, cx),
+ 			A::SubtitleProperties => self.open_subtitle_properties(cx),
+ 			A::AudioProperties => self.open_audio_properties(cx),
++			A::TrackAudioEffects => self.open_track_audio_effects(None, cx),
+ 			A::NewSequence => self.open_new_sequence(cx),
+ 			A::NewFolder => {
+ 				if let Err(err) = self
+diff --git a/crates/oak-app/src/app/dialogs.rs b/crates/oak-app/src/app/dialogs.rs
+index abd9aa423..b4bca4143 100644
+--- a/crates/oak-app/src/app/dialogs.rs
++++ b/crates/oak-app/src/app/dialogs.rs
+@@ -609,6 +609,93 @@ impl<E: AppEngine> OakApp<E> {
+ 		});
+ 	}
+ 
++	/// Open the Track Audio Effects editor for the current sequence.
++	///
++	/// When `preferred_track` is `Some` and matches an audio track in the
++	/// current sequence, that track is pre-selected; otherwise the owning
++	/// audio track of the selected clip (or linked audio clip) is chosen,
++	/// falling back to the first audio track. When no sequence or no audio
++	/// tracks exist, shows a status message instead of opening an empty modal.
++	pub(crate) fn open_track_audio_effects(
++		&mut self,
++		preferred_track: Option<u64>,
++		cx: &mut Context<Self>,
++	) {
++		if !matches!(self.modal, ModalState::None) {
++			return;
++		}
++		let (has_sequence, tracks) = {
++			let engine = self.engine.read(cx);
++			(
++				engine.current_sequence().is_some(),
++				engine.audio_track_options(),
++			)
++		};
++		if !has_sequence || tracks.is_empty() {
++			let message = crate::i18n::tr("track_audio.no_audio_tracks").to_string();
++			self.status_bar.update(cx, |bar, cx| {
++				bar.export_error = Some(message);
++				cx.notify();
++			});
++			return;
++		}
++		let timeline_selected_track = {
++			let selection = self.timeline.read(cx).selection();
++			let engine = self.engine.read(cx);
++			tracks.iter().find_map(|info| {
++				let track = engine.track(info.display_index)?;
++				track
++					.clips()
++					.iter()
++					.any(|clip| selection.contains(&clip.id()))
++					.then_some(info.track_id)
++			})
++		};
++		let initial_track = preferred_track
++			.filter(|id| tracks.iter().any(|t| t.track_id == *id))
++			.or_else(|| {
++				self.engine
++					.read(cx)
++					.selected_audio_track()
++					.filter(|id| tracks.iter().any(|t| t.track_id == *id))
++			})
++			.or(timeline_selected_track)
++			.or_else(|| tracks.first().map(|t| t.track_id));
++		let chains: Vec<(u64, Vec<quercus_engine_rs::editor::TrackAudioEffect>)> = {
++			let engine = self.engine.read(cx);
++			tracks
++				.iter()
++				.map(|t| (t.track_id, engine.track_audio_effects(t.track_id)))
++				.collect()
++		};
++		self.spawn_modal(cx, move |window, app| {
++			let content = app.new(|cx| {
++				crate::dialogs::TrackAudioEffectsContent::new(
++					tracks,
++					initial_track,
++					&chains,
++					window,
++					cx,
++				)
++			});
++			let modal = app.new(|cx| {
++				Modal::new(
++					modal_ids::TRACK_AUDIO_EFFECTS,
++					ModalOptions::new(crate::i18n::tr("track_audio.title"), px(560.0))
++						.with_button(DialogButton::primary(crate::i18n::tr("dialog.ok")))
++						.with_button(DialogButton::new(
++							crate::i18n::tr("dialog.cancel"),
++							crate::widgets::dialog::DialogButtonRole::Secondary,
++						)),
++					window,
++					cx,
++				)
++				.with_content(content.clone())
++			});
++			ModalState::TrackAudioEffects { modal, content }
++		});
++	}
++
+ 	/// Opens the multicam wizard (窗口 → 多机位向导): pick the angle
+ 	/// footage, choose the sync mode, then create the multicam sequence.
+ 	pub(crate) fn open_multicam_wizard(&mut self, cx: &mut Context<Self>) {
+diff --git a/crates/oak-app/src/app/menu_bar.rs b/crates/oak-app/src/app/menu_bar.rs
+index cf9a6a62c..26afe9550 100644
+--- a/crates/oak-app/src/app/menu_bar.rs
++++ b/crates/oak-app/src/app/menu_bar.rs
+@@ -236,8 +236,9 @@ pub(crate) fn make_menus(state: MenuState) -> Vec<MenuBarEntry> {
+ 						menu_item(A::AudioFadeIn),
+ 						menu_item(A::AudioFadeOut).separated(),
+ 						menu_item(A::AudioAddVolume),
+-						menu_item(A::AudioAddPan),
+-						menu_item(A::AudioProperties).separated(),
++						menu_item(A::AudioAddPan).separated(),
++						menu_item(A::AudioProperties),
++						menu_item(A::TrackAudioEffects),
+ 					]),
+ 				),
+ 				menu_item(A::SeqCache),
+diff --git a/crates/oak-app/src/app/modal.rs b/crates/oak-app/src/app/modal.rs
+index c108a015c..b2586d1be 100644
+--- a/crates/oak-app/src/app/modal.rs
++++ b/crates/oak-app/src/app/modal.rs
+@@ -603,6 +603,25 @@ impl<E: AppEngine> OakApp<E> {
+ 						}
+ 					}
+ 				}
++				modal_ids::TRACK_AUDIO_EFFECTS => {
++					if let ModalState::TrackAudioEffects { content, .. } = &self.modal {
++						let content = content.clone();
++						if *button == 0 {
++							let commits = content.read(cx).commits(cx);
++							let result = self.engine.update(cx, |engine, cx| {
++								engine.commit_track_audio_effects(&commits, cx)
++							});
++							match result {
++								Ok(()) => self.close_modal(cx),
++								Err(err) => {
++									content.update(cx, |dialog, cx| dialog.set_error(Some(err), cx))
++								}
++							}
++						} else {
++							self.close_modal(cx);
++						}
++					}
++				}
+ 				modal_ids::NEW_SEQUENCE => {
+ 					if let ModalState::NewSequence { content, .. } = &self.modal {
+ 						let content = content.clone();
+diff --git a/crates/oak-app/src/app/shell.rs b/crates/oak-app/src/app/shell.rs
+index e3923f0de..9cddb2ba2 100644
+--- a/crates/oak-app/src/app/shell.rs
++++ b/crates/oak-app/src/app/shell.rs
+@@ -48,6 +48,8 @@ pub(crate) mod modal_ids {
+ 	pub const SUBTITLE_PROPERTIES: usize = 25;
+ 	/// Per-clip audio gain/pan/fade + effect parameter editor.
+ 	pub const AUDIO_PROPERTIES: usize = 26;
++	/// Per-track audio effect chain + Ducking sidechain routing editor.
++	pub const TRACK_AUDIO_EFFECTS: usize = 30;
+ }
+ 
+ /// What a picked platform-dialog path should do.
+@@ -200,6 +202,11 @@ pub(crate) enum ModalState<E: AppEngine> {
+ 		modal: Entity<Modal>,
+ 		content: Entity<crate::dialogs::AudioPropertiesContent>,
+ 	},
++	/// Per-track audio effect chain + Ducking sidechain routing editor.
++	TrackAudioEffects {
++		modal: Entity<Modal>,
++		content: Entity<crate::dialogs::TrackAudioEffectsContent>,
++	},
+ 	/// The project-explorer rename dialog (right-click → 重命名): the
+ 	/// content's field is prefilled with the entry's current name.
+ 	EntryRename {
+@@ -253,6 +260,7 @@ impl<E: AppEngine> ModalState<E> {
+ 			| ModalState::Captions { modal, .. }
+ 			| ModalState::SubtitleProperties { modal, .. }
+ 			| ModalState::AudioProperties { modal, .. }
++			| ModalState::TrackAudioEffects { modal, .. }
+ 			| ModalState::EntryRename { modal, .. } => Some(modal.clone()),
+ 			ModalState::ExportProjectDfd { modal, .. } => Some(modal.clone()),
+ 			ModalState::NewProject { modal, .. } => Some(modal.clone()),
+diff --git a/crates/oak-app/src/app/tests.rs b/crates/oak-app/src/app/tests.rs
+index fa28b4a78..36153c36a 100644
+--- a/crates/oak-app/src/app/tests.rs
++++ b/crates/oak-app/src/app/tests.rs
+@@ -6279,3 +6279,118 @@ async fn ctrl_k_only_cuts_target_tracks(cx: &mut TestAppContext) {
+ 	v.simulate_keystrokes("secondary-k");
+ 	assert_eq!(counts(&v), vec![2, 3, 2, 1]);
+ }
++
++#[gpui_kit::test]
++async fn track_audio_effects_action_commits_cancels_and_guards_empty_audio_tracks(
++	cx: &mut TestAppContext,
++) {
++	cx.update(|cx| {
++		gpui_kit::init(cx);
++		cx.init_colors();
++	});
++	let window = cx.open_window(size(px(1000.0), px(800.0)), |window, cx| {
++		OakApp::<MockEngine>::new(window, None, cx)
++	});
++	let root = window.root(cx).unwrap();
++	let engine = cx.read(|cx| root.read(cx).engine.clone());
++	let tracks = cx.read(|cx| engine.read(cx).audio_track_options());
++	assert!(tracks.len() >= 2, "demo project ships two audio tracks");
++	let a1 = tracks[0].track_id;
++	let a2 = tracks[1].track_id;
++
++	// Selecting the clip on A2 pre-selects A2 when opened via menu action.
++	let a2_clip = cx.read(|cx| {
++		engine
++			.read(cx)
++			.track(tracks[1].display_index)
++			.unwrap()
++			.clips()[0]
++			.id()
++	});
++	cx.update(|cx| {
++		engine.update(cx, |e, cx| e.set_selected_clips(vec![a2_clip], cx));
++		root.update(cx, |app, cx| {
++			app.dispatch_action_id(ActionId::TrackAudioEffects, cx);
++		});
++	});
++	let content = cx.read(|cx| match &root.read(cx).modal {
++		ModalState::TrackAudioEffects { content, .. } => content.clone(),
++		other => panic!(
++			"expected TrackAudioEffects modal, got {:?}",
++			other.modal_entity().is_some()
++		),
++	});
++	assert_eq!(cx.read(|cx| content.read(cx).active_track_id()), Some(a2));
++
++	// Stage a Ducking effect on A2 routed to A1, then Cancel -> engine stays untouched.
++	let mut visual = VisualTestContext::from_window(window.into(), cx);
++	visual.update(|window, cx| {
++		content.update(cx, |dialog, cx| {
++			dialog.add_effect("org.olivevideoeditor.Olive.ducking", window, cx);
++			dialog.select_sidechain_option(0, 1, cx);
++		});
++		window.draw(cx).clear(cx);
++	});
++	let cancel = visual
++		.debug_bounds("dialog-button-1")
++		.expect("Cancel button");
++	visual.simulate_click(cancel.center(), gpui_kit::Modifiers::none());
++	assert!(visual.read(|cx| root.read(cx).modal.modal_entity().is_none()));
++	assert!(visual.read(|cx| engine.read(cx).track_audio_effects(a2).is_empty()));
++
++	// Re-open via TimelineDialogRequest targeting A1 directly, edit both A1 and A2, and click OK.
++	visual.update(|_window, cx| {
++		root.update(cx, |app, cx| {
++			app.open_track_audio_effects(Some(a1), cx);
++		});
++	});
++	let content = visual.read(|cx| match &root.read(cx).modal {
++		ModalState::TrackAudioEffects { content, .. } => content.clone(),
++		_ => panic!("expected TrackAudioEffects modal"),
++	});
++	assert_eq!(
++		visual.read(|cx| content.read(cx).active_track_id()),
++		Some(a1)
++	);
++	visual.update(|window, cx| {
++		content.update(cx, |dialog, cx| {
++			dialog.add_effect("org.olivevideoeditor.Olive.volume", window, cx);
++			dialog.select_track_index(1, cx);
++			dialog.add_effect("org.olivevideoeditor.Olive.ducking", window, cx);
++			dialog.select_sidechain_option(0, 1, cx);
++		});
++		window.draw(cx).clear(cx);
++	});
++	let ok = visual.debug_bounds("dialog-button-0").expect("OK button");
++	visual.simulate_click(ok.center(), gpui_kit::Modifiers::none());
++	assert!(visual.read(|cx| root.read(cx).modal.modal_entity().is_none()));
++
++	let a1_effects = visual.read(|cx| engine.read(cx).track_audio_effects(a1));
++	let a2_effects = visual.read(|cx| engine.read(cx).track_audio_effects(a2));
++	assert_eq!(a1_effects.len(), 1);
++	assert_eq!(a1_effects[0].type_id, "org.olivevideoeditor.Olive.volume");
++	assert_eq!(a2_effects.len(), 1);
++	assert_eq!(a2_effects[0].type_id, "org.olivevideoeditor.Olive.ducking");
++	assert_eq!(
++		a2_effects[0].sidechain_track,
++		Some(quercus_engine_rs::node::NodeId::from_raw(a1))
++	);
++
++	// Remove all audio tracks -> ActionId::TrackAudioEffects does not panic or open a modal,
++	// and reports a clean status message.
++	visual.update(|_window, cx| {
++		engine.update(cx, |e, cx| {
++			while let Some(info) = e.audio_track_options().pop() {
++				e.remove_track(info.display_index, cx);
++			}
++		});
++		root.update(cx, |app, cx| {
++			app.dispatch_action_id(ActionId::TrackAudioEffects, cx);
++		});
++	});
++	assert!(visual.read(|cx| root.read(cx).modal.modal_entity().is_none()));
++	assert_eq!(
++		visual.read(|cx| root.read(cx).status_bar.read(cx).export_error.clone()),
++		Some(crate::i18n::tr("track_audio.no_audio_tracks").to_string())
++	);
++}
+diff --git a/crates/oak-app/src/dialogs.rs b/crates/oak-app/src/dialogs.rs
+index ac401110f..aa0bd1867 100644
+--- a/crates/oak-app/src/dialogs.rs
++++ b/crates/oak-app/src/dialogs.rs
+@@ -939,6 +939,7 @@ mod project;
+ mod search;
+ mod sequence;
+ mod subtitles;
++pub(crate) mod track_audio;
+ pub(crate) mod transfer;
+ 
+ pub(crate) use about::SEQUENCE_RATES;
+@@ -981,6 +982,7 @@ pub use sequence::{
+ 	SequenceFormatSeed, SequencePropertiesContent, TextValue,
+ };
+ pub use subtitles::SubtitleStyleContent;
++pub use track_audio::TrackAudioEffectsContent;
+ 
+ #[cfg(test)]
+ mod tests;
+diff --git a/crates/oak-app/src/dialogs/track_audio.rs b/crates/oak-app/src/dialogs/track_audio.rs
+new file mode 100644
+index 000000000..0a4d94274
+--- /dev/null
++++ b/crates/oak-app/src/dialogs/track_audio.rs
+@@ -0,0 +1,1279 @@
++//! Track Audio Effects modal content: per-audio-track effect chain editor with
++//! multi-track staging and explicit Ducking sidechain track routing.
++
++use super::*;
++use crate::oakui::engine::{AudioTrackInfo, TrackAudioEdit};
++use quercus_engine_rs::editor::TrackAudioEffect;
++
++const DUCKING_TYPE_ID: &str = "org.olivevideoeditor.Olive.ducking";
++const CONTROL_TRACK_SELECTOR: usize = 300;
++const CONTROL_ADD_PICKER: usize = 301;
++const CONTROL_ROW_START: usize = 320;
++const CONTROL_ROW_STRIDE: usize = 12;
++
++struct TrackParamSpec {
++	input: &'static str,
++	label: &'static str,
++	min: f64,
++	max: f64,
++	step: f64,
++	default: f64,
++}
++
++struct TrackEffectSpec {
++	id: &'static str,
++	name: &'static str,
++	params: &'static [TrackParamSpec],
++}
++
++const TRACK_EFFECTS: &[TrackEffectSpec] = &[
++	TrackEffectSpec {
++		id: "org.olivevideoeditor.Olive.volume",
++		name: "audio.props.volume",
++		params: &[TrackParamSpec {
++			input: "volume_in",
++			label: "audio.props.volume",
++			min: 0.0,
++			max: 4.0,
++			step: 0.05,
++			default: 1.0,
++		}],
++	},
++	TrackEffectSpec {
++		id: "org.olivevideoeditor.Olive.pan",
++		name: "audio.props.pan",
++		params: &[TrackParamSpec {
++			input: "panning_in",
++			label: "audio.props.pan_value",
++			min: -1.0,
++			max: 1.0,
++			step: 0.05,
++			default: 0.0,
++		}],
++	},
++	TrackEffectSpec {
++		id: "org.olivevideoeditor.Olive.eq",
++		name: "track_audio.effect.eq",
++		params: &[
++			TrackParamSpec {
++				input: "low_gain_db",
++				label: "audio.props.eq_low",
++				min: -24.0,
++				max: 24.0,
++				step: 1.0,
++				default: 0.0,
++			},
++			TrackParamSpec {
++				input: "mid_gain_db",
++				label: "audio.props.eq_mid",
++				min: -24.0,
++				max: 24.0,
++				step: 1.0,
++				default: 0.0,
++			},
++			TrackParamSpec {
++				input: "high_gain_db",
++				label: "audio.props.eq_high",
++				min: -24.0,
++				max: 24.0,
++				step: 1.0,
++				default: 0.0,
++			},
++		],
++	},
++	TrackEffectSpec {
++		id: "org.olivevideoeditor.Olive.compressor",
++		name: "audio.props.compressor",
++		params: &[
++			TrackParamSpec {
++				input: "threshold_db",
++				label: "audio.props.comp_threshold",
++				min: -80.0,
++				max: 0.0,
++				step: 1.0,
++				default: -24.0,
++			},
++			TrackParamSpec {
++				input: "ratio",
++				label: "audio.props.comp_ratio",
++				min: 1.0,
++				max: 40.0,
++				step: 0.1,
++				default: 4.0,
++			},
++			TrackParamSpec {
++				input: "attack_ms",
++				label: "audio.props.comp_attack",
++				min: 0.1,
++				max: 1000.0,
++				step: 0.1,
++				default: 10.0,
++			},
++			TrackParamSpec {
++				input: "release_ms",
++				label: "audio.props.comp_release",
++				min: 1.0,
++				max: 5000.0,
++				step: 1.0,
++				default: 100.0,
++			},
++			TrackParamSpec {
++				input: "makeup_db",
++				label: "audio.props.comp_makeup",
++				min: -24.0,
++				max: 24.0,
++				step: 1.0,
++				default: 0.0,
++			},
++		],
++	},
++	TrackEffectSpec {
++		id: "org.olivevideoeditor.Olive.limiter",
++		name: "track_audio.effect.limiter",
++		params: &[
++			TrackParamSpec {
++				input: "ceiling_db",
++				label: "audio.props.limiter_ceiling",
++				min: -60.0,
++				max: 0.0,
++				step: 0.1,
++				default: -1.0,
++			},
++			TrackParamSpec {
++				input: "release_ms",
++				label: "audio.props.limiter_release",
++				min: 1.0,
++				max: 5000.0,
++				step: 1.0,
++				default: 50.0,
++			},
++		],
++	},
++	TrackEffectSpec {
++		id: "org.olivevideoeditor.Olive.gate",
++		name: "track_audio.effect.gate",
++		params: &[
++			TrackParamSpec {
++				input: "threshold_db",
++				label: "audio.props.gate_threshold",
++				min: -100.0,
++				max: 0.0,
++				step: 1.0,
++				default: -40.0,
++			},
++			TrackParamSpec {
++				input: "attack_ms",
++				label: "audio.props.gate_attack",
++				min: 0.1,
++				max: 1000.0,
++				step: 0.1,
++				default: 5.0,
++			},
++			TrackParamSpec {
++				input: "release_ms",
++				label: "audio.props.gate_release",
++				min: 1.0,
++				max: 5000.0,
++				step: 1.0,
++				default: 100.0,
++			},
++			TrackParamSpec {
++				input: "hold_ms",
++				label: "audio.props.gate_hold",
++				min: 0.0,
++				max: 5000.0,
++				step: 1.0,
++				default: 20.0,
++			},
++		],
++	},
++	TrackEffectSpec {
++		id: DUCKING_TYPE_ID,
++		name: "track_audio.effect.ducking",
++		params: &[
++			TrackParamSpec {
++				input: "threshold_db",
++				label: "audio.props.duck_threshold",
++				min: -80.0,
++				max: 0.0,
++				step: 1.0,
++				default: -30.0,
++			},
++			TrackParamSpec {
++				input: "amount_db",
++				label: "audio.props.duck_amount",
++				min: -40.0,
++				max: 0.0,
++				step: 1.0,
++				default: -12.0,
++			},
++			TrackParamSpec {
++				input: "attack_ms",
++				label: "audio.props.duck_attack",
++				min: 0.1,
++				max: 500.0,
++				step: 0.1,
++				default: 50.0,
++			},
++			TrackParamSpec {
++				input: "release_ms",
++				label: "audio.props.duck_release",
++				min: 1.0,
++				max: 3000.0,
++				step: 1.0,
++				default: 300.0,
++			},
++		],
++	},
++];
++
++/// One selectable sidechain source entry for a track-level Ducking effect.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub(crate) struct SidechainOption {
++	/// Target audio track id (`None` = Auto / Legacy sequence accumulator).
++	pub value: Option<u64>,
++	/// User-visible label in the dropdown.
++	pub label: String,
++	/// `true` when this option represents a stale/deleted or invalid track id
++	/// preserved from an existing project.
++	pub stale: bool,
++}
++
++/// Builds the sidechain dropdown options for a Ducking effect on
++/// `active_track_id`.
++///
++/// Always puts `Auto (Legacy)` (`None`) first, followed by every other audio
++/// track in `tracks` (explicitly excluding `active_track_id` to prevent
++/// self-sidechain). When `initial_sidechain` names a track id absent from that
++/// valid set, a trailing stale indicator option is appended so the existing
++/// reference stays visible until the user changes it.
++pub(crate) fn build_sidechain_options(
++	active_track_id: u64,
++	initial_sidechain: Option<u64>,
++	tracks: &[AudioTrackInfo],
++) -> Vec<SidechainOption> {
++	let mut options = Vec::with_capacity(tracks.len() + 1);
++	options.push(SidechainOption {
++		value: None,
++		label: i18n::tr("track_audio.sidechain_auto").to_string(),
++		stale: false,
++	});
++	for track in tracks {
++		if track.track_id == active_track_id {
++			continue;
++		}
++		options.push(SidechainOption {
++			value: Some(track.track_id),
++			label: track.label.clone(),
++			stale: false,
++		});
++	}
++	if let Some(stale_id) = initial_sidechain
++		&& !options.iter().any(|opt| opt.value == Some(stale_id))
++	{
++		options.push(SidechainOption {
++			value: Some(stale_id),
++			label: format!(
++				"{} (#{stale_id})",
++				i18n::tr("track_audio.sidechain_missing")
++			),
++			stale: true,
++		});
++	}
++	options
++}
++
++struct SidechainField {
++	initial: Option<u64>,
++	options: Vec<SidechainOption>,
++	combo: Entity<ComboBox>,
++}
++
++impl SidechainField {
++	fn new(
++		control: usize,
++		active_track_id: u64,
++		initial: Option<u64>,
++		tracks: &[AudioTrackInfo],
++		window: &mut Window,
++		cx: &mut Context<TrackAudioEffectsContent>,
++	) -> Self {
++		let options = build_sidechain_options(active_track_id, initial, tracks);
++		let combo_options = options
++			.iter()
++			.enumerate()
++			.map(|(index, opt)| ComboBoxOption::new(index, opt.label.clone()))
++			.collect();
++		let combo = cx.new(|cx| ComboBox::new(control, combo_options, window, cx));
++		let selected = options
++			.iter()
++			.position(|opt| opt.value == initial)
++			.unwrap_or(0);
++		combo.update(cx, |combo, cx| combo.set_selected(Some(selected), cx));
++		cx.subscribe(&combo, |_this, _combo, _event: &ComboBoxEvent, cx| {
++			cx.notify();
++		})
++		.detach();
++		Self {
++			initial,
++			options,
++			combo,
++		}
++	}
++
++	fn selected_track(&self, cx: &App) -> Option<u64> {
++		self.combo
++			.read(cx)
++			.selected()
++			.and_then(|index| self.options.get(index))
++			.and_then(|opt| opt.value)
++	}
++
++	fn selected_label(&self, cx: &App) -> String {
++		self.combo
++			.read(cx)
++			.selected()
++			.and_then(|index| self.options.get(index))
++			.map(|opt| opt.label.clone())
++			.unwrap_or_else(|| i18n::tr("track_audio.sidechain_auto").to_string())
++	}
++}
++
++enum TrackEffectSource {
++	Existing(usize),
++	Added(&'static str),
++}
++
++struct TrackParamField {
++	input: &'static str,
++	label: &'static str,
++	initial: f64,
++	field: Entity<SpinBox>,
++}
++
++struct TrackEffectRow {
++	control: usize,
++	source: TrackEffectSource,
++	title: SharedString,
++	known: bool,
++	was_enabled: bool,
++	enabled: Entity<CheckBox>,
++	params: Vec<TrackParamField>,
++	sidechain: Option<SidechainField>,
++}
++
++impl TrackEffectRow {
++	#[allow(clippy::too_many_arguments)]
++	fn new(
++		control: usize,
++		active_track_id: u64,
++		source: TrackEffectSource,
++		spec: Option<&TrackEffectSpec>,
++		initial: Option<&TrackAudioEffect>,
++		tracks: &[AudioTrackInfo],
++		window: &mut Window,
++		cx: &mut Context<TrackAudioEffectsContent>,
++	) -> Self {
++		let was_enabled = initial.is_none_or(|effect| effect.enabled);
++		let title: SharedString = match spec {
++			Some(spec) => i18n::tr(spec.name).into(),
++			None => initial
++				.map_or_else(String::new, |effect| effect.type_id.clone())
++				.into(),
++		};
++		let enabled = cx.new(|cx| {
++			let state = if was_enabled {
++				CheckState::Checked
++			} else {
++				CheckState::Unchecked
++			};
++			CheckBox::new(control, state, window, cx).with_label(title.clone())
++		});
++		subscribe_checkbox(&enabled, cx);
++		let params = spec
++			.into_iter()
++			.flat_map(|spec| spec.params)
++			.enumerate()
++			.map(|(offset, param)| {
++				let value = initial
++					.and_then(|effect| effect.params.iter().find(|(id, _)| id == param.input))
++					.map(|(_, value)| *value)
++					.filter(|value| value.is_finite())
++					.unwrap_or(param.default);
++				let eff_min = param.min.min(value);
++				let eff_max = param.max.max(value);
++				let field = cx.new(|cx| {
++					SpinBox::new(
++						control + offset + 1,
++						SliderModel::new(ValueKind::Float, eff_min, eff_max, param.step, value),
++						window,
++						cx,
++					)
++				});
++				let committed = field.read(cx).value_on_commit(cx).to_f64();
++				TrackParamField {
++					input: param.input,
++					label: param.label,
++					initial: committed,
++					field,
++				}
++			})
++			.collect();
++		let is_ducking = spec.is_some_and(|spec| spec.id == DUCKING_TYPE_ID);
++		let sidechain = is_ducking.then(|| {
++			let initial_sc = initial
++				.and_then(|effect| effect.sidechain_track)
++				.map(|id| id.raw())
++				.filter(|&raw| raw != 0);
++			SidechainField::new(
++				control + CONTROL_ROW_STRIDE - 1,
++				active_track_id,
++				initial_sc,
++				tracks,
++				window,
++				cx,
++			)
++		});
++		Self {
++			control,
++			source,
++			title,
++			known: spec.is_some(),
++			was_enabled,
++			enabled,
++			params,
++			sidechain,
++		}
++	}
++}
++
++struct TrackDraft {
++	info: AudioTrackInfo,
++	rows: Vec<TrackEffectRow>,
++	removed: Vec<usize>,
++}
++
++impl TrackDraft {
++	fn edits(&self, cx: &App) -> Vec<TrackAudioEdit> {
++		if self.info.locked {
++			return Vec::new();
++		}
++		let mut removed = self.removed.clone();
++		removed.sort_unstable_by(|a, b| b.cmp(a));
++		let mut edits: Vec<TrackAudioEdit> =
++			removed.into_iter().map(TrackAudioEdit::Remove).collect();
++		for (index, row) in self.rows.iter().enumerate() {
++			if let TrackEffectSource::Added(type_id) = row.source {
++				edits.push(TrackAudioEdit::Add(type_id));
++			}
++			let enabled = row.enabled.read(cx).state() == CheckState::Checked;
++			if enabled != row.was_enabled {
++				edits.push(TrackAudioEdit::SetEnabled(index, enabled));
++			}
++			for param in &row.params {
++				let value = param.field.read(cx).value_on_commit(cx).to_f64();
++				if value != param.initial {
++					edits.push(TrackAudioEdit::SetParam(index, param.input, value));
++				}
++			}
++			if let Some(sidechain) = &row.sidechain {
++				let selected = sidechain.selected_track(cx);
++				if selected != sidechain.initial {
++					edits.push(TrackAudioEdit::SetSidechainTrack(index, selected));
++				}
++			}
++		}
++		edits
++	}
++}
++
++/// Dialog content for editing track-level audio effect chains across all audio
++/// tracks in the current sequence.
++pub struct TrackAudioEffectsContent {
++	tracks: Vec<AudioTrackInfo>,
++	drafts: Vec<TrackDraft>,
++	active_track: usize,
++	track_selector: Entity<ComboBox>,
++	add_effect_picker: Entity<ComboBox>,
++	next_control: usize,
++	error: Option<String>,
++}
++
++impl TrackAudioEffectsContent {
++	/// Builds the Track Audio Effects editor seeded with every audio track and
++	/// its current effect chain.
++	///
++	/// `initial_track_id` pre-selects that track when present in `tracks`,
++	/// otherwise the first track is selected. All edits stay staged per track
++	/// in memory until the caller reads [`Self::commits`] on OK.
++	pub fn new(
++		tracks: Vec<AudioTrackInfo>,
++		initial_track_id: Option<u64>,
++		chains: &[(u64, Vec<TrackAudioEffect>)],
++		window: &mut Window,
++		cx: &mut Context<Self>,
++	) -> Self {
++		let active_track = initial_track_id
++			.and_then(|id| tracks.iter().position(|t| t.track_id == id))
++			.unwrap_or(0);
++
++		let track_options: Vec<ComboBoxOption> = tracks
++			.iter()
++			.enumerate()
++			.map(|(index, track)| {
++				let label = if track.locked {
++					format!("{} ({})", track.label, i18n::tr("track_audio.locked_badge"))
++				} else {
++					track.label.clone()
++				};
++				ComboBoxOption::new(index, label)
++			})
++			.collect();
++		let track_selector =
++			cx.new(|cx| ComboBox::new(CONTROL_TRACK_SELECTOR, track_options, window, cx));
++		if !tracks.is_empty() {
++			track_selector.update(cx, |combo, cx| combo.set_selected(Some(active_track), cx));
++		}
++		cx.subscribe(
++			&track_selector,
++			|this, _combo, event: &ComboBoxEvent, cx| {
++				let ComboBoxEvent::Selected { value } = *event;
++				if value < this.drafts.len() {
++					this.active_track = value;
++					this.error = None;
++					cx.notify();
++				}
++			},
++		)
++		.detach();
++
++		let effect_options: Vec<ComboBoxOption> = TRACK_EFFECTS
++			.iter()
++			.enumerate()
++			.map(|(index, spec)| ComboBoxOption::new(index, i18n::tr(spec.name)))
++			.collect();
++		let add_effect_picker =
++			cx.new(|cx| ComboBox::new(CONTROL_ADD_PICKER, effect_options, window, cx));
++		add_effect_picker.update(cx, |combo, cx| combo.set_selected(Some(0), cx));
++		cx.subscribe(&add_effect_picker, |_this, _, _: &ComboBoxEvent, cx| {
++			cx.notify();
++		})
++		.detach();
++
++		let mut next_control = CONTROL_ROW_START;
++		let drafts = tracks
++			.iter()
++			.map(|info| {
++				let chain = chains
++					.iter()
++					.find(|(id, _)| *id == info.track_id)
++					.map(|(_, effects)| effects.as_slice())
++					.unwrap_or(&[]);
++				let rows = chain
++					.iter()
++					.enumerate()
++					.map(|(index, effect)| {
++						let spec = TRACK_EFFECTS.iter().find(|spec| spec.id == effect.type_id);
++						let control = next_control;
++						next_control += CONTROL_ROW_STRIDE;
++						TrackEffectRow::new(
++							control,
++							info.track_id,
++							TrackEffectSource::Existing(index),
++							spec,
++							Some(effect),
++							&tracks,
++							window,
++							cx,
++						)
++					})
++					.collect();
++				TrackDraft {
++					info: info.clone(),
++					rows,
++					removed: Vec::new(),
++				}
++			})
++			.collect();
++
++		Self {
++			tracks,
++			drafts,
++			active_track,
++			track_selector,
++			add_effect_picker,
++			next_control,
++			error: None,
++		}
++	}
++
++	/// The currently selected audio track id, if any.
++	pub fn active_track_id(&self) -> Option<u64> {
++		self.drafts.get(self.active_track).map(|d| d.info.track_id)
++	}
++
++	/// Switches the active track by index (preserving staged edits on every
++	/// track).
++	pub fn select_track_index(&mut self, index: usize, cx: &mut Context<Self>) {
++		if index >= self.drafts.len() {
++			return;
++		}
++		self.active_track = index;
++		self.error = None;
++		self.track_selector
++			.update(cx, |combo, cx| combo.set_selected(Some(index), cx));
++		cx.notify();
++	}
++
++	/// Appends the currently chosen effect from the Add picker to the active
++	/// track's chain (no-op when the active track is locked).
++	pub fn add_selected_effect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
++		let spec_index = self.add_effect_picker.read(cx).selected().unwrap_or(0);
++		if let Some(spec) = TRACK_EFFECTS.get(spec_index) {
++			self.add_effect_spec(spec, window, cx);
++		}
++	}
++
++	/// Appends a built-in effect by `type_id` to the active track's chain
++	/// (no-op when unknown or when the active track is locked).
++	pub fn add_effect(&mut self, type_id: &str, window: &mut Window, cx: &mut Context<Self>) {
++		if let Some(spec) = TRACK_EFFECTS.iter().find(|spec| spec.id == type_id) {
++			self.add_effect_spec(spec, window, cx);
++		}
++	}
++
++	fn add_effect_spec(
++		&mut self,
++		spec: &'static TrackEffectSpec,
++		window: &mut Window,
++		cx: &mut Context<Self>,
++	) {
++		let Some(draft) = self.drafts.get(self.active_track) else {
++			return;
++		};
++		if draft.info.locked {
++			return;
++		}
++		let track_id = draft.info.track_id;
++		let control = self.next_control;
++		self.next_control += CONTROL_ROW_STRIDE;
++		let row = TrackEffectRow::new(
++			control,
++			track_id,
++			TrackEffectSource::Added(spec.id),
++			Some(spec),
++			None,
++			&self.tracks,
++			window,
++			cx,
++		);
++		if let Some(draft) = self.drafts.get_mut(self.active_track) {
++			draft.rows.push(row);
++			self.error = None;
++			cx.notify();
++		}
++	}
++
++	/// Removes the effect at `row_index` from the active track's staged chain
++	/// (no-op when the active track is locked or out of range).
++	pub fn remove_effect(&mut self, row_index: usize, cx: &mut Context<Self>) {
++		let Some(draft) = self.drafts.get_mut(self.active_track) else {
++			return;
++		};
++		if draft.info.locked || row_index >= draft.rows.len() {
++			return;
++		}
++		if let TrackEffectSource::Existing(original) = draft.rows.remove(row_index).source {
++			draft.removed.push(original);
++		}
++		self.error = None;
++		cx.notify();
++	}
++
++	/// Collects all non-empty per-track edit lists across every track in the
++	/// dialog.
++	pub fn commits(&self, cx: &App) -> Vec<(u64, Vec<TrackAudioEdit>)> {
++		self.drafts
++			.iter()
++			.filter_map(|draft| {
++				let edits = draft.edits(cx);
++				(!edits.is_empty()).then_some((draft.info.track_id, edits))
++			})
++			.collect()
++	}
++
++	/// Sets or clears the validation/commit error banner shown at the bottom of
++	/// the dialog.
++	pub fn set_error(&mut self, error: Option<String>, cx: &mut Context<Self>) {
++		self.error = error;
++		cx.notify();
++	}
++
++	/// Returns the currently displayed error banner text, if any.
++	pub fn error(&self) -> Option<&str> {
++		self.error.as_deref()
++	}
++
++	#[cfg(test)]
++	pub(crate) fn active_row_count(&self) -> usize {
++		self.drafts
++			.get(self.active_track)
++			.map_or(0, |d| d.rows.len())
++	}
++
++	#[cfg(test)]
++	pub(crate) fn active_sidechain_options(&self, row_index: usize) -> Option<&[SidechainOption]> {
++		self.drafts
++			.get(self.active_track)?
++			.rows
++			.get(row_index)?
++			.sidechain
++			.as_ref()
++			.map(|sc| sc.options.as_slice())
++	}
++
++	#[cfg(test)]
++	pub(crate) fn select_sidechain_option(
++		&mut self,
++		row_index: usize,
++		option_index: usize,
++		cx: &mut Context<Self>,
++	) {
++		let Some(draft) = self.drafts.get(self.active_track) else {
++			return;
++		};
++		if draft.info.locked {
++			return;
++		}
++		let Some(sc) = draft.rows.get(row_index).and_then(|r| r.sidechain.as_ref()) else {
++			return;
++		};
++		if option_index >= sc.options.len() {
++			return;
++		}
++		let combo = sc.combo.clone();
++		combo.update(cx, |combo, cx| combo.set_selected(Some(option_index), cx));
++		cx.notify();
++	}
++}
++
++impl Render for TrackAudioEffectsContent {
++	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
++		let colors = cx.default_colors().clone();
++		let Some(draft) = self.drafts.get(self.active_track) else {
++			return div()
++				.text_sm()
++				.text_color(colors.disabled)
++				.child(i18n::tr("track_audio.no_audio_tracks"));
++		};
++		let locked = draft.info.locked;
++
++		let track_bar = form_row(
++			&colors,
++			i18n::tr("track_audio.track").into(),
++			div()
++				.flex()
++				.items_center()
++				.gap_2()
++				.child(
++					div()
++						.flex_1()
++						.debug_selector(|| "track-audio-track-selector".into())
++						.child(self.track_selector.clone()),
++				)
++				.when(locked, |el| {
++					el.child(
++						div()
++							.debug_selector(|| "track-audio-locked-badge".into())
++							.px_2()
++							.py_1()
++							.rounded_md()
++							.border_1()
++							.border_color(gpui_kit::rgb(0xd97706))
++							.text_xs()
++							.text_color(gpui_kit::rgb(0xf59e0b))
++							.child(i18n::tr("track_audio.locked_badge")),
++					)
++				}),
++		);
++
++		let locked_notice = locked.then(|| {
++			div()
++				.debug_selector(|| "track-audio-locked-notice".into())
++				.p_2()
++				.rounded_md()
++				.border_1()
++				.border_color(gpui_kit::rgb(0xd97706))
++				.text_xs()
++				.text_color(gpui_kit::rgb(0xf59e0b))
++				.child(i18n::tr("track_audio.locked_notice"))
++		});
++
++		let add_button = if locked {
++			pill_button(
++				"track-audio-add-disabled",
++				i18n::tr("track_audio.add_button"),
++				colors.background,
++				colors.background,
++				colors.disabled,
++			)
++			.debug_selector(|| "track-audio-add-button".into())
++		} else {
++			let on_add = cx.listener(|this, _, window, cx| {
++				this.add_selected_effect(window, cx);
++			});
++			pill_button(
++				"track-audio-add",
++				i18n::tr("track_audio.add_button"),
++				colors.background,
++				crate::widgets::theme::neutral_hover(&colors),
++				colors.text,
++			)
++			.debug_selector(|| "track-audio-add-button".into())
++			.on_click(on_add)
++		};
++
++		let add_bar = form_row(
++			&colors,
++			i18n::tr("track_audio.add_effect").into(),
++			div()
++				.flex()
++				.items_center()
++				.gap_2()
++				.child(if locked {
++					let selected_label = self
++						.add_effect_picker
++						.read(cx)
++						.selected()
++						.and_then(|i| TRACK_EFFECTS.get(i))
++						.map(|spec| i18n::tr(spec.name))
++						.unwrap_or("");
++					div()
++						.flex_1()
++						.px_2()
++						.py_1()
++						.rounded_md()
++						.border_1()
++						.border_color(colors.border)
++						.text_sm()
++						.text_color(colors.disabled)
++						.child(selected_label)
++				} else {
++					div()
++						.flex_1()
++						.debug_selector(|| "track-audio-add-picker".into())
++						.child(self.add_effect_picker.clone())
++				})
++				.child(add_button),
++		);
++
++		let cards: Vec<_> = draft
++			.rows
++			.iter()
++			.enumerate()
++			.map(|(index, row)| {
++				let header = if locked {
++					let state_label = if row.enabled.read(cx).state() == CheckState::Checked {
++						i18n::tr("track_audio.enabled")
++					} else {
++						i18n::tr("track_audio.bypassed")
++					};
++					div()
++						.flex()
++						.items_center()
++						.justify_between()
++						.gap_2()
++						.child(
++							div()
++								.text_sm()
++								.text_color(colors.disabled)
++								.child(format!("{} ({state_label})", row.title)),
++						)
++						.child(
++							pill_button(
++								"track-audio-remove-disabled",
++								i18n::tr("inspector.context.remove"),
++								colors.background,
++								colors.background,
++								colors.disabled,
++							)
++							.debug_selector(move || format!("track-audio-effect-remove-{index}")),
++						)
++				} else {
++					let on_remove = cx.listener(move |this, _, _, cx| {
++						this.remove_effect(index, cx);
++					});
++					div()
++						.flex()
++						.items_center()
++						.justify_between()
++						.gap_2()
++						.child(
++							div()
++								.debug_selector(move || {
++									format!("track-audio-effect-enable-{index}")
++								})
++								.child(row.enabled.clone()),
++						)
++						.child(
++							pill_button(
++								"track-audio-remove",
++								i18n::tr("inspector.context.remove"),
++								colors.background,
++								crate::widgets::theme::neutral_hover(&colors),
++								colors.text,
++							)
++							.debug_selector(move || format!("track-audio-effect-remove-{index}"))
++							.on_click(on_remove),
++						)
++				};
++
++				let mut card = div()
++					.id(ElementId::named_usize("track-audio-effect", row.control))
++					.flex()
++					.flex_col()
++					.gap_2()
++					.p_2()
++					.rounded_md()
++					.border_1()
++					.border_color(colors.border)
++					.child(header);
++
++				if !row.known {
++					card = card.child(
++						div()
++							.text_xs()
++							.text_color(colors.disabled)
++							.child(i18n::tr("track_audio.unknown_effect")),
++					);
++				}
++
++				if let Some(sidechain) = &row.sidechain {
++					let sidechain_control = if locked {
++						div()
++							.px_2()
++							.py_1()
++							.rounded_md()
++							.border_1()
++							.border_color(colors.border)
++							.text_sm()
++							.text_color(colors.disabled)
++							.child(sidechain.selected_label(cx))
++					} else {
++						div()
++							.debug_selector(move || format!("track-audio-effect-sidechain-{index}"))
++							.child(sidechain.combo.clone())
++					};
++					card = card.child(form_row(
++						&colors,
++						i18n::tr("track_audio.sidechain_source").into(),
++						sidechain_control,
++					));
++				}
++
++				for param in &row.params {
++					let input = param.input;
++					let param_control = if locked {
++						let value = param.field.read(cx).value_on_commit(cx).to_f64();
++						div()
++							.px_2()
++							.py_1()
++							.rounded_md()
++							.border_1()
++							.border_color(colors.border)
++							.text_sm()
++							.text_color(colors.disabled)
++							.child(format!("{value:.2}"))
++					} else {
++						div()
++							.debug_selector(move || {
++								format!("track-audio-effect-param-{index}-{input}")
++							})
++							.child(param.field.clone())
++					};
++					card = card.child(form_row(
++						&colors,
++						i18n::tr(param.label).into(),
++						param_control,
++					));
++				}
++
++				card
++			})
++			.collect();
++
++		let mut fields = div()
++			.flex()
++			.flex_col()
++			.gap_3()
++			.w_full()
++			.child(track_bar)
++			.children(locked_notice)
++			.child(add_bar)
++			.child(div().h_px().border_t_1().border_color(colors.border));
++
++		if cards.is_empty() {
++			fields = fields.child(
++				div()
++					.py_2()
++					.text_xs()
++					.text_color(colors.disabled)
++					.child(i18n::tr("track_audio.empty_chain")),
++			);
++		} else {
++			fields = fields.children(cards);
++		}
++
++		div()
++			.flex()
++			.flex_col()
++			.gap_2()
++			.child(
++				div()
++					.id("track-audio-effects-scroll")
++					.overflow_y_scroll()
++					.max_h(window.viewport_size().height * 0.65)
++					.pr_2()
++					.child(fields),
++			)
++			.child(if let Some(error) = &self.error {
++				div()
++					.debug_selector(|| "track-audio-error".into())
++					.text_color(gpui_kit::rgb(0xe5484d))
++					.text_xs()
++					.child(error.clone())
++			} else {
++				div()
++			})
++	}
++}
++
++#[cfg(test)]
++mod tests {
++	use super::*;
++	use gpui_kit::{TestAppContext, VisualTestContext, size};
++	use quercus_engine_rs::node::NodeId;
++
++	fn sample_tracks() -> Vec<AudioTrackInfo> {
++		vec![
++			AudioTrackInfo {
++				track_id: 101,
++				display_index: 2,
++				label: "A1".into(),
++				locked: false,
++			},
++			AudioTrackInfo {
++				track_id: 102,
++				display_index: 3,
++				label: "A2".into(),
++				locked: false,
++			},
++			AudioTrackInfo {
++				track_id: 103,
++				display_index: 4,
++				label: "A3".into(),
++				locked: true,
++			},
++		]
++	}
++
++	#[test]
++	fn sidechain_options_exclude_self_and_handle_stale_track() {
++		let tracks = sample_tracks();
++		let valid = build_sidechain_options(102, None, &tracks);
++		assert_eq!(valid.len(), 3);
++		assert_eq!(valid[0].value, None);
++		assert!(!valid[0].stale);
++		assert_eq!(valid[1].value, Some(101));
++		assert_eq!(valid[2].value, Some(103));
++		assert!(
++			!valid.iter().any(|opt| opt.value == Some(102)),
++			"active track must never appear as its own sidechain source"
++		);
++
++		// Existing stale/deleted sidechain track id is shown as a trailing stale option.
++		let stale = build_sidechain_options(102, Some(999), &tracks);
++		assert_eq!(stale.len(), 4);
++		assert_eq!(stale[3].value, Some(999));
++		assert!(stale[3].stale);
++		assert!(stale[3].label.contains("999"));
++	}
++
++	#[gpui_kit::test]
++	async fn multi_track_drafts_preserve_edits_and_build_atomic_commits(cx: &mut TestAppContext) {
++		cx.update(|cx| {
++			gpui_kit::init(cx);
++			cx.init_colors();
++		});
++		let tracks = sample_tracks();
++		let chains = vec![
++			(
++				101,
++				vec![
++					TrackAudioEffect {
++						type_id: "org.olivevideoeditor.Olive.volume".into(),
++						enabled: true,
++						params: vec![("volume_in".into(), 6.0)],
++						sidechain_track: None,
++					},
++					TrackAudioEffect {
++						type_id: "org.example.unknown_plugin".into(),
++						enabled: true,
++						params: vec![("mystery".into(), 42.0)],
++						sidechain_track: None,
++					},
++				],
++			),
++			(
++				102,
++				vec![TrackAudioEffect {
++					type_id: DUCKING_TYPE_ID.into(),
++					enabled: true,
++					params: vec![("threshold_db".into(), -25.0), ("amount_db".into(), -10.0)],
++					sidechain_track: Some(NodeId::from_raw(999)),
++				}],
++			),
++			(
++				103,
++				vec![TrackAudioEffect {
++					type_id: "org.olivevideoeditor.Olive.limiter".into(),
++					enabled: true,
++					params: vec![("ceiling_db".into(), -2.0)],
++					sidechain_track: None,
++				}],
++			),
++		];
++		let window = cx.open_window(size(px(640.0), px(1200.0)), |window, cx| {
++			TrackAudioEffectsContent::new(tracks, Some(102), &chains, window, cx)
++		});
++		let content = window.root(cx).unwrap();
++		let mut visual = VisualTestContext::from_window(window.into(), cx);
++
++		// Starts on track 102 with untouched chains -> empty commits (even with
++		// out-of-range volume 6.0, unknown effect, and stale sidechain 999).
++		assert_eq!(
++			visual.read(|cx| content.read(cx).active_track_id()),
++			Some(102)
++		);
++		assert!(visual.read(|cx| content.read(cx).commits(cx)).is_empty());
++
++		// Inspect stale sidechain options on track 102's Ducking effect.
++		let sc_opts = visual.read(|cx| {
++			content
++				.read(cx)
++				.active_sidechain_options(0)
++				.unwrap()
++				.to_vec()
++		});
++		assert_eq!(sc_opts.len(), 4);
++		assert!(sc_opts[3].stale);
++		assert_eq!(sc_opts[3].value, Some(999));
++
++		// Switch Ducking sidechain from stale 999 to A1 (option index 1).
++		visual.update(|_window, cx| {
++			content.update(cx, |this, cx| this.select_sidechain_option(0, 1, cx));
++		});
++		// Add EQ on track 102 and edit low_gain_db.
++		visual.update(|window, cx| {
++			content.update(cx, |this, cx| {
++				this.add_effect("org.olivevideoeditor.Olive.eq", window, cx);
++			});
++		});
++		visual.update(|window, cx| window.draw(cx).clear(cx));
++		let eq_low = visual
++			.debug_bounds("track-audio-effect-param-1-low_gain_db")
++			.expect("EQ low_gain_db spinbox");
++		visual.simulate_click(eq_low.center(), gpui_kit::Modifiers::none());
++		visual.simulate_keystrokes("6");
++
++		// Switch to track 101: remove Volume (index 0), bypass unknown effect (now index 0),
++		// and add a new Ducking effect routed to A2 (track 102 -> option index 1).
++		visual.update(|_window, cx| {
++			content.update(cx, |this, cx| this.select_track_index(0, cx));
++		});
++		assert_eq!(
++			visual.read(|cx| content.read(cx).active_track_id()),
++			Some(101)
++		);
++		visual.update(|window, cx| {
++			content.update(cx, |this, cx| {
++				this.remove_effect(0, cx);
++				this.add_effect(DUCKING_TYPE_ID, window, cx);
++				this.select_sidechain_option(1, 1, cx);
++			});
++		});
++		visual.update(|window, cx| window.draw(cx).clear(cx));
++		let unknown_enable = visual
++			.debug_bounds("track-audio-effect-enable-0")
++			.expect("unknown effect checkbox");
++		let mut point = unknown_enable.center();
++		point.x = unknown_enable.origin.x + px(8.0);
++		visual.simulate_click(point, gpui_kit::Modifiers::none());
++
++		// Switch to locked track 103: mutations must be ignored and locked notice rendered.
++		visual.update(|_window, cx| {
++			content.update(cx, |this, cx| this.select_track_index(2, cx));
++		});
++		assert_eq!(
++			visual.read(|cx| content.read(cx).active_track_id()),
++			Some(103)
++		);
++		visual.update(|window, cx| {
++			window.draw(cx).clear(cx);
++			content.update(cx, |this, cx| {
++				this.add_effect("org.olivevideoeditor.Olive.pan", window, cx);
++				this.remove_effect(0, cx);
++			});
++		});
++		assert!(
++			visual.debug_bounds("track-audio-locked-notice").is_some(),
++			"locked track displays locked notice"
++		);
++		assert_eq!(visual.read(|cx| content.read(cx).active_row_count()), 1);
++
++		// Commits contain staged edits for BOTH track 101 and track 102, and none for locked 103.
++		let commits = visual.read(|cx| content.read(cx).commits(cx));
++		assert_eq!(
++			commits,
++			vec![
++				(
++					101,
++					vec![
++						TrackAudioEdit::Remove(0),
++						TrackAudioEdit::SetEnabled(0, false),
++						TrackAudioEdit::Add(DUCKING_TYPE_ID),
++						TrackAudioEdit::SetSidechainTrack(1, Some(102)),
++					]
++				),
++				(
++					102,
++					vec![
++						TrackAudioEdit::SetSidechainTrack(0, Some(101)),
++						TrackAudioEdit::Add("org.olivevideoeditor.Olive.eq"),
++						TrackAudioEdit::SetParam(1, "low_gain_db", 6.0),
++					]
++				),
++			]
++		);
++
++		// Switching back to 102 and clearing sidechain back to Auto (Legacy) emits None.
++		visual.update(|_window, cx| {
++			content.update(cx, |this, cx| {
++				this.select_track_index(1, cx);
++				this.select_sidechain_option(0, 0, cx);
++			});
++		});
++		let commits_auto = visual.read(|cx| content.read(cx).commits(cx));
++		assert_eq!(
++			commits_auto[1],
++			(
++				102,
++				vec![
++					TrackAudioEdit::SetSidechainTrack(0, None),
++					TrackAudioEdit::Add("org.olivevideoeditor.Olive.eq"),
++					TrackAudioEdit::SetParam(1, "low_gain_db", 6.0),
++				]
++			)
++		);
++	}
++}
+diff --git a/crates/oak-app/src/oakui/engine.rs b/crates/oak-app/src/oakui/engine.rs
+index 58019c50d..d4aa62deb 100644
+--- a/crates/oak-app/src/oakui/engine.rs
++++ b/crates/oak-app/src/oakui/engine.rs
+@@ -541,6 +541,37 @@ impl ClipAudioCommit {
+ 	}
+ }
+ 
++/// One audio track entry in the current sequence, for track-level audio
++/// effect editing and sidechain routing.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct AudioTrackInfo {
++	/// Stable track node id (`NodeId::raw()` on `RealEngine`).
++	pub track_id: u64,
++	/// Display index in [`TimelineDataSource::track`].
++	pub display_index: usize,
++	/// User-visible track label (e.g. `"A1"`, `"A2"`).
++	pub label: String,
++	/// Whether the track is currently locked against edits.
++	pub locked: bool,
++}
++
++/// One edit against a single audio track's effect chain as it stands after
++/// preceding edits.
++#[derive(Debug, Clone, PartialEq)]
++pub enum TrackAudioEdit {
++	/// Append an enabled effect with the engine's default parameters.
++	Add(&'static str),
++	/// Remove the effect at this chain position.
++	Remove(usize),
++	/// Change whether the effect at this position participates in the mix.
++	SetEnabled(usize, bool),
++	/// Change one scalar input of the effect at this position.
++	SetParam(usize, &'static str, f64),
++	/// Change or clear (`None` = legacy auto) the explicit sidechain source
++	/// track of a Ducking effect at this position.
++	SetSidechainTrack(usize, Option<u64>),
++}
++
+ /// The full app-facing engine surface: the gateway plus every widget
+ /// data-source trait and the app-only operations (clocks, viewer frames,
+ /// edits, undo/redo, file operations).
+@@ -1422,6 +1453,32 @@ pub trait AppEngine:
+ 		Err("audio bus is not supported".into())
+ 	}
+ 
++	/// Lists the current sequence's audio tracks in timeline display order.
++	fn audio_track_options(&self) -> Vec<AudioTrackInfo> {
++		Vec::new()
++	}
++
++	/// Reads one audio track's effect chain.
++	fn track_audio_effects(&self, _track: u64) -> Vec<quercus_engine_rs::editor::TrackAudioEffect> {
++		Vec::new()
++	}
++
++	/// Applies staged track-level audio effect edits across one or more tracks
++	/// atomically as a single undoable transaction.
++	fn commit_track_audio_effects(
++		&mut self,
++		_commits: &[(u64, Vec<TrackAudioEdit>)],
++		_cx: &mut Context<Self>,
++	) -> Result<(), String> {
++		Err("track audio effects are not supported".into())
++	}
++
++	/// Owning audio track id of the currently selected audio clip (or linked
++	/// audio clip), if any.
++	fn selected_audio_track(&self) -> Option<u64> {
++		None
++	}
++
+ 	/// Applies staged per-clip and master-bus edits from Audio Properties.
+ 	fn commit_audio_properties(
+ 		&mut self,
+diff --git a/crates/oak-app/src/oakui/mock.rs b/crates/oak-app/src/oakui/mock.rs
+index c8b4258eb..316e05667 100644
+--- a/crates/oak-app/src/oakui/mock.rs
++++ b/crates/oak-app/src/oakui/mock.rs
+@@ -63,9 +63,10 @@ use gpui_kit::{
+ 
+ use super::engine::input_flags::{ARRAY, HIDDEN};
+ use super::engine::{
+-	AppEngine, EffectEntry, EffectValue as NodeValue, EffectValueType as ValueType, EngineGateway,
+-	ExportEvent, ExportSession, LibraryProject, Monitor, MulticamState, NodeLibraryEntry, Project,
+-	ScopeData, Sequence, VideoFormat, WizardFootage, WizardSyncOffset,
++	AppEngine, AudioTrackInfo, EffectEntry, EffectValue as NodeValue, EffectValueType as ValueType,
++	EngineGateway, ExportEvent, ExportSession, LibraryProject, Monitor, MulticamState,
++	NodeLibraryEntry, Project, ScopeData, Sequence, TrackAudioEdit, VideoFormat, WizardFootage,
++	WizardSyncOffset,
+ };
+ use super::nodegraph::GraphEndpoint;
+ use super::transport::TransportState;
+@@ -264,6 +265,7 @@ impl ClipData for MockClip {
+ /// A track on the demo timeline (snapshot handed to the timeline widget).
+ #[derive(Debug, Clone)]
+ pub struct MockTrack {
++	id: u64,
+ 	kind: TrackKind,
+ 	name: SharedString,
+ 	height: Pixels,
+@@ -611,6 +613,10 @@ pub struct MockEngine {
+ 	/// The demo multicam angle-frame cache: source → (playhead, image), so
+ 	/// a paused cell never regenerates its picture.
+ 	multicam_frames: Mutex<HashMap<i32, (i64, Arc<RenderImage>)>>,
++	/// Next stable id allocated to a newly added mock track.
++	next_track_id: u64,
++	/// In-memory track-level audio effect chains keyed by `MockTrack::id`.
++	track_audio_effects: HashMap<u64, Vec<quercus_engine_rs::editor::TrackAudioEffect>>,
+ }
+ 
+ impl MockEngine {
+@@ -898,6 +904,7 @@ impl MockEngine {
+ 			selected_clips: vec![],
+ 			tracks: vec![
+ 				MockTrack {
++					id: 1,
+ 					kind: TrackKind::Video,
+ 					name: "V2 视频轨道1".into(),
+ 					height: px(64.0),
+@@ -908,6 +915,7 @@ impl MockEngine {
+ 					clips: vec![clip(10, 120, 300, 0, "标题.mov", video(0.55))],
+ 				},
+ 				MockTrack {
++					id: 2,
+ 					kind: TrackKind::Video,
+ 					name: "V1 视频轨道0".into(),
+ 					height: px(64.0),
+@@ -921,6 +929,7 @@ impl MockEngine {
+ 					],
+ 				},
+ 				MockTrack {
++					id: 3,
+ 					kind: TrackKind::Audio,
+ 					name: "A1 音频轨道0".into(),
+ 					height: px(48.0),
+@@ -931,6 +940,7 @@ impl MockEngine {
+ 					clips: vec![clip(13, 0, 600, 0, "对白.wav", audio(0.05))],
+ 				},
+ 				MockTrack {
++					id: 4,
+ 					kind: TrackKind::Audio,
+ 					name: "A2 音频轨道1".into(),
+ 					height: px(48.0),
+@@ -1020,6 +1030,8 @@ impl MockEngine {
+ 			multicam_enabled: true,
+ 			multicam_source: 0,
+ 			multicam_frames: Mutex::new(HashMap::new()),
++			next_track_id: 5,
++			track_audio_effects: HashMap::new(),
+ 		};
+ 		// The demo graph is born connected: derive every port's `connected`
+ 		// flag from the edge list.
+@@ -1346,7 +1358,10 @@ impl MockEngine {
+ 			TrackKind::Audio => (format!("A{} 音频轨道{}", index / 2 + 1, index), px(48.0)),
+ 			TrackKind::Subtitle => (format!("S{} 字幕轨道", index + 1), px(32.0)),
+ 		};
++		let id = self.next_track_id;
++		self.next_track_id += 1;
+ 		self.tracks.push(MockTrack {
++			id,
+ 			kind,
+ 			name: name.into(),
+ 			height,
+@@ -1592,9 +1607,169 @@ impl AppEngine for MockEngine {
+ 
+ 	fn remove_track(&mut self, index: usize, cx: &mut Context<Self>) {
+ 		if index < self.tracks.len() {
+-			self.tracks.remove(index);
++			let removed = self.tracks.remove(index);
++			self.track_audio_effects.remove(&removed.id);
++		}
++		cx.notify();
++	}
++
++	fn audio_track_options(&self) -> Vec<AudioTrackInfo> {
++		self.tracks
++			.iter()
++			.enumerate()
++			.filter(|(_, track)| track.kind == TrackKind::Audio)
++			.map(|(display_index, track)| AudioTrackInfo {
++				track_id: track.id,
++				display_index,
++				label: track.name.to_string(),
++				locked: track.locked,
++			})
++			.collect()
++	}
++
++	fn track_audio_effects(&self, track: u64) -> Vec<quercus_engine_rs::editor::TrackAudioEffect> {
++		self.track_audio_effects
++			.get(&track)
++			.cloned()
++			.unwrap_or_default()
++	}
++
++	fn commit_track_audio_effects(
++		&mut self,
++		commits: &[(u64, Vec<TrackAudioEdit>)],
++		cx: &mut Context<Self>,
++	) -> Result<(), String> {
++		let active: Vec<(u64, &[TrackAudioEdit])> = commits
++			.iter()
++			.filter(|(_, edits)| !edits.is_empty())
++			.map(|(track, edits)| (*track, edits.as_slice()))
++			.collect();
++		if active.is_empty() {
++			return Ok(());
++		}
++		for &(track_id, _) in &active {
++			let Some(track) = self
++				.tracks
++				.iter()
++				.find(|t| t.id == track_id && t.kind == TrackKind::Audio)
++			else {
++				return Err(format!(
++					"Audio track {track_id} was not found in the current sequence"
++				));
++			};
++			if track.locked {
++				return Err(format!("Audio track {} is locked", track.name));
++			}
++		}
++		let mut staged = self.track_audio_effects.clone();
++		for (track_id, edits) in active {
++			let chain = staged.entry(track_id).or_default();
++			for edit in edits {
++				match *edit {
++					TrackAudioEdit::Add(type_id) => {
++						if type_id.is_empty() {
++							return Err("effect type id must not be empty".into());
++						}
++						chain.push(quercus_engine_rs::editor::TrackAudioEffect {
++							type_id: type_id.to_string(),
++							enabled: true,
++							params: Vec::new(),
++							sidechain_track: None,
++						});
++					}
++					TrackAudioEdit::Remove(index) => {
++						if index >= chain.len() {
++							return Err(format!("effect index {index} out of range"));
++						}
++						chain.remove(index);
++					}
++					TrackAudioEdit::SetEnabled(index, enabled) => {
++						let Some(effect) = chain.get_mut(index) else {
++							return Err(format!("effect index {index} out of range"));
++						};
++						effect.enabled = enabled;
++					}
++					TrackAudioEdit::SetParam(index, input, value) => {
++						if !value.is_finite() || input.is_empty() {
++							return Err(format!("invalid parameter value for {input}"));
++						}
++						let Some(effect) = chain.get_mut(index) else {
++							return Err(format!("effect index {index} out of range"));
++						};
++						if let Some((_, existing)) =
++							effect.params.iter_mut().find(|(id, _)| id == input)
++						{
++							*existing = value;
++						} else {
++							effect.params.push((input.to_string(), value));
++						}
++					}
++					TrackAudioEdit::SetSidechainTrack(index, sidechain) => {
++						let Some(effect) = chain.get_mut(index) else {
++							return Err(format!("effect index {index} out of range"));
++						};
++						if let Some(target) = sidechain {
++							if effect.type_id != "org.olivevideoeditor.Olive.ducking" {
++								return Err(
++									"sidechain routing is only supported for Ducking".into()
++								);
++							}
++							if target == track_id {
++								return Err("sidechain source cannot be the same track".into());
++							}
++							let valid_target = self
++								.tracks
++								.iter()
++								.any(|t| t.id == target && t.kind == TrackKind::Audio);
++							if !valid_target {
++								return Err(format!(
++									"sidechain track {target} is not a valid audio track"
++								));
++							}
++							effect.sidechain_track =
++								Some(quercus_engine_rs::node::NodeId::from_raw(target));
++						} else {
++							effect.sidechain_track = None;
++						}
++					}
++				}
++			}
+ 		}
++		self.track_audio_effects = staged;
+ 		cx.notify();
++		Ok(())
++	}
++
++	fn selected_audio_track(&self) -> Option<u64> {
++		for track in &self.tracks {
++			if track.kind == TrackKind::Audio
++				&& track
++					.clips
++					.iter()
++					.any(|clip| self.selected_clips.contains(&clip.id))
++			{
++				return Some(track.id);
++			}
++		}
++		for &selected in &self.selected_clips {
++			for &(a, b) in &self.clip_links {
++				let linked = if a == selected.0 {
++					Some(ClipId(b))
++				} else if b == selected.0 {
++					Some(ClipId(a))
++				} else {
++					None
++				};
++				if let Some(linked_id) = linked {
++					if let Some(track) = self.tracks.iter().find(|t| {
++						t.kind == TrackKind::Audio && t.clips.iter().any(|c| c.id == linked_id)
++					}) {
++						return Some(track.id);
++					}
++				}
++			}
++		}
++		None
+ 	}
+ 
+ 	fn add_adjustment_layer(
+diff --git a/crates/oak-app/src/oakui/real.rs b/crates/oak-app/src/oakui/real.rs
+index 2fe4a5480..9772540d2 100644
+--- a/crates/oak-app/src/oakui/real.rs
++++ b/crates/oak-app/src/oakui/real.rs
+@@ -81,9 +81,9 @@ use quercus_engine_rs::state::Config;
+ use quercus_engine_rs::types::{Rational, TimeRange};
+ 
+ use super::engine::{
+-	AppEngine, AudioBusEdit, ClipAudioCommit, EngineGateway, ExportSession, LibraryProject,
+-	Monitor, MulticamState, Project, ScopeData, Sequence, SequenceParameters, VideoFormat,
+-	WizardFootage, WizardSyncOffset,
++	AppEngine, AudioBusEdit, AudioTrackInfo, ClipAudioCommit, EngineGateway, ExportSession,
++	LibraryProject, Monitor, MulticamState, Project, ScopeData, Sequence, SequenceParameters,
++	TrackAudioEdit, VideoFormat, WizardFootage, WizardSyncOffset,
+ };
+ use super::frames::{f32_rgba_to_bgra_image, synthetic_frame_samples};
+ use super::graphops::{self, ProjectRef};
+@@ -6590,6 +6590,103 @@ impl AppEngine for RealEngine {
+ 		})
+ 	}
+ 
++	fn audio_track_options(&self) -> Vec<AudioTrackInfo> {
++		let project = self.project_ref();
++		self.tracks
++			.iter()
++			.enumerate()
++			.filter(|(_, track)| track.kind == TrackKind::Audio)
++			.map(|(display_index, track)| AudioTrackInfo {
++				track_id: track.track.raw(),
++				display_index,
++				label: track.name.to_string(),
++				locked: project
++					.map(|p| p.track_locked(track.track))
++					.unwrap_or(track.locked),
++			})
++			.collect()
++	}
++
++	fn track_audio_effects(&self, track: u64) -> Vec<quercus_engine_rs::editor::TrackAudioEffect> {
++		if track == 0 {
++			return Vec::new();
++		}
++		let Some(session) = self.editor_session() else {
++			return Vec::new();
++		};
++		session.track_audio_effects(NodeId::from_raw(track))
++	}
++
++	fn commit_track_audio_effects(
++		&mut self,
++		commits: &[(u64, Vec<TrackAudioEdit>)],
++		cx: &mut Context<Self>,
++	) -> Result<(), String> {
++		let active: Vec<(u64, &[TrackAudioEdit])> = commits
++			.iter()
++			.filter(|(_, edits)| !edits.is_empty())
++			.map(|(track, edits)| (*track, edits.as_slice()))
++			.collect();
++		if active.is_empty() {
++			return Ok(());
++		}
++		let project = self.project_ref().ok_or("no project open")?;
++		let mut targets = Vec::with_capacity(active.len());
++		for &(track_id, edits) in &active {
++			let Some(track) = self
++				.tracks
++				.iter()
++				.find(|t| t.kind == TrackKind::Audio && t.track.raw() == track_id)
++			else {
++				return Err(format!(
++					"Audio track {track_id} was not found in the current sequence"
++				));
++			};
++			if track.locked || project.track_locked(track.track) {
++				return Err(format!("Audio track {} is locked", track.name));
++			}
++			targets.push((track.track, edits));
++		}
++		self.run_audio_transaction("Edit Track Audio Effects", cx, |session| {
++			for (track, edits) in targets {
++				apply_track_audio_edits(session, track, edits)?;
++			}
++			Ok(())
++		})
++	}
++
++	fn selected_audio_track(&self) -> Option<u64> {
++		for track in &self.tracks {
++			if track.kind == TrackKind::Audio
++				&& track
++					.clips
++					.iter()
++					.any(|c| self.selected_clips.contains(&c.id) || self.selected_clip == Some(c.id))
++			{
++				return Some(track.track.raw());
++			}
++		}
++		let project = self.project_ref()?;
++		let selected: Vec<ClipId> = if !self.selected_clips.is_empty() {
++			self.selected_clips.clone()
++		} else {
++			self.selected_clip.into_iter().collect()
++		};
++		for clip_id in selected {
++			let Some(block) = self.clip_block(clip_id) else {
++				continue;
++			};
++			for linked in project.block_links(block) {
++				if let Some(track) = self.tracks.iter().find(|t| {
++					t.kind == TrackKind::Audio && t.clips.iter().any(|c| c.block == linked)
++				}) {
++					return Some(track.track.raw());
++				}
++			}
++		}
++		None
++	}
++
+ 	fn commit_audio_properties(
+ 		&mut self,
+ 		clip_edits: Option<&ClipAudioCommit>,
+@@ -8957,6 +9054,39 @@ fn apply_bus_edits(session: &EditorSession, edits: &[AudioBusEdit]) -> Result<()
+ 	Ok(())
+ }
+ 
++fn apply_track_audio_edits(
++	session: &EditorSession,
++	track: NodeId,
++	edits: &[TrackAudioEdit],
++) -> Result<(), String> {
++	for edit in edits {
++		let applied = match *edit {
++			TrackAudioEdit::Add(type_id) => {
++				session.add_track_audio_effect(track, type_id, i32::MAX as usize)
++			}
++			TrackAudioEdit::Remove(index) => session.remove_track_audio_effect(track, index),
++			TrackAudioEdit::SetEnabled(index, enabled) => {
++				session.set_track_audio_effect_enabled(track, index, enabled)
++			}
++			TrackAudioEdit::SetParam(index, input, value) => {
++				session.set_track_audio_effect_param(track, index, input, value)
++			}
++			TrackAudioEdit::SetSidechainTrack(index, sidechain) => {
++				let target = match sidechain {
++					None => None,
++					Some(0) => return Err("invalid sidechain track id".into()),
++					Some(raw) => Some(NodeId::from_raw(raw)),
++				};
++				session.set_track_audio_effect_sidechain_track(track, index, target)
++			}
++		};
++		if !applied {
++			return Err("failed to edit track audio effects".into());
++		}
++	}
++	Ok(())
++}
++
+ fn apply_clip_audio_commit(session: &EditorSession, clip: &ClipAudioCommit) -> Result<(), String> {
+ 	let id = NodeId::from_raw(clip.clip);
+ 	if let Some(gain) = clip.gain {
+@@ -9217,6 +9347,159 @@ mod session_smoke_tests {
+ 		});
+ 	}
+ 
++	#[gpui_kit::test]
++	async fn track_audio_effects_round_trip_sidechain_lock_and_rollback(cx: &mut TestAppContext) {
++		struct UndoClearGuard;
++		impl Drop for UndoClearGuard {
++			fn drop(&mut self) {
++				quercus_engine_rs::node::undo_clear();
++			}
++		}
++
++		let _lock = crate::oakui::graphops::test_lock();
++		let _undo_guard = UndoClearGuard;
++		let engine = cx.update(|cx| {
++			gpui_kit::init(cx);
++			cx.init_colors();
++			cx.new(RealEngine::create)
++		});
++		cx.update(|cx| {
++			engine.update(cx, |engine, cx| {
++				engine.new_project(cx);
++				engine.add_track(TrackKind::Audio, cx);
++				let tracks = engine.audio_track_options();
++				assert!(tracks.len() >= 2, "expected at least two audio tracks");
++				let a1 = tracks[0].track_id;
++				let a2 = tracks[1].track_id;
++				assert_ne!(a1, 0);
++				assert_ne!(a2, 0);
++				assert_ne!(a1, a2);
++				assert!(engine.track_audio_effects(a1).is_empty());
++				assert!(engine.track_audio_effects(a2).is_empty());
++
++				// Empty commit is a no-op and pushes no undo entry.
++				let history_before = engine.history_index();
++				engine
++					.commit_track_audio_effects(&[(a1, Vec::new()), (a2, Vec::new())], cx)
++					.unwrap();
++				assert_eq!(engine.history_index(), history_before);
++
++				// Multi-track atomic commit: Volume on A1 + EQ & Ducking (sidechain -> A1) on A2.
++				let commits = vec![
++					(
++						a1,
++						vec![
++							TrackAudioEdit::Add("org.olivevideoeditor.Olive.volume"),
++							TrackAudioEdit::SetParam(0, "volume_in", 0.75),
++						],
++					),
++					(
++						a2,
++						vec![
++							TrackAudioEdit::Add("org.olivevideoeditor.Olive.eq"),
++							TrackAudioEdit::SetParam(0, "low_gain_db", -6.0),
++							TrackAudioEdit::Add("org.olivevideoeditor.Olive.ducking"),
++							TrackAudioEdit::SetParam(1, "threshold_db", -28.0),
++							TrackAudioEdit::SetParam(1, "amount_db", -15.0),
++							TrackAudioEdit::SetSidechainTrack(1, Some(a1)),
++						],
++					),
++				];
++				engine.commit_track_audio_effects(&commits, cx).unwrap();
++				assert_eq!(engine.history_index(), history_before + 1);
++
++				let a1_after = engine.track_audio_effects(a1);
++				assert_eq!(a1_after.len(), 1);
++				assert_eq!(a1_after[0].type_id, "org.olivevideoeditor.Olive.volume");
++				assert!(a1_after[0].enabled);
++				assert_eq!(a1_after[0].params, vec![("volume_in".into(), 0.75)]);
++
++				let a2_after = engine.track_audio_effects(a2);
++				assert_eq!(a2_after.len(), 2);
++				assert_eq!(a2_after[0].type_id, "org.olivevideoeditor.Olive.eq");
++				assert!(a2_after[0].enabled);
++				assert!(
++					a2_after[0]
++						.params
++						.iter()
++						.any(|(k, v)| k == "low_gain_db" && (*v - -6.0).abs() < 1e-6)
++				);
++				assert_eq!(a2_after[1].type_id, "org.olivevideoeditor.Olive.ducking");
++				assert!(a2_after[1].enabled);
++				assert_eq!(a2_after[1].sidechain_track, Some(NodeId::from_raw(a1)));
++
++				// Single-step undo & redo round-trips both tracks and explicit sidechain.
++				engine.undo(cx);
++				assert!(engine.track_audio_effects(a1).is_empty());
++				assert!(engine.track_audio_effects(a2).is_empty());
++				engine.redo(cx);
++				assert_eq!(engine.track_audio_effects(a1), a1_after);
++				assert_eq!(engine.track_audio_effects(a2), a2_after);
++
++				// Clear sidechain back to None, bypass Ducking, and remove EQ.
++				engine
++					.commit_track_audio_effects(
++						&[(
++							a2,
++							vec![
++								TrackAudioEdit::Remove(0),
++								TrackAudioEdit::SetEnabled(0, false),
++								TrackAudioEdit::SetSidechainTrack(0, None),
++							],
++						)],
++						cx,
++					)
++					.unwrap();
++				let a2_updated = engine.track_audio_effects(a2);
++				assert_eq!(a2_updated.len(), 1);
++				assert_eq!(a2_updated[0].type_id, "org.olivevideoeditor.Olive.ducking");
++				assert!(!a2_updated[0].enabled);
++				assert_eq!(a2_updated[0].sidechain_track, None);
++
++				// Reject edits on a locked track upfront without mutating state.
++				let project = engine.project_ref().unwrap().clone();
++				graphops::set_track_locked(&project, NodeId::from_raw(a2), true).unwrap();
++				engine.rebuild_timeline();
++				assert!(engine.audio_track_options()[1].locked);
++				let locked_err = engine.commit_track_audio_effects(
++					&[
++						(a1, vec![TrackAudioEdit::SetEnabled(0, false)]),
++						(a2, vec![TrackAudioEdit::SetEnabled(0, true)]),
++					],
++					cx,
++				);
++				assert!(locked_err.is_err());
++				assert_eq!(engine.track_audio_effects(a1), a1_after);
++				assert_eq!(engine.track_audio_effects(a2), a2_updated);
++				graphops::set_track_locked(&project, NodeId::from_raw(a2), false).unwrap();
++				engine.rebuild_timeline();
++
++				// Rollback on mid-batch failure (e.g. NaN parameter / self-sidechain).
++				let history_before_fail = engine.history_index();
++				let failed = engine.commit_track_audio_effects(
++					&[
++						(a1, vec![TrackAudioEdit::SetEnabled(0, false)]),
++						(a2, vec![TrackAudioEdit::SetParam(0, "threshold_db", f64::NAN)]),
++					],
++					cx,
++				);
++				assert!(failed.is_err());
++				assert_eq!(engine.track_audio_effects(a1), a1_after);
++				assert_eq!(engine.track_audio_effects(a2), a2_updated);
++				assert_eq!(engine.history_index(), history_before_fail);
++
++				let self_sc = engine.commit_track_audio_effects(
++					&[(a2, vec![TrackAudioEdit::SetSidechainTrack(0, Some(a2))])],
++					cx,
++				);
++				assert!(self_sc.is_err());
++				assert_eq!(engine.track_audio_effects(a2), a2_updated);
++
++				engine.close_project(cx);
++			});
++		});
++	}
++
+ 	#[gpui_kit::test]
+ 	async fn ofx_preview_raster_switch_and_viewer_zoom(cx: &mut TestAppContext) {
+ 		use crate::widgets::viewer::{ViewerWidget, ViewerZoom};
+diff --git a/crates/oak-app/src/panels/timeline.rs b/crates/oak-app/src/panels/timeline.rs
+index 29ffe749a..69372d376 100644
+--- a/crates/oak-app/src/panels/timeline.rs
++++ b/crates/oak-app/src/panels/timeline.rs
+@@ -278,7 +278,13 @@ impl<E: AppEngine> TimelinePanel<E> {
+ 			}
+ 			TimelineHit::TrackHead(track) => {
+ 				self.context_track = Some(*track);
+-				track_head_menu()
++				let kind = self
++					.engine
++					.read(cx)
++					.track(*track)
++					.map(|t| t.kind())
++					.unwrap_or(TrackKind::Video);
++				track_head_menu(kind)
+ 			}
+ 			TimelineHit::RulerMarker(_) => marker_menu(),
+ 			TimelineHit::Ruler(_) => ruler_menu(),
+@@ -317,6 +323,20 @@ impl<E: AppEngine> TimelinePanel<E> {
+ 			return;
+ 		}
+ 		match item {
++			LOCAL_TRACK_AUDIO_EFFECTS => {
++				if let Some(display_index) = self.context_track {
++					let track_id = self
++						.engine
++						.read(cx)
++						.audio_track_options()
++						.into_iter()
++						.find(|t| t.display_index == display_index)
++						.map(|t| t.track_id);
++					if let Some(track_id) = track_id {
++						cx.emit(TimelineDialogRequest::TrackAudioEffects { track_id });
++					}
++				}
++			}
+ 			LOCAL_ADD_VIDEO_TRACK => {
+ 				self.engine
+ 					.update(cx, |engine, cx| engine.add_track(TrackKind::Video, cx));
+@@ -1651,6 +1671,12 @@ pub enum TimelineDialogRequest {
+ 		/// The clips to retime.
+ 		clips: Vec<ClipId>,
+ 	},
++	/// Track header context menu → Track Audio Effects…: edit an audio track's
++	/// effect chain.
++	TrackAudioEffects {
++		/// Stable audio track id (`AudioTrackInfo::track_id`).
++		track_id: u64,
++	},
+ }
+ 
+ impl<E: AppEngine> EventEmitter<TimelineDialogRequest> for TimelinePanel<E> {}
+@@ -1771,6 +1797,7 @@ const LOCAL_ADD_AUDIO_TRACK: usize = 2131;
+ const LOCAL_ADD_ADJUSTMENT_LAYER: usize = 2132;
+ const LOCAL_SELECT_BEFORE_PLAYHEAD: usize = 2133;
+ const LOCAL_SELECT_AFTER_PLAYHEAD: usize = 2134;
++const LOCAL_TRACK_AUDIO_EFFECTS: usize = 2135;
+ 
+ fn playhead_selection_items() -> Vec<MenuItem> {
+ 	vec![
+@@ -1996,10 +2023,20 @@ pub(crate) fn empty_area_menu() -> Menu {
+ 	menu
+ }
+ 
+-/// The track-header context menu (`TrackViewItem`): delete this track, or
+-/// every empty track.
+-pub(crate) fn track_head_menu() -> Menu {
+-	Menu::new(vec![
++/// The track-header context menu (`TrackViewItem`): audio track effects (only
++/// on audio tracks), add track, delete this track, or delete every empty track.
++pub(crate) fn track_head_menu(kind: TrackKind) -> Menu {
++	let mut items = Vec::new();
++	if kind == TrackKind::Audio {
++		items.push(
++			MenuItem::new(
++				LOCAL_TRACK_AUDIO_EFFECTS,
++				i18n::tr("timeline.context.track_audio_effects"),
++			)
++			.separated(),
++		);
++	}
++	items.extend([
+ 		MenuItem::new(
+ 			LOCAL_ADD_VIDEO_TRACK,
+ 			i18n::tr("timeline.context.add_video_track"),
+@@ -2017,7 +2054,8 @@ pub(crate) fn track_head_menu() -> Menu {
+ 			LOCAL_DELETE_ALL_EMPTY,
+ 			i18n::tr("timeline.context.delete_all_empty"),
+ 		),
+-	])
++	]);
++	Menu::new(items)
+ }
+ 
+ /// The marker context menu (`SeekableWidget`): color labels, the plain
+diff --git a/crates/oak-app/src/panels/timeline/tests.rs b/crates/oak-app/src/panels/timeline/tests.rs
+index 027c14c84..c1d99d25f 100644
+--- a/crates/oak-app/src/panels/timeline/tests.rs
++++ b/crates/oak-app/src/panels/timeline/tests.rs
+@@ -659,12 +659,17 @@ async fn empty_area_menu_adds_an_adjustment_layer_at_the_clicked_frame(cx: &mut
+ 	});
+ }
+ 
+-/// The track-header menu is exactly the two delete entries.
++/// The track-header menu shows "Track Audio Effects…" only on audio tracks,
++/// never on video or subtitle tracks.
+ #[test]
+ fn track_head_menu_offers_add_then_delete_entries() {
+-	let ids: Vec<usize> = track_head_menu().items.iter().map(|item| item.id).collect();
++	let video_ids: Vec<usize> = track_head_menu(TrackKind::Video)
++		.items
++		.iter()
++		.map(|item| item.id)
++		.collect();
+ 	assert_eq!(
+-		ids,
++		video_ids,
+ 		vec![
+ 			LOCAL_ADD_VIDEO_TRACK,
+ 			LOCAL_ADD_AUDIO_TRACK,
+@@ -672,6 +677,73 @@ fn track_head_menu_offers_add_then_delete_entries() {
+ 			LOCAL_DELETE_ALL_EMPTY
+ 		]
+ 	);
++	let subtitle_ids: Vec<usize> = track_head_menu(TrackKind::Subtitle)
++		.items
++		.iter()
++		.map(|item| item.id)
++		.collect();
++	assert_eq!(subtitle_ids, video_ids);
++	assert!(!video_ids.contains(&LOCAL_TRACK_AUDIO_EFFECTS));
++	assert!(!subtitle_ids.contains(&LOCAL_TRACK_AUDIO_EFFECTS));
++
++	let audio_menu = track_head_menu(TrackKind::Audio);
++	let audio_ids: Vec<usize> = audio_menu.items.iter().map(|item| item.id).collect();
++	assert_eq!(
++		audio_ids,
++		vec![
++			LOCAL_TRACK_AUDIO_EFFECTS,
++			LOCAL_ADD_VIDEO_TRACK,
++			LOCAL_ADD_AUDIO_TRACK,
++			LOCAL_DELETE_TRACK,
++			LOCAL_DELETE_ALL_EMPTY
++		]
++	);
++	assert_eq!(
++		audio_menu.items[0].label,
++		i18n::tr("timeline.context.track_audio_effects")
++	);
++}
++
++#[gpui_kit::test]
++async fn track_head_audio_effects_emits_dialog_request_for_clicked_audio_track(
++	cx: &mut TestAppContext,
++) {
++	use std::sync::{Arc, Mutex};
++	let (cx, panel) = panel_window(cx, 1200.0, 600.0);
++	let requests: Arc<Mutex<Vec<TimelineDialogRequest>>> = Arc::new(Mutex::new(Vec::new()));
++	let requests_sub = requests.clone();
++	cx.update(|_window, app| {
++		panel.update(app, |_p, cx| {
++			cx.subscribe(
++				&cx.entity(),
++				move |_p, _e, event: &TimelineDialogRequest, _cx| {
++					requests_sub.lock().unwrap().push(event.clone());
++				},
++			)
++			.detach();
++		});
++	});
++	let second_audio = cx.read(|app| {
++		let engine = panel.read(app).engine.read(app);
++		engine.audio_track_options()[1].clone()
++	});
++	cx.update(|_window, app| {
++		panel.update(app, |p, cx| {
++			p.open_context_menu(
++				gpui_kit::point(px(20.0), px(20.0)),
++				TimelineHit::TrackHead(second_audio.display_index),
++				cx,
++			);
++			p.on_local_menu_item(LOCAL_TRACK_AUDIO_EFFECTS, cx);
++		});
++	});
++	let got = requests.lock().unwrap().clone();
++	assert_eq!(
++		got,
++		vec![TimelineDialogRequest::TrackAudioEffects {
++			track_id: second_audio.track_id
++		}]
++	);
+ }
+ 
+ /// The marker menu pairs the color labels with the plain edit section
+
+From 1974cca67ecc691912fb76c2277840fbf3e86e5d Mon Sep 17 00:00:00 2001
+From: liangshengsheng12333
+ <337343742+liangshengsheng12333@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 19:06:06 +0800
+Subject: [PATCH 2/2] style(audio): satisfy rustfmt in RealEngine track audio
+ helpers
+
+Signed-off-by: liangshengsheng12333 <337343742+liangshengsheng12333@users.noreply.github.com>
+---
+ crates/oak-app/src/oakui/real.rs | 13 +++++++------
+ 1 file changed, 7 insertions(+), 6 deletions(-)
+
+diff --git a/crates/oak-app/src/oakui/real.rs b/crates/oak-app/src/oakui/real.rs
+index 9772540d2..f712d0e40 100644
+--- a/crates/oak-app/src/oakui/real.rs
++++ b/crates/oak-app/src/oakui/real.rs
+@@ -6658,11 +6658,9 @@ impl AppEngine for RealEngine {
+ 	fn selected_audio_track(&self) -> Option<u64> {
+ 		for track in &self.tracks {
+ 			if track.kind == TrackKind::Audio
+-				&& track
+-					.clips
+-					.iter()
+-					.any(|c| self.selected_clips.contains(&c.id) || self.selected_clip == Some(c.id))
+-			{
++				&& track.clips.iter().any(|c| {
++					self.selected_clips.contains(&c.id) || self.selected_clip == Some(c.id)
++				}) {
+ 				return Some(track.track.raw());
+ 			}
+ 		}
+@@ -9479,7 +9477,10 @@ mod session_smoke_tests {
+ 				let failed = engine.commit_track_audio_effects(
+ 					&[
+ 						(a1, vec![TrackAudioEdit::SetEnabled(0, false)]),
+-						(a2, vec![TrackAudioEdit::SetParam(0, "threshold_db", f64::NAN)]),
++						(
++							a2,
++							vec![TrackAudioEdit::SetParam(0, "threshold_db", f64::NAN)],
++						),
+ 					],
+ 					cx,
+ 				);

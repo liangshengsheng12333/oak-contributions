@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./assets/readme/hero-zh.svg" width="100%" alt="Oak Video Editor 与 Quercus Engine 开源贡献与工程补丁归档：26 项已合入 PR（0 项在审）、10 项音频路线图提案与 13 项社区 Code Review">
+  <img src="./assets/readme/hero-zh.svg" width="100%" alt="Oak Video Editor、Quercus Engine 与 Oak Website 开源贡献与工程补丁归档：35 项有效 PR（27 项已合入、8 项在审）、10 项音频路线图提案与 14 个 PR / 33 次社区 Code Review">
 </p>
 
 <p align="center">
@@ -7,19 +7,21 @@
   &nbsp;&nbsp;|&nbsp;&nbsp;
   <a href="https://github.com/OakVideoEditorCommunity/oak-editor">Oak Editor (App)</a> ·
   <a href="https://github.com/OakVideoEditorCommunity/quercus-engine">Quercus Engine (Rust)</a> ·
+  <a href="https://github.com/OakVideoEditorCommunity/oak-website">Oak Website (Go)</a> ·
   <a href="https://www.openkylin.top/sig/sig_detail.html?sig_id=163">openKylin SIG 163</a>
 </p>
 
 <p align="center">
   <a href="#跨仓贡献地图">贡献地图</a> ·
   <a href="#核心工程突破">工程突破</a> ·
-  <a href="#代码贡献追踪表">26 项 PR 归档</a> ·
+  <a href="#代码贡献追踪表">35 项 PR 归档</a> ·
   <a href="#音频架构与路线图-issues">10 项音频提案</a> ·
-  <a href="#社区-code-review-记录">13 项 Code Reviews</a> ·
+  <a href="#社区-code-review-记录">14 项 Code Reviews</a> ·
+  <a href="#组织配套仓库">配套仓库</a> ·
   <a href="#使用归档补丁">使用补丁</a>
 </p>
 
-本仓库归档个人作为 **`OakVideoEditorCommunity` 组织成员（Member）** 参与国产开源非线性视频剪辑器 **[Oak Video Editor](https://github.com/OakVideoEditorCommunity/oak-editor)** 及底层引擎 **[Quercus Engine](https://github.com/OakVideoEditorCommunity/quercus-engine)** 的全部跨仓代码 PR、独立可应用 `.patch` 补丁、技术复盘与社区治理记录。
+本仓库归档个人作为 **`OakVideoEditorCommunity` 组织成员（Member）** 参与国产开源非线性视频剪辑器 **[Oak Video Editor](https://github.com/OakVideoEditorCommunity/oak-editor)**、底层引擎 **[Quercus Engine](https://github.com/OakVideoEditorCommunity/quercus-engine)** 与官方网站/发布服务 **[Oak Website](https://github.com/OakVideoEditorCommunity/oak-website)** 的全部跨仓代码 PR、独立可应用 `.patch` 补丁、技术复盘、配套工具仓与社区治理记录（更新至 `2026-12-23`）。
 
 > 上游应用主仓已于 `2026-12` 由 [`OakVideoEditorCommunity/oak`](https://github.com/OakVideoEditorCommunity/oak) 迁移至 [`OakVideoEditorCommunity/oak-editor`](https://github.com/OakVideoEditorCommunity/oak-editor)；历史已合入 PR 保留原仓库链接，原 `#103` / `#104` 已同步迁移为 `oak-editor` 的 `#3` / `#4`，原音频 Issue `#99` / `#100` / `#101` 对应迁移为 `oak-editor` 的 `#9` / `#8` / `#7`。
 
@@ -38,14 +40,15 @@
 - **视频示波器：算法正确性与零拷贝闭环（`oak#89` / `#93` / `#95`）** — 用 `is_finite()` 拦截 IEEE 754 下 `.clamp()` 穿透 `NaN` 与 `+Inf` 峰值卡死；将波形图从一维行切片重构为 `u128` 防溢出二维 X 列包络；以 `&[f32]` + `Arc` 共享消除 4K 绘制全帧深拷贝。
 - **视频导出质量控制：引擎至 UI 全栈恢复（`quercus#26` ⇄ `oak#96`）** — 尾部兼容扩展 `EncodingParams` C ABI / XML，打通 x264 / x265 / SVT-AV1 / aom / NVENC / QSV / AMF / VideoToolbox 八类编码器 CRF/CQP 映射，并在导出弹窗实现编码器动态边界约束与 8 语言本地化。
 - **OpenFX 关键帧与底层健壮性：跨进程求值、曲线抽屉与 ABI 修复（`quercus#28` / `#59` ⇄ `oak#98`）** — 修复 `OfxParameterSuiteV1` C ABI 与 C shim，将普通参数桥接至 `NodeCore::KeyframeTrack` 与跨进程 IPC 渲染快照；在 Effects 面板交付 `+4,129` 行内联 `Hold/Linear/Bezier` 曲线抽屉与 `.ove` 持久化验证；并在 `#59` 修复 FFmpeg PTS 差值有符号溢出与 `OfxMessageSuite` v1 版本指针误分派。
-- **专业音频管线：引擎全链路建设、BWF 边界与 AI 电平分析（`oak#102` / `editor#3` / `#4` / `#29` / `quercus#52` / `#53` / `#60` / `#61` / `#64` / `#68` / `#72` / `#73`）** — 构建确定性音频 E2E 回归测试并根治 3 个隐藏导出/重采样 Bug；抽离统一 `audio_dsp` 内核并将 EQ/Compressor/Limiter/Gate/Ducking 注册为内置节点（`68 → 73`）；全栈落地目标 LUFS + 真峰值保护归一化（`#61`）、音轨级效果链与逐轨子混音（`#64`）、片段增益与 Volume/Pan 关键帧自动化（`#68`，关闭 `#19/#20/#21/#23/#24/#25`）、显式侧链音轨路由 Ducking 与后置效果 Kahn 拓扑混音（`#72`，关闭 `#50`）、BWF 大 `time_reference` 边界测试（`#73`，关闭 `#2`），以及应用层时间轴 Solo 交互与 8 语言节点本地化（`editor#3`）、主总线原子事务编辑器（`editor#4`）与 10s 有界分块流式 AI 音频电平工具（`editor#29`）。
+- **专业音频管线、多声道/子总线架构与 AI 电平分析（已合入 `oak#102` / `editor#3` / `#4` / `#29` / `quercus#52` / `#53` / `#60` / `#61` / `#64` / `#68` / `#72` / `#73`；在审 `editor#63` / `#64` / `#65` / `quercus#74` / `#75` / `#76` / `#77`）** — 构建确定性音频 E2E 回归测试并根治 3 个隐藏导出/重采样 Bug；抽离统一 `audio_dsp` 内核并将 EQ/Compressor/Limiter/Gate/Ducking 注册为内置节点（`68 → 73`）；全栈落地目标 LUFS + 真峰值保护归一化（`#61`）、音轨级效果链与逐轨子混音（`#64`）、片段增益与 Volume/Pan 关键帧自动化（`#68`）、显式侧链音轨路由 Ducking 与后置效果 Kahn 拓扑混音（`#72`）、BWF 大 `time_reference` 边界测试（`#73`），以及应用层时间轴 Solo、主总线原子事务编辑器与 10s 有界分块流式 AI 电平工具（`editor#3/#4/#29`）；后续继续推进应用层 Ducking 侧链/LUFS 归一化/音轨效果链三大 UI（`editor#63/#64/#65`）与引擎侧音频关键帧只读快照、5.1 环绕声与 BS.1770-4 加权响度、封面流 `AV_DISPOSITION_ATTACHED_PIC` 探测修复及单层子混音总线（`quercus#74/#75/#76/#77`）。
 - **跨仓 CI 工程治理与 AI PR Review 安全基建（`quercus#56/#57/#58` ⇄ `editor#5/#6/#25`）** — 在引擎与应用双仓同步落地轻量 `pr-preflight`（C ABI 漂移/C11&C++17 语法/SDK 边界/基线感知增量 `rustfmt`/submodule 探测）与两阶段鉴权、`main`-only 受保护环境、防 `pwn-request`、SSE 流式防超时及 Token 计费审计的 Kimi AI PR Review 工作流。
+- **官网与发布分发服务加固及双语体验升级（`oak-website#1` 已合入 / `#2` Ready）** — 保持 `/download`、`/bug-report`、`/api/v1/update/latest` 桌面端硬编码契约零破坏；PR #1 完成 DB 优先启动保留 UUID/R2 键、R2 缓存自动失效、撤回资产软下架、旧表 `varchar(255)` 校验与 `/admin` 表单安全加固；PR #2 交付首页 0.5 实机桌面展区、下载页架构/格式标签与严格 64 位客户端推荐、4 社区渠道与双语 `canonical`/`hreflang`/OpenGraph SEO（全套 Postgres 16 + `-race` CI 全绿）。
 
 ---
 
 ## 代码贡献追踪表
 
-共 **26 项有效 PR**（**26 项已合入** / **0 项在审**），累计 **`+36,614 / -3,349`** 行代码变更（全部已合入主干）。点击序号进入完整技术复盘与独立补丁。
+共 **35 项有效 PR**（**27 项已合入** / **8 项在审**），累计 **`+48,531 / -3,694`** 行代码变更（其中已合入 27 项 **`+37,221 / -3,416`** 行，在审 8 项 **`+11,310 / -278`** 行）。点击序号进入完整技术复盘与独立补丁。
 
 | 序号 | 仓库 | Issue | PR | 核心改动 | 规模 | 状态 |
 | :---: | :--- | :--- | :--- | :--- | :---: | :---: |
@@ -75,6 +78,15 @@
 | **[24](contributions/24-issue-19-audio-keyframes/README.md)** | `quercus` | [#19](https://github.com/OakVideoEditorCommunity/quercus-engine/issues/19) *(并关 `#20/#21/#23/#24/#25`)* | [#68](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/68) | 片段增益与 Volume/Pan 关键帧自动化：`.ove`、绝对采样网格、IPC 降级、C ABI/SDK 与 E2E | `+5,561 / -250` | ✅ `2026-12-18` |
 | **[25](contributions/25-quercus-pr72-audio-ducking-sidechain/README.md)** | `quercus` | [#50](https://github.com/OakVideoEditorCommunity/quercus-engine/issues/50) | [#72](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/72) | 显式侧链音轨路由 Ducking：`.ove` 持久化、Kahn 拓扑混音、Worker 降级、4 项 C ABI/SDK 与 E2E | `+3,816 / -83` | ✅ `2026-12-19` |
 | **[26](contributions/26-quercus-pr73-bwf-large-time-reference/README.md)** | `quercus` | [#2](https://github.com/OakVideoEditorCommunity/quercus-engine/issues/2) | [#73](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/73) | BWF `SourceTime::from_bwf_time_reference` 大采样计数与畸形输入表驱动边界回归测试 | `+208 / -0` | ✅ `2026-12-19` |
+| **[27](contributions/27-oak-pr63-audio-ducking-sidechain-ui/README.md)** | `oak-editor` | [quercus#50](https://github.com/OakVideoEditorCommunity/quercus-engine/issues/50) | [#63](https://github.com/OakVideoEditorCommunity/oak-editor/pull/63) | Audio Properties 片段 Ducking 显式侧链音轨路由选择、原子提交与 8 语言本地化 | `+1,490 / -28` | 🟡 Open |
+| **[28](contributions/28-oak-pr64-audio-loudness-normalization-ui/README.md)** | `oak-editor` | [quercus#48](https://github.com/OakVideoEditorCommunity/quercus-engine/issues/48) | [#64](https://github.com/OakVideoEditorCommunity/oak-editor/pull/64) | 独立响度归一化弹窗（主总线/片段作用域、4 行业预设、真峰值上限、Measure 实测与 8 语言） | `+1,702 / -8` | 🟡 Open |
+| **[29](contributions/29-oak-pr65-audio-track-effect-chains-ui/README.md)** | `oak-editor` | [quercus#49](https://github.com/OakVideoEditorCommunity/quercus-engine/issues/49) | [#65](https://github.com/OakVideoEditorCommunity/oak-editor/pull/65) | 音轨级音频效果链弹窗与音轨 Ducking 侧链路由（多轨草稿原子提交、右键/菜单双入口与 8 语言） | `+2,320 / -18` | 🟡 Open |
+| **[30](contributions/30-quercus-pr74-audio-keyframe-snapshots/README.md)** | `quercus` | — | [#74](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/74) | 片段音频关键帧只读快照 C ABI（`787→788`）与安全 Rust SDK（补齐 `#68` 只读面） | `+464 / -30` | 🟡 Open |
+| **[31](contributions/31-quercus-pr75-multichannel-51-audio/README.md)** | `quercus` | [#51](https://github.com/OakVideoEditorCommunity/quercus-engine/issues/51) | [#75](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/75) | 多声道 5.1 序列音频参数 C ABI/SDK、非硬编码立体声预览、BS.1770-4 加权响度与 E2E | `+958 / -63` | 🟡 Open |
+| **[32](contributions/32-quercus-pr76-attached-pic-stream-index/README.md)** | `quercus` | — | [#76](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/76) | FFmpeg 探测跳过 `AV_DISPOSITION_ATTACHED_PIC` 封面流并在渲染任务传播真实视频流索引 | `+337 / -4` | 🟡 Open |
+| **[33](contributions/33-quercus-pr77-audio-submix-group-buses/README.md)** | `quercus` | [#51](https://github.com/OakVideoEditorCommunity/quercus-engine/issues/51) | [#77](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/77) | 单层子混音编组总线：`.ove`、零双重混音渲染、Worker IPC v2 降级、16 项 C ABI 与 E2E | `+3,458 / -83` | 🟡 Open |
+| **[34](contributions/34-website-pr1-reliability-and-repo-links/README.md)** | `oak-website` | — | [#1](https://github.com/OakVideoEditorCommunity/oak-website/pull/1) | 官网发布同步 DB 优先持久化、R2 缓存失效、软下架、`varchar(255)` 校验、`/admin` 安全与仓库分流 | `+607 / -67` | ✅ `2026-12-22` |
+| **[35](contributions/35-website-pr2-showcase-download-ux-seo/README.md)** | `oak-website` | — | [#2](https://github.com/OakVideoEditorCommunity/oak-website/pull/2) | 官网首页 0.5 实机截图展区、下载页标签/严格 64 位客户端推荐/下载统计、4 社区渠道与双语 SEO | `+581 / -44` | 🟡 Open |
 
 ---
 
@@ -99,7 +111,7 @@
 
 ## 社区 Code Review 记录
 
-累计深度参与审查 **13 个社区 PR**（**13 个已合入** / **0 个在审**，共计 **32 次**正式 GitHub Review 提交），持续把关 OpenFX 内存/ABI 安全、CUDA 渲染生命周期、文本渲染与 AI Agent 事务正确性：
+累计深度参与审查 **14 个社区 PR**（**13 个已合入** / **1 个在审**，共计 **33 次**正式 GitHub Review 提交），持续把关 OpenFX 内存/ABI 安全、CUDA 渲染生命周期、文本渲染与 AI Agent 事务与数据安全：
 
 | 仓库 | PR | 审查内容与核心发现 | PR 状态 |
 | :--- | :--- | :--- | :---: |
@@ -116,12 +128,22 @@
 | `oak-editor` | [#26](https://github.com/OakVideoEditorCommunity/oak-editor/pull/26) | AI `sequence.set_format` 真实后端与撤销测试覆盖（首轮拦截语法/所有权编译错误并建议补齐事务内未知序列拒绝用例，全平台 CI 绿灯后 `APPROVED`） | ✅ Merged |
 | `oak-editor` | [#27](https://github.com/OakVideoEditorCommunity/oak-editor/pull/27) | Batch Render 独立渲染队列状态机（核验状态转移、FIFO 调度、取消与失败继续语义后 `APPROVED` 并给非阻塞断言建议） | ✅ Merged |
 | `oak-editor` | [#28](https://github.com/OakVideoEditorCommunity/oak-editor/pull/28) | 文本片段与时间轴播放修复（2 轮审查，拦截 submodule 指向未合入引擎提交，复核防抖快照与多轨音频失效修复） | ✅ Merged |
+| `oak-editor` | [#62](https://github.com/OakVideoEditorCommunity/oak-editor/pull/62) | AI 发布稳定性与排队发送加固（`CHANGES_REQUESTED`，拦截暂存清理误删无关文件/恢复备份、关面板后排队编辑误回滚手动操作 2 处数据丢失路径及 MCP `tools/list` schema 加载失败 panic） | 🟡 Open |
+
+---
+
+## 组织配套仓库
+
+除上述跨仓 PR 与 Code Review 外，还在 `OakVideoEditorCommunity` 组织下创建并维护了 2 个配套工程仓库：
+
+- **[OakVideoEditorCommunity/oak-pr-review](https://github.com/OakVideoEditorCommunity/oak-pr-review)** — 面向 Oak Editor 与 Quercus Engine 定制的 PR 审查规范、推送前本地 CI 门禁与英文 PR 撰稿 Agent Skill。
+- **[OakVideoEditorCommunity/openkylin-v3-dep-audit](https://github.com/OakVideoEditorCommunity/openkylin-v3-dep-audit)** — openKylin V3.0（huanghe）依赖完整性实证审计数据集与可复现验证脚本。
 
 ---
 
 ## 使用归档补丁
 
-`02`–`26` 均提供标准 mbox 格式 `.patch` 补丁，可在对应上游仓库的基线提交上直接审阅或重放：
+`02`–`35` 均提供标准 mbox 格式 `.patch` 补丁，可在对应上游仓库的基线提交上直接审阅或重放：
 
 ```bash
 # 查看任意补丁变更统计（无需修改工作区）
@@ -142,7 +164,7 @@ oak-contributions/
 │   ├── hero-zh.svg                                  # 中文 Hero（NLE 监视器 + 实测指标）
 │   ├── hero-en.svg                                  # 英文 Hero
 │   └── architecture-map.svg                         # 跨仓贡献架构地图
-└── contributions/                                   # 26 项代码贡献独立归档
+└── contributions/                                   # 35 项代码贡献独立归档
     ├── 01-issue-83-scopes-nan-inf/                  # [oak #89] 示波器数学非有限数防御 (+课堂笔记/PDF/源码)
     ├── 02-issue-82-waveform-x-column/               # [oak #93] 波形图二维 X 列包络重构 (+课堂笔记/PDF/源码)
     ├── 03-issue-81-scopes-no-clone/                 # [oak #95] 示波器零全帧克隆性能优化
@@ -168,7 +190,16 @@ oak-contributions/
     ├── 23-oak-pr29-ai-audio-levels/                 # [oak-editor #29] AI 工具 render.get_audio_levels 流式分块实现
     ├── 24-issue-19-audio-keyframes/                 # [quercus #68] 片段增益与 Volume/Pan 关键帧自动化 (关闭 #19/#20/#21/#23/#24/#25)
     ├── 25-quercus-pr72-audio-ducking-sidechain/     # [quercus #72] 显式侧链音轨路由 Ducking、Kahn 拓扑混音与 4 项 C ABI (关闭 #50)
-    └── 26-quercus-pr73-bwf-large-time-reference/    # [quercus #73] BWF 大 time_reference 边界回归测试 (关闭 #2)
+    ├── 26-quercus-pr73-bwf-large-time-reference/    # [quercus #73] BWF 大 time_reference 边界回归测试 (关闭 #2)
+    ├── 27-oak-pr63-audio-ducking-sidechain-ui/      # [oak-editor #63] Audio Properties 片段 Ducking 显式侧链音轨 UI
+    ├── 28-oak-pr64-audio-loudness-normalization-ui/ # [oak-editor #64] 目标 LUFS 与真峰值响度归一化专用弹窗
+    ├── 29-oak-pr65-audio-track-effect-chains-ui/    # [oak-editor #65] 音轨级音频效果链与音轨 Ducking 侧链路由 UI
+    ├── 30-quercus-pr74-audio-keyframe-snapshots/    # [quercus #74] 片段音频关键帧只读快照 C ABI 与 Rust SDK
+    ├── 31-quercus-pr75-multichannel-51-audio/       # [quercus #75] 5.1 多声道序列音频参数、预览与 BS.1770-4 加权响度
+    ├── 32-quercus-pr76-attached-pic-stream-index/   # [quercus #76] 跳过 AV_DISPOSITION_ATTACHED_PIC 封面流与视频流索引传播
+    ├── 33-quercus-pr77-audio-submix-group-buses/    # [quercus #77] 单层子混音编组总线、Worker IPC v2 与 16 项 C ABI
+    ├── 34-website-pr1-reliability-and-repo-links/   # [oak-website #1] 官网发布同步持久化、R2 缓存失效、安全与仓库分流
+    └── 35-website-pr2-showcase-download-ux-seo/     # [oak-website #2] 官网实机展区、下载页体验、社区渠道与双语 SEO
 ```
 
 </details>

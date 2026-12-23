@@ -1,0 +1,2057 @@
+From be1c0f1b24b9ab1de34c9818075601fe612cb66d Mon Sep 17 00:00:00 2001
+From: liangshengsheng12333
+ <337343742+liangshengsheng12333@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 16:36:57 +0800
+Subject: [PATCH] feat(audio): add loudness normalization dialog for master bus
+ and clips
+
+Signed-off-by: liangshengsheng12333 <337343742+liangshengsheng12333@users.noreply.github.com>
+---
+ assets/i18n/de.yaml                     |  20 +
+ assets/i18n/en-US.yaml                  |  20 +
+ assets/i18n/es.yaml                     |  20 +
+ assets/i18n/fr.yaml                     |  20 +
+ assets/i18n/ja.yaml                     |  20 +
+ assets/i18n/pt.yaml                     |  20 +
+ assets/i18n/ru.yaml                     |  20 +
+ assets/i18n/zh-CN.yaml                  |  20 +
+ crates/oak-app/src/actions.rs           |   1 +
+ crates/oak-app/src/app/actions.rs       |   1 +
+ crates/oak-app/src/app/dialogs.rs       |  51 +++
+ crates/oak-app/src/app/menu_bar.rs      |   3 +-
+ crates/oak-app/src/app/modal.rs         |  87 +++++
+ crates/oak-app/src/app/shell.rs         |   9 +
+ crates/oak-app/src/app/tests.rs         | 163 ++++++++
+ crates/oak-app/src/dialogs.rs           |   2 +
+ crates/oak-app/src/dialogs/loudness.rs  | 485 ++++++++++++++++++++++++
+ crates/oak-app/src/dialogs/tests.rs     | 217 +++++++++++
+ crates/oak-app/src/oakui/engine.rs      |  25 ++
+ crates/oak-app/src/oakui/mock.rs        | 101 +++++
+ crates/oak-app/src/oakui/mock/tests.rs  |  48 +++
+ crates/oak-app/src/oakui/real.rs        | 353 ++++++++++++++++-
+ crates/oak-app/src/panels/status_bar.rs |   4 +
+ 23 files changed, 1702 insertions(+), 8 deletions(-)
+ create mode 100644 crates/oak-app/src/dialogs/loudness.rs
+
+diff --git a/assets/i18n/de.yaml b/assets/i18n/de.yaml
+index 4e0e30692..1d37bd359 100644
+--- a/assets/i18n/de.yaml
++++ b/assets/i18n/de.yaml
+@@ -105,6 +105,26 @@
+ "file.import_subtitles.title": "Import Subtitles"
+ "menu.sequence.subtitle_properties": "Subtitle Style…"
+ "menu.sequence.audio_properties": "Audio Properties…"
++"menu.sequence.audio_normalize_loudness": "Lautheit normalisieren…"
++"audio.normalize.title": "Lautheit normalisieren"
++"audio.normalize.scope": "Bereich"
++"audio.normalize.scope.sequence": "Sequenz (Master-Bus)"
++"audio.normalize.scope.clip": "Ausgewählter Clip"
++"audio.normalize.preset": "Vorlage"
++"audio.normalize.preset.streaming": "Streaming / YouTube (-14 LUFS)"
++"audio.normalize.preset.podcast": "Podcast / Web (-16 LUFS)"
++"audio.normalize.preset.ebu_r128": "Rundfunk EBU R128 (-23 LUFS)"
++"audio.normalize.preset.atsc_a85": "Rundfunk ATSC A/85 (-24 LUFS)"
++"audio.normalize.preset.custom": "Benutzerdefiniert"
++"audio.normalize.target_lufs": "Ziellautheit (LUFS)"
++"audio.normalize.true_peak_limit": "True-Peak-Begrenzung"
++"audio.normalize.max_true_peak": "Max. True Peak (dBFS)"
++"audio.normalize.current_measurement": "Gemessene Lautheit"
++"audio.normalize.measurement_silent": "Audio ist stumm oder konnte nicht gemessen werden"
++"audio.normalize.apply": "Normalisieren"
++"audio.normalize.measure": "Lautheit messen"
++"audio.normalize.peak_clamped": "Spitzenbegrenzt"
++"audio.normalize.no_change": "bereits am Zielwert"
+ "subtitle.style.title": "Subtitle Style"
+ "subtitle.style.font": "Font Family"
+ "subtitle.style.size": "Font Size"
+diff --git a/assets/i18n/en-US.yaml b/assets/i18n/en-US.yaml
+index 2d61b982b..0ef19b005 100644
+--- a/assets/i18n/en-US.yaml
++++ b/assets/i18n/en-US.yaml
+@@ -97,6 +97,26 @@
+ "menu.sequence.remove_track": "Remove Selected Track"
+ "menu.sequence.subtitle_properties": "Subtitle Style…"
+ "menu.sequence.audio_properties": "Audio Properties…"
++"menu.sequence.audio_normalize_loudness": "Normalize Loudness…"
++"audio.normalize.title": "Normalize Loudness"
++"audio.normalize.scope": "Scope"
++"audio.normalize.scope.sequence": "Sequence (Master Bus)"
++"audio.normalize.scope.clip": "Selected Clip"
++"audio.normalize.preset": "Preset"
++"audio.normalize.preset.streaming": "Streaming / YouTube (-14 LUFS)"
++"audio.normalize.preset.podcast": "Podcast / Web (-16 LUFS)"
++"audio.normalize.preset.ebu_r128": "Broadcast EBU R128 (-23 LUFS)"
++"audio.normalize.preset.atsc_a85": "Broadcast ATSC A/85 (-24 LUFS)"
++"audio.normalize.preset.custom": "Custom"
++"audio.normalize.target_lufs": "Target Loudness (LUFS)"
++"audio.normalize.true_peak_limit": "True Peak Limit"
++"audio.normalize.max_true_peak": "Max True Peak (dBFS)"
++"audio.normalize.current_measurement": "Measured Loudness"
++"audio.normalize.measurement_silent": "Audio is silent or could not be measured"
++"audio.normalize.apply": "Normalize"
++"audio.normalize.measure": "Measure Loudness"
++"audio.normalize.peak_clamped": "peak limited"
++"audio.normalize.no_change": "already at target"
+ "subtitle.style.title": "Subtitle Style"
+ "subtitle.style.font": "Font Family"
+ "subtitle.style.size": "Font Size"
+diff --git a/assets/i18n/es.yaml b/assets/i18n/es.yaml
+index ec10c1482..062808c34 100644
+--- a/assets/i18n/es.yaml
++++ b/assets/i18n/es.yaml
+@@ -105,6 +105,26 @@
+ "file.import_subtitles.title": "Import Subtitles"
+ "menu.sequence.subtitle_properties": "Subtitle Style…"
+ "menu.sequence.audio_properties": "Audio Properties…"
++"menu.sequence.audio_normalize_loudness": "Normalizar sonoridad…"
++"audio.normalize.title": "Normalizar sonoridad"
++"audio.normalize.scope": "Alcance"
++"audio.normalize.scope.sequence": "Secuencia (bus maestro)"
++"audio.normalize.scope.clip": "Clip seleccionado"
++"audio.normalize.preset": "Preajuste"
++"audio.normalize.preset.streaming": "Streaming / YouTube (-14 LUFS)"
++"audio.normalize.preset.podcast": "Pódcast / Web (-16 LUFS)"
++"audio.normalize.preset.ebu_r128": "Emisión EBU R128 (-23 LUFS)"
++"audio.normalize.preset.atsc_a85": "Emisión ATSC A/85 (-24 LUFS)"
++"audio.normalize.preset.custom": "Personalizado"
++"audio.normalize.target_lufs": "Sonoridad objetivo (LUFS)"
++"audio.normalize.true_peak_limit": "Límite de pico verdadero"
++"audio.normalize.max_true_peak": "Pico verdadero máx. (dBFS)"
++"audio.normalize.current_measurement": "Sonoridad medida"
++"audio.normalize.measurement_silent": "El audio está en silencio o no se pudo medir"
++"audio.normalize.apply": "Normalizar"
++"audio.normalize.measure": "Medir sonoridad"
++"audio.normalize.peak_clamped": "limitado por pico"
++"audio.normalize.no_change": "ya está en el objetivo"
+ "subtitle.style.title": "Subtitle Style"
+ "subtitle.style.font": "Font Family"
+ "subtitle.style.size": "Font Size"
+diff --git a/assets/i18n/fr.yaml b/assets/i18n/fr.yaml
+index a111c366f..d11443089 100644
+--- a/assets/i18n/fr.yaml
++++ b/assets/i18n/fr.yaml
+@@ -105,6 +105,26 @@
+ "file.import_subtitles.title": "Import Subtitles"
+ "menu.sequence.subtitle_properties": "Subtitle Style…"
+ "menu.sequence.audio_properties": "Audio Properties…"
++"menu.sequence.audio_normalize_loudness": "Normaliser le volume sonore…"
++"audio.normalize.title": "Normaliser le volume sonore"
++"audio.normalize.scope": "Portée"
++"audio.normalize.scope.sequence": "Séquence (bus principal)"
++"audio.normalize.scope.clip": "Plan sélectionné"
++"audio.normalize.preset": "Préréglage"
++"audio.normalize.preset.streaming": "Streaming / YouTube (-14 LUFS)"
++"audio.normalize.preset.podcast": "Podcast / Web (-16 LUFS)"
++"audio.normalize.preset.ebu_r128": "Diffusion EBU R128 (-23 LUFS)"
++"audio.normalize.preset.atsc_a85": "Diffusion ATSC A/85 (-24 LUFS)"
++"audio.normalize.preset.custom": "Personnalisé"
++"audio.normalize.target_lufs": "Volume cible (LUFS)"
++"audio.normalize.true_peak_limit": "Limite de crête réelle"
++"audio.normalize.max_true_peak": "Crête réelle max. (dBFS)"
++"audio.normalize.current_measurement": "Volume mesuré"
++"audio.normalize.measurement_silent": "L'audio est silencieux ou n'a pas pu être mesuré"
++"audio.normalize.apply": "Normaliser"
++"audio.normalize.measure": "Mesurer le volume"
++"audio.normalize.peak_clamped": "limité par la crête"
++"audio.normalize.no_change": "déjà au niveau cible"
+ "subtitle.style.title": "Subtitle Style"
+ "subtitle.style.font": "Font Family"
+ "subtitle.style.size": "Font Size"
+diff --git a/assets/i18n/ja.yaml b/assets/i18n/ja.yaml
+index c8c4a36e4..c44e25866 100644
+--- a/assets/i18n/ja.yaml
++++ b/assets/i18n/ja.yaml
+@@ -105,6 +105,26 @@
+ "file.import_subtitles.title": "Import Subtitles"
+ "menu.sequence.subtitle_properties": "Subtitle Style…"
+ "menu.sequence.audio_properties": "Audio Properties…"
++"menu.sequence.audio_normalize_loudness": "ラウドネスを正規化…"
++"audio.normalize.title": "ラウドネス正規化"
++"audio.normalize.scope": "対象範囲"
++"audio.normalize.scope.sequence": "シーケンス（マスターバス）"
++"audio.normalize.scope.clip": "選択中のクリップ"
++"audio.normalize.preset": "プリセット"
++"audio.normalize.preset.streaming": "ストリーミング / YouTube (-14 LUFS)"
++"audio.normalize.preset.podcast": "ポッドキャスト / Web (-16 LUFS)"
++"audio.normalize.preset.ebu_r128": "放送 EBU R128 (-23 LUFS)"
++"audio.normalize.preset.atsc_a85": "放送 ATSC A/85 (-24 LUFS)"
++"audio.normalize.preset.custom": "カスタム"
++"audio.normalize.target_lufs": "目標ラウドネス (LUFS)"
++"audio.normalize.true_peak_limit": "トゥルーピーク制限"
++"audio.normalize.max_true_peak": "最大トゥルーピーク (dBFS)"
++"audio.normalize.current_measurement": "測定されたラウドネス"
++"audio.normalize.measurement_silent": "無音またはラウドネスを測定できません"
++"audio.normalize.apply": "正規化"
++"audio.normalize.measure": "ラウドネスを測定"
++"audio.normalize.peak_clamped": "ピーク制限適用"
++"audio.normalize.no_change": "すでに目標値です"
+ "subtitle.style.title": "Subtitle Style"
+ "subtitle.style.font": "Font Family"
+ "subtitle.style.size": "Font Size"
+diff --git a/assets/i18n/pt.yaml b/assets/i18n/pt.yaml
+index 6d7f50864..3bb68986f 100644
+--- a/assets/i18n/pt.yaml
++++ b/assets/i18n/pt.yaml
+@@ -105,6 +105,26 @@
+ "file.import_subtitles.title": "Import Subtitles"
+ "menu.sequence.subtitle_properties": "Subtitle Style…"
+ "menu.sequence.audio_properties": "Audio Properties…"
++"menu.sequence.audio_normalize_loudness": "Normalizar sonoridade…"
++"audio.normalize.title": "Normalizar sonoridade"
++"audio.normalize.scope": "Escopo"
++"audio.normalize.scope.sequence": "Sequência (barramento principal)"
++"audio.normalize.scope.clip": "Clipe selecionado"
++"audio.normalize.preset": "Predefinição"
++"audio.normalize.preset.streaming": "Streaming / YouTube (-14 LUFS)"
++"audio.normalize.preset.podcast": "Podcast / Web (-16 LUFS)"
++"audio.normalize.preset.ebu_r128": "Transmissão EBU R128 (-23 LUFS)"
++"audio.normalize.preset.atsc_a85": "Transmissão ATSC A/85 (-24 LUFS)"
++"audio.normalize.preset.custom": "Personalizado"
++"audio.normalize.target_lufs": "Sonoridade alvo (LUFS)"
++"audio.normalize.true_peak_limit": "Limite de pico real"
++"audio.normalize.max_true_peak": "Pico real máx. (dBFS)"
++"audio.normalize.current_measurement": "Sonoridade medida"
++"audio.normalize.measurement_silent": "O áudio está mudo ou não pôde ser medido"
++"audio.normalize.apply": "Normalizar"
++"audio.normalize.measure": "Medir sonoridade"
++"audio.normalize.peak_clamped": "limitado pelo pico"
++"audio.normalize.no_change": "já está no alvo"
+ "subtitle.style.title": "Subtitle Style"
+ "subtitle.style.font": "Font Family"
+ "subtitle.style.size": "Font Size"
+diff --git a/assets/i18n/ru.yaml b/assets/i18n/ru.yaml
+index 763fc18ca..a66d45908 100644
+--- a/assets/i18n/ru.yaml
++++ b/assets/i18n/ru.yaml
+@@ -105,6 +105,26 @@
+ "file.import_subtitles.title": "Import Subtitles"
+ "menu.sequence.subtitle_properties": "Subtitle Style…"
+ "menu.sequence.audio_properties": "Audio Properties…"
++"menu.sequence.audio_normalize_loudness": "Нормализовать громкость…"
++"audio.normalize.title": "Нормализация громкости"
++"audio.normalize.scope": "Область"
++"audio.normalize.scope.sequence": "Последовательность (мастер-шина)"
++"audio.normalize.scope.clip": "Выбранный клип"
++"audio.normalize.preset": "Пресет"
++"audio.normalize.preset.streaming": "Стриминг / YouTube (-14 LUFS)"
++"audio.normalize.preset.podcast": "Подкаст / Веб (-16 LUFS)"
++"audio.normalize.preset.ebu_r128": "Вещание EBU R128 (-23 LUFS)"
++"audio.normalize.preset.atsc_a85": "Вещание ATSC A/85 (-24 LUFS)"
++"audio.normalize.preset.custom": "Пользовательский"
++"audio.normalize.target_lufs": "Целевая громкость (LUFS)"
++"audio.normalize.true_peak_limit": "Ограничение истинного пика"
++"audio.normalize.max_true_peak": "Макс. истинный пик (dBFS)"
++"audio.normalize.current_measurement": "Измеренная громкость"
++"audio.normalize.measurement_silent": "Аудио беззвучно или не удалось измерить"
++"audio.normalize.apply": "Нормализовать"
++"audio.normalize.measure": "Измерить громкость"
++"audio.normalize.peak_clamped": "ограничено по пику"
++"audio.normalize.no_change": "уже на целевом уровне"
+ "subtitle.style.title": "Subtitle Style"
+ "subtitle.style.font": "Font Family"
+ "subtitle.style.size": "Font Size"
+diff --git a/assets/i18n/zh-CN.yaml b/assets/i18n/zh-CN.yaml
+index 8e3d288fc..d377b9c99 100644
+--- a/assets/i18n/zh-CN.yaml
++++ b/assets/i18n/zh-CN.yaml
+@@ -97,6 +97,26 @@
+ "menu.sequence.remove_track": "删除所选轨道"
+ "menu.sequence.subtitle_properties": "字幕样式…"
+ "menu.sequence.audio_properties": "音频属性…"
++"menu.sequence.audio_normalize_loudness": "响度归一化…"
++"audio.normalize.title": "响度归一化"
++"audio.normalize.scope": "作用范围"
++"audio.normalize.scope.sequence": "序列（主总线）"
++"audio.normalize.scope.clip": "所选片段"
++"audio.normalize.preset": "标准预设"
++"audio.normalize.preset.streaming": "流媒体 / YouTube（-14 LUFS）"
++"audio.normalize.preset.podcast": "播客 / 网页（-16 LUFS）"
++"audio.normalize.preset.ebu_r128": "广播 EBU R128（-23 LUFS）"
++"audio.normalize.preset.atsc_a85": "广播 ATSC A/85（-24 LUFS）"
++"audio.normalize.preset.custom": "自定义"
++"audio.normalize.target_lufs": "目标响度（LUFS）"
++"audio.normalize.true_peak_limit": "启用真峰值保护"
++"audio.normalize.max_true_peak": "真峰值上限（dBFS）"
++"audio.normalize.current_measurement": "当前测量结果"
++"audio.normalize.measurement_silent": "音频为静音或无法测量"
++"audio.normalize.apply": "应用归一化"
++"audio.normalize.measure": "测量响度"
++"audio.normalize.peak_clamped": "受真峰值保护限制"
++"audio.normalize.no_change": "已达到目标响度"
+ "subtitle.style.title": "字幕样式"
+ "subtitle.style.font": "字体"
+ "subtitle.style.size": "字号"
+diff --git a/crates/oak-app/src/actions.rs b/crates/oak-app/src/actions.rs
+index 9db069006..00c296f7a 100644
+--- a/crates/oak-app/src/actions.rs
++++ b/crates/oak-app/src/actions.rs
+@@ -216,6 +216,7 @@ define_actions! {
+ 	AudioAddVolume { cpp: "audioaddvolume", i18n: "menu.sequence.audio_add_volume", keys: [], route: Global, menu_id: 628 };
+ 	AudioAddPan { cpp: "audioaddpan", i18n: "menu.sequence.audio_add_pan", keys: [], route: Global, menu_id: 629 };
+ 	AudioProperties { cpp: "audioproperties", i18n: "menu.sequence.audio_properties", keys: [], route: Global, menu_id: 630 };
++	AudioNormalizeLoudness { cpp: "audionormalizeloudness", i18n: "menu.sequence.audio_normalize_loudness", keys: [], route: Global, menu_id: 632 };
+ 	SeqCache { cpp: "seqcache", i18n: "menu.sequence.cache", keys: [], route: Global, menu_id: 1060 };
+ 	SeqCacheInOut { cpp: "seqcacheinout", i18n: "menu.sequence.cache_in_out", keys: [], route: Global, menu_id: 1061 };
+ 	SeqCacheClear { cpp: "seqcacheclear", i18n: "menu.sequence.cache_clear", keys: [], route: Global, menu_id: 1062 };
+diff --git a/crates/oak-app/src/app/actions.rs b/crates/oak-app/src/app/actions.rs
+index 300958667..2ffdd5a54 100644
+--- a/crates/oak-app/src/app/actions.rs
++++ b/crates/oak-app/src/app/actions.rs
+@@ -291,6 +291,7 @@ impl<E: AppEngine> OakApp<E> {
+ 			A::ConvertText => self.open_transfer(None, cx),
+ 			A::SubtitleProperties => self.open_subtitle_properties(cx),
+ 			A::AudioProperties => self.open_audio_properties(cx),
++			A::AudioNormalizeLoudness => self.open_loudness_normalize(cx),
+ 			A::NewSequence => self.open_new_sequence(cx),
+ 			A::NewFolder => {
+ 				if let Err(err) = self
+diff --git a/crates/oak-app/src/app/dialogs.rs b/crates/oak-app/src/app/dialogs.rs
+index abd9aa423..259b34470 100644
+--- a/crates/oak-app/src/app/dialogs.rs
++++ b/crates/oak-app/src/app/dialogs.rs
+@@ -609,6 +609,57 @@ impl<E: AppEngine> OakApp<E> {
+ 		});
+ 	}
+ 
++	/// Opens the loudness normalization dialog for the open sequence (and the
++	/// first selected timeline clip, when one is selected).
++	///
++	/// Requires an active sequence; does not require a selected clip. When no
++	/// clip is selected, only the Sequence (Master Bus) scope is offered.
++	pub(crate) fn open_loudness_normalize(&mut self, cx: &mut Context<Self>) {
++		if !matches!(self.modal, ModalState::None) {
++			return;
++		}
++		if self.engine.read(cx).current_sequence().is_none() {
++			return;
++		}
++		let clip = self
++			.timeline
++			.read(cx)
++			.selection()
++			.iter()
++			.next()
++			.map(|clip| clip.0);
++		let has_clip = clip.is_some();
++		self.spawn_modal(cx, move |window, app| {
++			let content =
++				app.new(|cx| crate::dialogs::LoudnessNormalizeContent::new(has_clip, window, cx));
++			let modal = app.new(|cx| {
++				Modal::new(
++					modal_ids::LOUDNESS_NORMALIZE,
++					ModalOptions::new(crate::i18n::tr("audio.normalize.title"), px(480.0))
++						.with_button(DialogButton::primary(crate::i18n::tr(
++							"audio.normalize.apply",
++						)))
++						.with_button(DialogButton::new(
++							crate::i18n::tr("audio.normalize.measure"),
++							crate::widgets::dialog::DialogButtonRole::Secondary,
++						))
++						.with_button(DialogButton::new(
++							crate::i18n::tr("dialog.cancel"),
++							crate::widgets::dialog::DialogButtonRole::Secondary,
++						)),
++					window,
++					cx,
++				)
++				.with_content(content.clone())
++			});
++			ModalState::LoudnessNormalize {
++				modal,
++				content,
++				clip,
++			}
++		});
++	}
++
+ 	/// Opens the multicam wizard (窗口 → 多机位向导): pick the angle
+ 	/// footage, choose the sync mode, then create the multicam sequence.
+ 	pub(crate) fn open_multicam_wizard(&mut self, cx: &mut Context<Self>) {
+diff --git a/crates/oak-app/src/app/menu_bar.rs b/crates/oak-app/src/app/menu_bar.rs
+index cf9a6a62c..219ffa120 100644
+--- a/crates/oak-app/src/app/menu_bar.rs
++++ b/crates/oak-app/src/app/menu_bar.rs
+@@ -237,7 +237,8 @@ pub(crate) fn make_menus(state: MenuState) -> Vec<MenuBarEntry> {
+ 						menu_item(A::AudioFadeOut).separated(),
+ 						menu_item(A::AudioAddVolume),
+ 						menu_item(A::AudioAddPan),
+-						menu_item(A::AudioProperties).separated(),
++						menu_item(A::AudioProperties),
++						menu_item(A::AudioNormalizeLoudness).separated(),
+ 					]),
+ 				),
+ 				menu_item(A::SeqCache),
+diff --git a/crates/oak-app/src/app/modal.rs b/crates/oak-app/src/app/modal.rs
+index c108a015c..98c8b7e10 100644
+--- a/crates/oak-app/src/app/modal.rs
++++ b/crates/oak-app/src/app/modal.rs
+@@ -603,6 +603,93 @@ impl<E: AppEngine> OakApp<E> {
+ 						}
+ 					}
+ 				}
++				modal_ids::LOUDNESS_NORMALIZE => {
++					if let ModalState::LoudnessNormalize { content, clip, .. } = &self.modal {
++						let content = content.clone();
++						let clip = *clip;
++						if *button == 1 {
++							let loudness = self
++								.engine
++								.update(cx, |engine, _cx| engine.measure_loudness());
++							content.update(cx, |dialog, cx| dialog.set_measurement(loudness, cx));
++						} else if *button == 0 {
++							let scope = content.read(cx).scope(cx);
++							let target_lufs = content.read(cx).target_lufs(cx);
++							let max_true_peak_dbfs = content.read(cx).max_true_peak_dbfs(cx);
++							let result = match scope {
++								crate::dialogs::LoudnessScope::Sequence => {
++									self.engine.update(cx, |engine, cx| {
++										engine.normalize_sequence_loudness(
++											target_lufs,
++											max_true_peak_dbfs,
++											cx,
++										)
++									})
++								}
++								crate::dialogs::LoudnessScope::SelectedClip => match clip {
++									Some(clip_id) => self.engine.update(cx, |engine, cx| {
++										engine.normalize_clip_loudness(
++											clip_id,
++											target_lufs,
++											max_true_peak_dbfs,
++											cx,
++										)
++									}),
++									None => Err("No clip selected".to_string()),
++								},
++							};
++							match result {
++								Ok(res) => {
++									let scope_label = match scope {
++										crate::dialogs::LoudnessScope::Sequence => "sequence",
++										crate::dialogs::LoudnessScope::SelectedClip => "clip",
++									};
++									println!(
++										"[audio] normalize loudness ({scope_label}): measured={:.1} LUFS, peak={:.1} dBFS, gain={:+.1} dB, peak_clamped={}, applied={}",
++										res.measured_lufs,
++										res.measured_peak_dbfs,
++										res.gain_db,
++										res.peak_clamped,
++										res.applied,
++									);
++									let notice = if res.applied {
++										let suffix = if res.peak_clamped {
++											format!(
++												" ({})",
++												crate::i18n::tr("audio.normalize.peak_clamped")
++											)
++										} else {
++											String::new()
++										};
++										format!(
++											"{}: {:+.1} dB{suffix}",
++											crate::i18n::tr("audio.normalize.title"),
++											res.gain_db
++										)
++									} else {
++										format!(
++											"{}: {}",
++											crate::i18n::tr("audio.normalize.title"),
++											crate::i18n::tr("audio.normalize.no_change")
++										)
++									};
++									self.status_bar.update(cx, |bar, cx| {
++										bar.status_notice = Some(notice);
++										cx.notify();
++									});
++									self.close_modal(cx);
++								}
++								Err(err) => {
++									content.update(cx, |dialog, cx| {
++										dialog.set_error(Some(err), cx);
++									});
++								}
++							}
++						} else {
++							self.close_modal(cx);
++						}
++					}
++				}
+ 				modal_ids::NEW_SEQUENCE => {
+ 					if let ModalState::NewSequence { content, .. } = &self.modal {
+ 						let content = content.clone();
+diff --git a/crates/oak-app/src/app/shell.rs b/crates/oak-app/src/app/shell.rs
+index e3923f0de..a1bb9dd97 100644
+--- a/crates/oak-app/src/app/shell.rs
++++ b/crates/oak-app/src/app/shell.rs
+@@ -48,6 +48,8 @@ pub(crate) mod modal_ids {
+ 	pub const SUBTITLE_PROPERTIES: usize = 25;
+ 	/// Per-clip audio gain/pan/fade + effect parameter editor.
+ 	pub const AUDIO_PROPERTIES: usize = 26;
++	/// Target LUFS + true-peak loudness normalization dialog.
++	pub const LOUDNESS_NORMALIZE: usize = 30;
+ }
+ 
+ /// What a picked platform-dialog path should do.
+@@ -200,6 +202,12 @@ pub(crate) enum ModalState<E: AppEngine> {
+ 		modal: Entity<Modal>,
+ 		content: Entity<crate::dialogs::AudioPropertiesContent>,
+ 	},
++	/// Loudness normalization dialog (sequence master bus or selected clip).
++	LoudnessNormalize {
++		modal: Entity<Modal>,
++		content: Entity<crate::dialogs::LoudnessNormalizeContent>,
++		clip: Option<u64>,
++	},
+ 	/// The project-explorer rename dialog (right-click → 重命名): the
+ 	/// content's field is prefilled with the entry's current name.
+ 	EntryRename {
+@@ -253,6 +261,7 @@ impl<E: AppEngine> ModalState<E> {
+ 			| ModalState::Captions { modal, .. }
+ 			| ModalState::SubtitleProperties { modal, .. }
+ 			| ModalState::AudioProperties { modal, .. }
++			| ModalState::LoudnessNormalize { modal, .. }
+ 			| ModalState::EntryRename { modal, .. } => Some(modal.clone()),
+ 			ModalState::ExportProjectDfd { modal, .. } => Some(modal.clone()),
+ 			ModalState::NewProject { modal, .. } => Some(modal.clone()),
+diff --git a/crates/oak-app/src/app/tests.rs b/crates/oak-app/src/app/tests.rs
+index fa28b4a78..4219abbf4 100644
+--- a/crates/oak-app/src/app/tests.rs
++++ b/crates/oak-app/src/app/tests.rs
+@@ -6279,3 +6279,166 @@ async fn ctrl_k_only_cuts_target_tracks(cx: &mut TestAppContext) {
+ 	v.simulate_keystrokes("secondary-k");
+ 	assert_eq!(counts(&v), vec![2, 3, 2, 1]);
+ }
++
++#[gpui_kit::test]
++async fn loudness_normalize_dialog_sequence_clip_error_and_cancel_flows(cx: &mut TestAppContext) {
++	cx.update(|cx| {
++		gpui_kit::init(cx);
++		cx.init_colors();
++	});
++	let window = cx.open_window(size(px(1000.0), px(800.0)), |window, cx| {
++		OakApp::<MockEngine>::new(window, None, cx)
++	});
++	let root = window.root(cx).unwrap();
++	let engine = cx.read(|cx| root.read(cx).engine.clone());
++
++	// 1. No clip selected: opens in Sequence-only mode, Measure updates readout,
++	//    Normalize applies master-bus loudness and closes dialog.
++	cx.update(|cx| {
++		root.update(cx, |app, cx| {
++			app.deselect_all_clips(cx);
++			app.dispatch_action_id(ActionId::AudioNormalizeLoudness, cx);
++		});
++	});
++	let mut visual = VisualTestContext::from_window(window.into(), cx);
++	visual.update(|window, cx| window.draw(cx).clear(cx));
++	visual.read(|cx| {
++		let ModalState::LoudnessNormalize { content, clip, .. } = &root.read(cx).modal else {
++			panic!("expected LoudnessNormalize modal");
++		};
++		assert_eq!(*clip, None);
++		assert_eq!(
++			content.read(cx).available_scopes(),
++			&[crate::dialogs::LoudnessScope::Sequence]
++		);
++	});
++
++	// Click Measure Loudness (button 1): dialog stays open with measurement readout.
++	let measure_bounds = visual
++		.debug_bounds("dialog-button-1")
++		.expect("Measure Loudness button");
++	visual.simulate_click(measure_bounds.center(), gpui_kit::Modifiers::none());
++	visual.update(|window, cx| window.draw(cx).clear(cx));
++	visual.read(|cx| {
++		let ModalState::LoudnessNormalize { content, .. } = &root.read(cx).modal else {
++			panic!("Measure must keep modal open");
++		};
++		assert_eq!(
++			content.read(cx).measurement(),
++			crate::dialogs::MeasurementDisplay::Measured(
++				quercus_engine_rs::editor::LoudnessMeasurement {
++					integrated_lufs: -20.0,
++					peak_dbfs: -3.5,
++				}
++			)
++		);
++	});
++
++	// Switch to Broadcast EBU R128 and click Normalize (button 0).
++	visual.update(|_window, cx| {
++		if let ModalState::LoudnessNormalize { content, .. } = &root.read(cx).modal {
++			let content = content.clone();
++			content.update(cx, |dialog, cx| {
++				dialog.select_preset(crate::dialogs::LoudnessPreset::BroadcastEbu, cx);
++			});
++		}
++	});
++	visual.update(|window, cx| window.draw(cx).clear(cx));
++	let ok_bounds = visual
++		.debug_bounds("dialog-button-0")
++		.expect("Normalize button");
++	visual.simulate_click(ok_bounds.center(), gpui_kit::Modifiers::none());
++	assert!(visual.read(|cx| root.read(cx).modal.modal_entity().is_none()));
++	assert_eq!(
++		visual.read(|cx| engine.read(cx).loudness_normalizations().to_vec()),
++		vec![(None, -23.0, Some(-1.0))]
++	);
++	assert!(visual.read(|cx| root.read(cx).status_bar.read(cx).status_notice.is_some()));
++
++	// 2. With a selected clip: switch to SelectedClip, disable True Peak, normalize clip.
++	let selected_clip = visual.read(|cx| {
++		engine
++			.read(cx)
++			.track(2)
++			.and_then(|t| t.clips().first().map(|c| c.id()))
++			.expect("demo audio clip")
++	});
++	visual.update(|_window, cx| {
++		root.update(cx, |app, cx| {
++			app.timeline.update(cx, |timeline, cx| {
++				timeline.state.select(selected_clip);
++				cx.notify();
++			});
++			app.dispatch_action_id(ActionId::AudioNormalizeLoudness, cx);
++		});
++	});
++	visual.update(|window, cx| window.draw(cx).clear(cx));
++	visual.update(|_window, cx| {
++		let ModalState::LoudnessNormalize { content, clip, .. } = &root.read(cx).modal else {
++			panic!("expected LoudnessNormalize modal with selected clip");
++		};
++		assert_eq!(*clip, Some(selected_clip.0));
++		let content = content.clone();
++		content.update(cx, |dialog, cx| {
++			assert!(dialog.select_scope(crate::dialogs::LoudnessScope::SelectedClip, cx));
++		});
++	});
++	visual.update(|window, cx| window.draw(cx).clear(cx));
++	let peak_check = visual
++		.debug_bounds("loudness-true-peak-enable")
++		.expect("true peak checkbox");
++	let check_click = gpui_kit::point(
++		peak_check.left() + px(8.0),
++		peak_check.top() + peak_check.size.height * 0.5,
++	);
++	visual.simulate_click(check_click, gpui_kit::Modifiers::none());
++	visual.update(|window, cx| window.draw(cx).clear(cx));
++	let ok_bounds = visual
++		.debug_bounds("dialog-button-0")
++		.expect("Normalize button");
++	visual.simulate_click(ok_bounds.center(), gpui_kit::Modifiers::none());
++	assert!(visual.read(|cx| root.read(cx).modal.modal_entity().is_none()));
++	assert_eq!(
++		visual.read(|cx| engine.read(cx).loudness_normalizations().to_vec()),
++		vec![
++			(None, -23.0, Some(-1.0)),
++			(Some(selected_clip.0), -14.0, None)
++		]
++	);
++
++	// 3. Engine rejection keeps modal open with error; Cancel closes with zero extra edits.
++	visual.update(|_window, cx| {
++		engine.update(cx, |e, _cx| {
++			e.set_mock_normalize_error(Some("Audio is silent".into()));
++		});
++		root.update(cx, |app, cx| {
++			app.dispatch_action_id(ActionId::AudioNormalizeLoudness, cx);
++		});
++	});
++	visual.update(|window, cx| window.draw(cx).clear(cx));
++	let ok_bounds = visual
++		.debug_bounds("dialog-button-0")
++		.expect("Normalize button");
++	visual.simulate_click(ok_bounds.center(), gpui_kit::Modifiers::none());
++	visual.update(|window, cx| window.draw(cx).clear(cx));
++	visual.read(|cx| {
++		let ModalState::LoudnessNormalize { content, .. } = &root.read(cx).modal else {
++			panic!("rejected normalization must keep dialog open");
++		};
++		assert_eq!(content.read(cx).error(), Some("Audio is silent"));
++	});
++	assert_eq!(
++		visual.read(|cx| engine.read(cx).loudness_normalizations().len()),
++		2
++	);
++
++	let cancel_bounds = visual
++		.debug_bounds("dialog-button-2")
++		.expect("Cancel button");
++	visual.simulate_click(cancel_bounds.center(), gpui_kit::Modifiers::none());
++	assert!(visual.read(|cx| root.read(cx).modal.modal_entity().is_none()));
++	assert_eq!(
++		visual.read(|cx| engine.read(cx).loudness_normalizations().len()),
++		2
++	);
++}
+diff --git a/crates/oak-app/src/dialogs.rs b/crates/oak-app/src/dialogs.rs
+index ac401110f..a4c4c5bbc 100644
+--- a/crates/oak-app/src/dialogs.rs
++++ b/crates/oak-app/src/dialogs.rs
+@@ -932,6 +932,7 @@ pub(crate) mod captions;
+ pub(crate) mod delivery;
+ mod export;
+ mod keyboard;
++pub(crate) mod loudness;
+ mod multicam;
+ mod preferences;
+ mod preferences_dialog;
+@@ -960,6 +961,7 @@ pub(crate) use keyboard::keyboard_filter_matches;
+ #[cfg(test)]
+ pub(crate) use keyboard::{CaptureDecision, capture_decision};
+ pub use keyboard::{KeyboardEvent, KeyboardTabContent};
++pub use loudness::{LoudnessNormalizeContent, LoudnessPreset, LoudnessScope, MeasurementDisplay};
+ pub use multicam::MulticamWizardContent;
+ #[cfg(test)]
+ pub(crate) use preferences::backend_label;
+diff --git a/crates/oak-app/src/dialogs/loudness.rs b/crates/oak-app/src/dialogs/loudness.rs
+new file mode 100644
+index 000000000..b139f7da6
+--- /dev/null
++++ b/crates/oak-app/src/dialogs/loudness.rs
+@@ -0,0 +1,485 @@
++// Oak Video Editor - Non-Linear Video Editor
++// Copyright (C) 2026 Oak Team
++//
++// This program is free software: you can redistribute it and/or modify
++// it under the terms of the GNU General Public License as published by
++// the Free Software Foundation, either version 3 of the License, or
++// (at your option) any later version.
++//
++// This program is distributed in the hope that it will be useful,
++// but WITHOUT ANY WARRANTY; without even the implied warranty of
++// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++// GNU General Public License for more details.
++//
++// You should have received a copy of the GNU General Public License
++// along with this program.  If not, see <http://www.gnu.org/licenses/>.
++
++//! Loudness normalization modal content: target LUFS, optional true-peak
++//! ceiling, broadcast/streaming presets, scope selection (master bus vs
++//! selected clip), and on-demand loudness measurement readout.
++
++use super::*;
++use quercus_engine_rs::editor::LoudnessMeasurement;
++
++const SCOPE_CONTROL: usize = 190;
++const PRESET_CONTROL: usize = 191;
++const TARGET_LUFS_CONTROL: usize = 192;
++const TRUE_PEAK_CHECK_CONTROL: usize = 193;
++const MAX_TRUE_PEAK_CONTROL: usize = 194;
++
++const TARGET_LUFS_MIN: f64 = -36.0;
++const TARGET_LUFS_MAX: f64 = -6.0;
++const TARGET_LUFS_STEP: f64 = 0.5;
++
++const MAX_TRUE_PEAK_MIN: f64 = -6.0;
++const MAX_TRUE_PEAK_MAX: f64 = 0.0;
++const MAX_TRUE_PEAK_STEP: f64 = 0.1;
++
++/// Which audio target the loudness normalization dialog applies to.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum LoudnessScope {
++	/// Normalize the active sequence's master bus.
++	Sequence,
++	/// Normalize the selected timeline clip's audio gain.
++	SelectedClip,
++}
++
++/// Standard loudness normalization presets plus manual customization.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum LoudnessPreset {
++	/// Streaming / YouTube (`-14.0 LUFS`, `-1.0 dBFS` True Peak).
++	Streaming,
++	/// Podcast / Web (`-16.0 LUFS`, `-1.0 dBFS` True Peak).
++	Podcast,
++	/// Broadcast EBU R128 (`-23.0 LUFS`, `-1.0 dBFS` True Peak).
++	BroadcastEbu,
++	/// Broadcast ATSC A/85 (`-24.0 LUFS`, `-2.0 dBFS` True Peak).
++	BroadcastAtsc,
++	/// Manual target LUFS / true-peak configuration.
++	Custom,
++}
++
++impl LoudnessPreset {
++	const ALL: [Self; 5] = [
++		Self::Streaming,
++		Self::Podcast,
++		Self::BroadcastEbu,
++		Self::BroadcastAtsc,
++		Self::Custom,
++	];
++
++	/// Maps a combo-box option index to its preset variant.
++	pub const fn from_index(index: usize) -> Self {
++		match index {
++			0 => Self::Streaming,
++			1 => Self::Podcast,
++			2 => Self::BroadcastEbu,
++			3 => Self::BroadcastAtsc,
++			_ => Self::Custom,
++		}
++	}
++
++	/// Stable combo-box option index for this preset.
++	pub const fn index(self) -> usize {
++		match self {
++			Self::Streaming => 0,
++			Self::Podcast => 1,
++			Self::BroadcastEbu => 2,
++			Self::BroadcastAtsc => 3,
++			Self::Custom => 4,
++		}
++	}
++
++	/// Standard `(target_lufs, max_true_peak_dbfs)` pair, or `None` for
++	/// [`Self::Custom`].
++	pub const fn targets(self) -> Option<(f64, f64)> {
++		match self {
++			Self::Streaming => Some((-14.0, -1.0)),
++			Self::Podcast => Some((-16.0, -1.0)),
++			Self::BroadcastEbu => Some((-23.0, -1.0)),
++			Self::BroadcastAtsc => Some((-24.0, -2.0)),
++			Self::Custom => None,
++		}
++	}
++
++	const fn i18n_key(self) -> &'static str {
++		match self {
++			Self::Streaming => "audio.normalize.preset.streaming",
++			Self::Podcast => "audio.normalize.preset.podcast",
++			Self::BroadcastEbu => "audio.normalize.preset.ebu_r128",
++			Self::BroadcastAtsc => "audio.normalize.preset.atsc_a85",
++			Self::Custom => "audio.normalize.preset.custom",
++		}
++	}
++}
++
++/// Display state of the on-demand loudness measurement readout.
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub enum MeasurementDisplay {
++	/// No measurement has been requested yet in this dialog session.
++	NotMeasured,
++	/// Finite integrated LUFS and approximate true peak measurement.
++	Measured(LoudnessMeasurement),
++	/// Measurement returned `None` or non-finite values (silence / error).
++	SilentOrUnavailable,
++}
++
++fn target_lufs_model(value: f64) -> SliderModel {
++	SliderModel::new(
++		ValueKind::Float,
++		TARGET_LUFS_MIN,
++		TARGET_LUFS_MAX,
++		TARGET_LUFS_STEP,
++		value,
++	)
++}
++
++fn max_true_peak_model(value: f64) -> SliderModel {
++	SliderModel::new(
++		ValueKind::Float,
++		MAX_TRUE_PEAK_MIN,
++		MAX_TRUE_PEAK_MAX,
++		MAX_TRUE_PEAK_STEP,
++		value,
++	)
++}
++
++/// Dedicated dialog content for normalizing sequence or clip audio loudness.
++pub struct LoudnessNormalizeContent {
++	/// Scope combo box, created only when a selected clip is available.
++	scope: Option<Entity<ComboBox>>,
++	preset: Entity<ComboBox>,
++	target_lufs: Entity<SpinBox>,
++	true_peak_enabled: Entity<CheckBox>,
++	max_true_peak: Entity<SpinBox>,
++	measurement: MeasurementDisplay,
++	error: Option<String>,
++}
++
++impl LoudnessNormalizeContent {
++	/// Creates a loudness normalization dialog seeded with the default
++	/// Streaming / YouTube preset (`-14.0 LUFS`, `-1.0 dBFS` true peak limit).
++	///
++	/// When `has_clip` is `true`, the scope picker exposes both
++	/// `Sequence (Master Bus)` (default) and `Selected Clip`. When `has_clip`
++	/// is `false`, only `Sequence (Master Bus)` is shown and no clip option is
++	/// exposed.
++	pub fn new(has_clip: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
++		let scope = has_clip.then(|| {
++			let options = vec![
++				ComboBoxOption::new(0, i18n::tr("audio.normalize.scope.sequence")),
++				ComboBoxOption::new(1, i18n::tr("audio.normalize.scope.clip")),
++			];
++			let combo = cx.new(|cx| ComboBox::new(SCOPE_CONTROL, options, window, cx));
++			combo.update(cx, |combo, cx| combo.set_selected(Some(0), cx));
++			cx.subscribe(&combo, |this, _combo, _event: &ComboBoxEvent, cx| {
++				this.error = None;
++				cx.notify();
++			})
++			.detach();
++			combo
++		});
++
++		let preset_options: Vec<ComboBoxOption> = LoudnessPreset::ALL
++			.iter()
++			.map(|preset| ComboBoxOption::new(preset.index(), i18n::tr(preset.i18n_key())))
++			.collect();
++		let preset = cx.new(|cx| ComboBox::new(PRESET_CONTROL, preset_options, window, cx));
++		preset.update(cx, |combo, cx| {
++			combo.set_selected(Some(LoudnessPreset::Streaming.index()), cx);
++		});
++
++		let (default_lufs, default_peak) = LoudnessPreset::Streaming
++			.targets()
++			.expect("streaming preset has target values");
++		let target_lufs = cx.new(|cx| {
++			SpinBox::new(
++				TARGET_LUFS_CONTROL,
++				target_lufs_model(default_lufs),
++				window,
++				cx,
++			)
++		});
++		let true_peak_enabled = cx.new(|cx| {
++			CheckBox::new(TRUE_PEAK_CHECK_CONTROL, CheckState::Checked, window, cx)
++				.with_label(i18n::tr("audio.normalize.true_peak_limit"))
++		});
++		let max_true_peak = cx.new(|cx| {
++			SpinBox::new(
++				MAX_TRUE_PEAK_CONTROL,
++				max_true_peak_model(default_peak),
++				window,
++				cx,
++			)
++		});
++
++		// Picking a built-in preset updates target LUFS and enables the
++		// preset's true-peak ceiling. Programmatic setters emit no events, so
++		// the subscriptions cannot loop.
++		cx.subscribe(&preset, |this, _combo, event: &ComboBoxEvent, cx| {
++			let ComboBoxEvent::Selected { value } = event;
++			this.apply_preset_values(LoudnessPreset::from_index(*value), cx);
++		})
++		.detach();
++
++		// Manually changing target LUFS, true-peak ceiling, or the protection
++		// toggle switches the preset dropdown to Custom.
++		cx.subscribe(&target_lufs, |this, _spin, event: &SpinBoxEvent, cx| {
++			if matches!(
++				event,
++				SpinBoxEvent::ValueChanged { .. } | SpinBoxEvent::EditCommitted { .. }
++			) {
++				this.switch_to_custom(cx);
++			}
++		})
++		.detach();
++
++		cx.subscribe(&max_true_peak, |this, _spin, event: &SpinBoxEvent, cx| {
++			if matches!(
++				event,
++				SpinBoxEvent::ValueChanged { .. } | SpinBoxEvent::EditCommitted { .. }
++			) {
++				this.switch_to_custom(cx);
++			}
++		})
++		.detach();
++
++		cx.subscribe(
++			&true_peak_enabled,
++			|this, check, event: &CheckBoxEvent, cx| {
++				let CheckBoxEvent::Toggled { state, .. } = event;
++				check.update(cx, |check, cx| check.set_state(*state, cx));
++				this.switch_to_custom(cx);
++			},
++		)
++		.detach();
++
++		Self {
++			scope,
++			preset,
++			target_lufs,
++			true_peak_enabled,
++			max_true_peak,
++			measurement: MeasurementDisplay::NotMeasured,
++			error: None,
++		}
++	}
++
++	fn apply_preset_values(&mut self, preset: LoudnessPreset, cx: &mut Context<Self>) {
++		if let Some((lufs, peak)) = preset.targets() {
++			self.target_lufs
++				.update(cx, |spin, cx| spin.set_model(target_lufs_model(lufs), cx));
++			self.true_peak_enabled
++				.update(cx, |check, cx| check.set_state(CheckState::Checked, cx));
++			self.max_true_peak
++				.update(cx, |spin, cx| spin.set_model(max_true_peak_model(peak), cx));
++		}
++		self.error = None;
++		cx.notify();
++	}
++
++	fn switch_to_custom(&mut self, cx: &mut Context<Self>) {
++		self.preset.update(cx, |combo, cx| {
++			combo.set_selected(Some(LoudnessPreset::Custom.index()), cx);
++		});
++		self.error = None;
++		cx.notify();
++	}
++
++	/// Scopes offered by this dialog instance.
++	pub fn available_scopes(&self) -> &'static [LoudnessScope] {
++		if self.scope.is_some() {
++			&[LoudnessScope::Sequence, LoudnessScope::SelectedClip]
++		} else {
++			&[LoudnessScope::Sequence]
++		}
++	}
++
++	/// Currently selected normalization scope.
++	pub fn scope(&self, cx: &App) -> LoudnessScope {
++		match self
++			.scope
++			.as_ref()
++			.and_then(|combo| combo.read(cx).selected())
++		{
++			Some(1) => LoudnessScope::SelectedClip,
++			_ => LoudnessScope::Sequence,
++		}
++	}
++
++	/// Programmatically selects a normalization scope if available.
++	/// Returns `false` when `SelectedClip` is requested with no clip available.
++	pub fn select_scope(&mut self, scope: LoudnessScope, cx: &mut Context<Self>) -> bool {
++		let Some(combo) = &self.scope else {
++			return scope == LoudnessScope::Sequence;
++		};
++		let index = match scope {
++			LoudnessScope::Sequence => 0,
++			LoudnessScope::SelectedClip => 1,
++		};
++		combo.update(cx, |combo, cx| combo.set_selected(Some(index), cx));
++		self.error = None;
++		cx.notify();
++		true
++	}
++
++	/// Currently selected loudness preset.
++	pub fn preset(&self, cx: &App) -> LoudnessPreset {
++		let index = self.preset.read(cx).selected().unwrap_or(0);
++		LoudnessPreset::from_index(index)
++	}
++
++	/// Selects a loudness preset and synchronizes the numeric controls when it
++	/// is a built-in preset.
++	pub fn select_preset(&mut self, preset: LoudnessPreset, cx: &mut Context<Self>) {
++		self.preset
++			.update(cx, |combo, cx| combo.set_selected(Some(preset.index()), cx));
++		self.apply_preset_values(preset, cx);
++	}
++
++	/// Current target integrated loudness in LUFS.
++	pub fn target_lufs(&self, cx: &App) -> f64 {
++		self.target_lufs.read(cx).value_on_commit(cx).to_f64()
++	}
++
++	/// Whether true-peak limiting is enabled.
++	pub fn true_peak_enabled(&self, cx: &App) -> bool {
++		self.true_peak_enabled.read(cx).state() == CheckState::Checked
++	}
++
++	/// Optional true-peak ceiling in dBFS (`None` when true-peak limiting is
++	/// unchecked).
++	pub fn max_true_peak_dbfs(&self, cx: &App) -> Option<f64> {
++		if self.true_peak_enabled(cx) {
++			Some(self.max_true_peak.read(cx).value_on_commit(cx).to_f64())
++		} else {
++			None
++		}
++	}
++
++	/// Current loudness measurement readout state.
++	pub fn measurement(&self) -> MeasurementDisplay {
++		self.measurement
++	}
++
++	/// Updates the loudness measurement readout from an engine measurement.
++	pub fn set_measurement(
++		&mut self,
++		measurement: Option<LoudnessMeasurement>,
++		cx: &mut Context<Self>,
++	) {
++		self.measurement = match measurement {
++			Some(m) if m.integrated_lufs.is_finite() && m.peak_dbfs.is_finite() => {
++				MeasurementDisplay::Measured(m)
++			}
++			_ => MeasurementDisplay::SilentOrUnavailable,
++		};
++		self.error = None;
++		cx.notify();
++	}
++
++	/// Current error message shown in the dialog, if any.
++	pub fn error(&self) -> Option<&str> {
++		self.error.as_deref()
++	}
++
++	/// Sets or clears the error message displayed at the bottom of the dialog.
++	pub fn set_error(&mut self, error: Option<String>, cx: &mut Context<Self>) {
++		self.error = error;
++		cx.notify();
++	}
++}
++
++impl Render for LoudnessNormalizeContent {
++	fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
++		let colors = cx.default_colors().clone();
++		let peak_enabled = self.true_peak_enabled(cx);
++
++		let scope_control = match &self.scope {
++			Some(combo) => div()
++				.debug_selector(|| "loudness-scope".into())
++				.child(combo.clone()),
++			None => div()
++				.debug_selector(|| "loudness-scope-readonly".into())
++				.text_color(colors.text)
++				.child(i18n::tr("audio.normalize.scope.sequence")),
++		};
++
++		let peak_field = if peak_enabled {
++			div()
++				.debug_selector(|| "loudness-max-true-peak".into())
++				.child(self.max_true_peak.clone())
++		} else {
++			div()
++				.debug_selector(|| "loudness-max-true-peak".into())
++				.opacity(0.45)
++				.child(self.max_true_peak.clone())
++		};
++
++		let measurement_row = match self.measurement {
++			MeasurementDisplay::NotMeasured => div(),
++			MeasurementDisplay::Measured(m) => div()
++				.debug_selector(|| "loudness-measurement".into())
++				.text_xs()
++				.text_color(colors.text)
++				.child(format!(
++					"{}: {:.1} LUFS / {:.1} dBFS",
++					i18n::tr("audio.normalize.current_measurement"),
++					m.integrated_lufs,
++					m.peak_dbfs
++				)),
++			MeasurementDisplay::SilentOrUnavailable => div()
++				.debug_selector(|| "loudness-measurement".into())
++				.text_xs()
++				.text_color(colors.disabled)
++				.child(i18n::tr("audio.normalize.measurement_silent")),
++		};
++
++		let error_row = if let Some(error) = &self.error {
++			div()
++				.debug_selector(|| "loudness-error".into())
++				.text_color(gpui_kit::rgb(0xe5484d))
++				.text_xs()
++				.child(error.clone())
++		} else {
++			div()
++		};
++
++		div()
++			.flex()
++			.flex_col()
++			.gap_3()
++			.w_full()
++			.child(form_row(
++				&colors,
++				i18n::tr("audio.normalize.scope").into(),
++				scope_control,
++			))
++			.child(form_row(
++				&colors,
++				i18n::tr("audio.normalize.preset").into(),
++				div()
++					.debug_selector(|| "loudness-preset".into())
++					.child(self.preset.clone()),
++			))
++			.child(form_row(
++				&colors,
++				i18n::tr("audio.normalize.target_lufs").into(),
++				div()
++					.debug_selector(|| "loudness-target-lufs".into())
++					.child(self.target_lufs.clone()),
++			))
++			.child(
++				div()
++					.debug_selector(|| "loudness-true-peak-enable".into())
++					.child(self.true_peak_enabled.clone()),
++			)
++			.child(form_row(
++				&colors,
++				i18n::tr("audio.normalize.max_true_peak").into(),
++				peak_field,
++			))
++			.child(measurement_row)
++			.child(error_row)
++	}
++}
+diff --git a/crates/oak-app/src/dialogs/tests.rs b/crates/oak-app/src/dialogs/tests.rs
+index c073f6181..1b9d43b53 100644
+--- a/crates/oak-app/src/dialogs/tests.rs
++++ b/crates/oak-app/src/dialogs/tests.rs
+@@ -3186,3 +3186,220 @@ async fn clip_audio_controls_preserve_untouched_effects_and_stage_only_edits(
+ 		})
+ 	);
+ }
++
++#[gpui_kit::test]
++async fn loudness_dialog_presets_true_peak_and_custom_transition(
++	cx: &mut gpui_kit::TestAppContext,
++) {
++	cx.update(|cx| {
++		gpui_kit::init(cx);
++		cx.init_colors();
++	});
++	let window = cx.open_window(gpui_kit::size(px(520.0), px(640.0)), |window, cx| {
++		LoudnessNormalizeContent::new(false, window, cx)
++	});
++	let content = window.root(cx).unwrap();
++	let mut visual = gpui_kit::VisualTestContext::from_window(window.into(), cx);
++
++	// Defaults: Streaming / YouTube (-14.0 LUFS, -1.0 dBFS True Peak).
++	visual.read(|cx| {
++		let dialog = content.read(cx);
++		assert_eq!(dialog.preset(cx), LoudnessPreset::Streaming);
++		assert_eq!(dialog.target_lufs(cx), -14.0);
++		assert!(dialog.true_peak_enabled(cx));
++		assert_eq!(dialog.max_true_peak_dbfs(cx), Some(-1.0));
++		assert_eq!(dialog.available_scopes(), &[LoudnessScope::Sequence]);
++		assert_eq!(dialog.scope(cx), LoudnessScope::Sequence);
++		assert_eq!(dialog.measurement(), MeasurementDisplay::NotMeasured);
++		assert_eq!(dialog.error(), None);
++	});
++
++	// Selecting standard presets updates LUFS and peak ceiling.
++	for (preset, expected_lufs, expected_peak) in [
++		(LoudnessPreset::Podcast, -16.0, -1.0),
++		(LoudnessPreset::BroadcastEbu, -23.0, -1.0),
++		(LoudnessPreset::BroadcastAtsc, -24.0, -2.0),
++	] {
++		visual.update(|_window, cx| {
++			content.update(cx, |dialog, cx| dialog.select_preset(preset, cx));
++		});
++		visual.read(|cx| {
++			let dialog = content.read(cx);
++			assert_eq!(dialog.preset(cx), preset);
++			assert_eq!(dialog.target_lufs(cx), expected_lufs);
++			assert_eq!(dialog.max_true_peak_dbfs(cx), Some(expected_peak));
++		});
++	}
++
++	// Manually editing Target LUFS switches the preset back to Custom.
++	visual.update(|window, cx| window.draw(cx).clear(cx));
++	let target_bounds = visual
++		.debug_bounds("loudness-target-lufs")
++		.expect("target LUFS spin box");
++	visual.simulate_click(target_bounds.center(), gpui_kit::Modifiers::none());
++	visual.simulate_keystrokes("up");
++	visual.read(|cx| {
++		let dialog = content.read(cx);
++		assert_eq!(dialog.preset(cx), LoudnessPreset::Custom);
++		assert!((dialog.target_lufs(cx) - (-23.5)).abs() < 1e-6);
++	});
++
++	// Re-selecting a preset restores its target and true-peak ceiling.
++	visual.update(|_window, cx| {
++		content.update(cx, |dialog, cx| {
++			dialog.select_preset(LoudnessPreset::Streaming, cx);
++		});
++	});
++	visual.read(|cx| {
++		let dialog = content.read(cx);
++		assert_eq!(dialog.preset(cx), LoudnessPreset::Streaming);
++		assert_eq!(dialog.target_lufs(cx), -14.0);
++		assert_eq!(dialog.max_true_peak_dbfs(cx), Some(-1.0));
++	});
++
++	// Manually stepping Max True Peak switches the preset back to Custom.
++	visual.update(|window, cx| window.draw(cx).clear(cx));
++	let peak_bounds = visual
++		.debug_bounds("loudness-max-true-peak")
++		.expect("max true peak spin box");
++	visual.simulate_click(peak_bounds.center(), gpui_kit::Modifiers::none());
++	visual.simulate_keystrokes("down");
++	visual.read(|cx| {
++		let dialog = content.read(cx);
++		assert_eq!(dialog.preset(cx), LoudnessPreset::Custom);
++		let peak = dialog.max_true_peak_dbfs(cx).expect("true peak enabled");
++		assert!((peak - (-1.1)).abs() < 1e-6);
++	});
++
++	// Re-selecting Streaming restores -1.0 dBFS before checkbox toggle test.
++	visual.update(|_window, cx| {
++		content.update(cx, |dialog, cx| {
++			dialog.select_preset(LoudnessPreset::Streaming, cx);
++		});
++	});
++
++	// Unchecking True Peak Limit produces None and switches preset to Custom.
++	visual.update(|window, cx| window.draw(cx).clear(cx));
++	let peak_check = visual
++		.debug_bounds("loudness-true-peak-enable")
++		.expect("true peak checkbox");
++	let check_click = gpui_kit::point(
++		peak_check.left() + px(8.0),
++		peak_check.top() + peak_check.size.height * 0.5,
++	);
++	visual.simulate_click(check_click, gpui_kit::Modifiers::none());
++	visual.read(|cx| {
++		let dialog = content.read(cx);
++		assert!(!dialog.true_peak_enabled(cx));
++		assert_eq!(dialog.max_true_peak_dbfs(cx), None);
++		assert_eq!(dialog.preset(cx), LoudnessPreset::Custom);
++	});
++
++	// Re-checking True Peak Limit restores Some(ceiling).
++	visual.update(|window, cx| window.draw(cx).clear(cx));
++	visual.simulate_click(check_click, gpui_kit::Modifiers::none());
++	visual.read(|cx| {
++		let dialog = content.read(cx);
++		assert!(dialog.true_peak_enabled(cx));
++		assert_eq!(dialog.max_true_peak_dbfs(cx), Some(-1.0));
++	});
++}
++
++#[gpui_kit::test]
++async fn loudness_dialog_scopes_measurement_and_error_states(cx: &mut gpui_kit::TestAppContext) {
++	cx.update(|cx| {
++		gpui_kit::init(cx);
++		cx.init_colors();
++	});
++
++	// Without a selected clip: only Sequence scope is exposed.
++	let no_clip_win = cx.open_window(gpui_kit::size(px(520.0), px(640.0)), |window, cx| {
++		LoudnessNormalizeContent::new(false, window, cx)
++	});
++	let no_clip_content = no_clip_win.root(cx).unwrap();
++	let mut no_clip_visual = gpui_kit::VisualTestContext::from_window(no_clip_win.into(), cx);
++	no_clip_visual.update(|window, cx| window.draw(cx).clear(cx));
++	assert!(no_clip_visual.debug_bounds("loudness-scope").is_none());
++	assert!(
++		no_clip_visual
++			.debug_bounds("loudness-scope-readonly")
++			.is_some()
++	);
++	no_clip_visual.update(|_window, cx| {
++		let switched = no_clip_content.update(cx, |dialog, cx| {
++			dialog.select_scope(LoudnessScope::SelectedClip, cx)
++		});
++		assert!(!switched);
++		assert_eq!(no_clip_content.read(cx).scope(cx), LoudnessScope::Sequence);
++	});
++
++	// With a selected clip: both scopes are offered, defaulting to Sequence.
++	let with_clip_win = cx.open_window(gpui_kit::size(px(520.0), px(640.0)), |window, cx| {
++		LoudnessNormalizeContent::new(true, window, cx)
++	});
++	let with_clip_content = with_clip_win.root(cx).unwrap();
++	let mut visual = gpui_kit::VisualTestContext::from_window(with_clip_win.into(), cx);
++	visual.update(|window, cx| window.draw(cx).clear(cx));
++	assert!(visual.debug_bounds("loudness-scope").is_some());
++	visual.read(|cx| {
++		let dialog = with_clip_content.read(cx);
++		assert_eq!(
++			dialog.available_scopes(),
++			&[LoudnessScope::Sequence, LoudnessScope::SelectedClip]
++		);
++		assert_eq!(dialog.scope(cx), LoudnessScope::Sequence);
++	});
++	visual.update(|_window, cx| {
++		let switched = with_clip_content.update(cx, |dialog, cx| {
++			dialog.select_scope(LoudnessScope::SelectedClip, cx)
++		});
++		assert!(switched);
++		assert_eq!(
++			with_clip_content.read(cx).scope(cx),
++			LoudnessScope::SelectedClip
++		);
++	});
++
++	// Finite measurement readout, silent/None readout, and error readout.
++	let sample = quercus_engine_rs::editor::LoudnessMeasurement {
++		integrated_lufs: -19.2,
++		peak_dbfs: -2.4,
++	};
++	visual.update(|_window, cx| {
++		with_clip_content.update(cx, |dialog, cx| dialog.set_measurement(Some(sample), cx));
++	});
++	visual.update(|window, cx| window.draw(cx).clear(cx));
++	assert!(visual.debug_bounds("loudness-measurement").is_some());
++	assert_eq!(
++		visual.read(|cx| with_clip_content.read(cx).measurement()),
++		MeasurementDisplay::Measured(sample)
++	);
++
++	visual.update(|_window, cx| {
++		with_clip_content.update(cx, |dialog, cx| {
++			dialog.set_measurement(
++				Some(quercus_engine_rs::editor::LoudnessMeasurement {
++					integrated_lufs: f64::NEG_INFINITY,
++					peak_dbfs: f64::NEG_INFINITY,
++				}),
++				cx,
++			);
++		});
++	});
++	assert_eq!(
++		visual.read(|cx| with_clip_content.read(cx).measurement()),
++		MeasurementDisplay::SilentOrUnavailable
++	);
++
++	visual.update(|_window, cx| {
++		with_clip_content.update(cx, |dialog, cx| {
++			dialog.set_error(Some("Clip cannot be normalized".into()), cx);
++		});
++	});
++	visual.update(|window, cx| window.draw(cx).clear(cx));
++	assert!(visual.debug_bounds("loudness-error").is_some());
++	assert_eq!(
++		visual.read(|cx| with_clip_content.read(cx).error().map(str::to_string)),
++		Some("Clip cannot be normalized".to_string())
++	);
++}
+diff --git a/crates/oak-app/src/oakui/engine.rs b/crates/oak-app/src/oakui/engine.rs
+index 58019c50d..695479cf1 100644
+--- a/crates/oak-app/src/oakui/engine.rs
++++ b/crates/oak-app/src/oakui/engine.rs
+@@ -1408,6 +1408,31 @@ pub trait AppEngine:
+ 		None
+ 	}
+ 
++	/// Normalizes the current sequence's master bus loudness toward
++	/// `target_lufs`, optionally capping gain so the predicted true peak stays
++	/// at or below `max_true_peak_dbfs`.
++	fn normalize_sequence_loudness(
++		&mut self,
++		_target_lufs: f64,
++		_max_true_peak_dbfs: Option<f64>,
++		_cx: &mut Context<Self>,
++	) -> Result<quercus_engine_rs::editor::LoudnessNormalization, String> {
++		Err("loudness normalization is not supported".into())
++	}
++
++	/// Normalizes a single clip's audio gain toward `target_lufs`, optionally
++	/// capping gain so the predicted true peak stays at or below
++	/// `max_true_peak_dbfs`.
++	fn normalize_clip_loudness(
++		&mut self,
++		_clip: u64,
++		_target_lufs: f64,
++		_max_true_peak_dbfs: Option<f64>,
++		_cx: &mut Context<Self>,
++	) -> Result<quercus_engine_rs::editor::LoudnessNormalization, String> {
++		Err("loudness normalization is not supported".into())
++	}
++
+ 	/// Reads the current sequence's master-bus effect chain.
+ 	fn audio_bus_effects(&self) -> Vec<quercus_engine_rs::editor::AudioBusEffect> {
+ 		Vec::new()
+diff --git a/crates/oak-app/src/oakui/mock.rs b/crates/oak-app/src/oakui/mock.rs
+index c8b4258eb..185c1cee5 100644
+--- a/crates/oak-app/src/oakui/mock.rs
++++ b/crates/oak-app/src/oakui/mock.rs
+@@ -611,6 +611,14 @@ pub struct MockEngine {
+ 	/// The demo multicam angle-frame cache: source → (playhead, image), so
+ 	/// a paused cell never regenerates its picture.
+ 	multicam_frames: Mutex<HashMap<i32, (i64, Arc<RenderImage>)>>,
++	/// Preset loudness measurement returned by `measure_loudness` and used to
++	/// synthesize normalization results in tests.
++	mock_loudness: Option<quercus_engine_rs::editor::LoudnessMeasurement>,
++	/// Optional injected failure for loudness normalization calls in tests.
++	mock_normalize_error: Option<String>,
++	/// Recorded loudness normalization calls: `(clip, target_lufs, max_true_peak_dbfs)`.
++	/// `clip` is `None` for sequence master-bus normalization.
++	loudness_normalizations: Vec<(Option<u64>, f64, Option<f64>)>,
+ }
+ 
+ impl MockEngine {
+@@ -673,6 +681,62 @@ impl MockEngine {
+ 		self.effect_param_ok = ok;
+ 	}
+ 
++	/// Sets the loudness measurement returned by [`AppEngine::measure_loudness`]
++	/// and used to compute mock normalization results.
++	pub fn set_mock_loudness(
++		&mut self,
++		measurement: Option<quercus_engine_rs::editor::LoudnessMeasurement>,
++	) {
++		self.mock_loudness = measurement;
++	}
++
++	/// Injects or clears an error returned by loudness normalization calls.
++	pub fn set_mock_normalize_error(&mut self, error: Option<String>) {
++		self.mock_normalize_error = error;
++	}
++
++	/// Recorded loudness normalization calls: `(clip, target_lufs, max_true_peak_dbfs)`.
++	/// `clip` is `None` for sequence master-bus normalization.
++	pub fn loudness_normalizations(&self) -> &[(Option<u64>, f64, Option<f64>)] {
++		&self.loudness_normalizations
++	}
++
++	fn mock_normalize_result(
++		&self,
++		target_lufs: f64,
++		max_true_peak_dbfs: Option<f64>,
++	) -> Result<quercus_engine_rs::editor::LoudnessNormalization, String> {
++		if let Some(err) = &self.mock_normalize_error {
++			return Err(err.clone());
++		}
++		if !target_lufs.is_finite() || max_true_peak_dbfs.is_some_and(|c| !c.is_finite()) {
++			return Err("Invalid loudness normalization target".into());
++		}
++		let measured = self.mock_loudness.ok_or_else(|| {
++			"Could not normalize loudness (audio is silent or unmeasurable)".to_string()
++		})?;
++		if !measured.integrated_lufs.is_finite() || !measured.peak_dbfs.is_finite() {
++			return Err("Could not normalize loudness (audio is silent)".to_string());
++		}
++		let raw_gain_db = target_lufs - measured.integrated_lufs;
++		let (gain_db, peak_clamped) = match max_true_peak_dbfs {
++			Some(ceiling) if measured.peak_dbfs + raw_gain_db > ceiling => {
++				(ceiling - measured.peak_dbfs, true)
++			}
++			_ => (raw_gain_db, false),
++		};
++		let linear_gain = 10.0_f64.powf(gain_db / 20.0);
++		let applied = gain_db.abs() > 1e-6;
++		Ok(quercus_engine_rs::editor::LoudnessNormalization {
++			measured_lufs: measured.integrated_lufs,
++			measured_peak_dbfs: measured.peak_dbfs,
++			gain_db: if applied { gain_db } else { 0.0 },
++			linear_gain: if applied { linear_gain } else { 1.0 },
++			peak_clamped,
++			applied,
++		})
++	}
++
+ 	/// Registers a custom parameter list for `effect` in UI tests and seeds
+ 	/// any initial keyframe tracks attached to those parameters.
+ 	#[cfg(test)]
+@@ -1020,6 +1084,12 @@ impl MockEngine {
+ 			multicam_enabled: true,
+ 			multicam_source: 0,
+ 			multicam_frames: Mutex::new(HashMap::new()),
++			mock_loudness: Some(quercus_engine_rs::editor::LoudnessMeasurement {
++				integrated_lufs: -20.0,
++				peak_dbfs: -3.5,
++			}),
++			mock_normalize_error: None,
++			loudness_normalizations: Vec::new(),
+ 		};
+ 		// The demo graph is born connected: derive every port's `connected`
+ 		// flag from the edge list.
+@@ -3558,6 +3628,37 @@ impl AppEngine for MockEngine {
+ 		Ok(1)
+ 	}
+ 
++	fn measure_loudness(&mut self) -> Option<quercus_engine_rs::editor::LoudnessMeasurement> {
++		self.mock_loudness
++	}
++
++	fn normalize_sequence_loudness(
++		&mut self,
++		target_lufs: f64,
++		max_true_peak_dbfs: Option<f64>,
++		cx: &mut Context<Self>,
++	) -> Result<quercus_engine_rs::editor::LoudnessNormalization, String> {
++		let result = self.mock_normalize_result(target_lufs, max_true_peak_dbfs)?;
++		self.loudness_normalizations
++			.push((None, target_lufs, max_true_peak_dbfs));
++		cx.notify();
++		Ok(result)
++	}
++
++	fn normalize_clip_loudness(
++		&mut self,
++		clip: u64,
++		target_lufs: f64,
++		max_true_peak_dbfs: Option<f64>,
++		cx: &mut Context<Self>,
++	) -> Result<quercus_engine_rs::editor::LoudnessNormalization, String> {
++		let result = self.mock_normalize_result(target_lufs, max_true_peak_dbfs)?;
++		self.loudness_normalizations
++			.push((Some(clip), target_lufs, max_true_peak_dbfs));
++		cx.notify();
++		Ok(result)
++	}
++
+ 	fn backend_name(&self) -> &'static str {
+ 		"mock"
+ 	}
+diff --git a/crates/oak-app/src/oakui/mock/tests.rs b/crates/oak-app/src/oakui/mock/tests.rs
+index 719846cd9..85f3531a4 100644
+--- a/crates/oak-app/src/oakui/mock/tests.rs
++++ b/crates/oak-app/src/oakui/mock/tests.rs
+@@ -1497,3 +1497,51 @@ async fn drop_add_and_legacy_export_paths(cx: &mut TestAppContext) {
+ 		});
+ 	});
+ }
++
++#[gpui_kit::test]
++async fn mock_engine_loudness_measure_normalize_and_error_injection(cx: &mut TestAppContext) {
++	cx.update(|app| {
++		let engine = demo_engine(app);
++		engine.update(app, |e, cx| {
++			let initial = e.measure_loudness().expect("default mock measurement");
++			assert_eq!(initial.integrated_lufs, -20.0);
++			assert_eq!(initial.peak_dbfs, -3.5);
++
++			// True-peak ceiling clamps the boost from +10 dB down to +2.5 dB.
++			let seq_res = e
++				.normalize_sequence_loudness(-10.0, Some(-1.0), cx)
++				.unwrap();
++			assert!(seq_res.applied);
++			assert!(seq_res.peak_clamped);
++			assert!((seq_res.gain_db - 2.5).abs() < 1e-6);
++
++			// Clip normalization records the clip id and None ceiling.
++			let clip_res = e.normalize_clip_loudness(42, -16.0, None, cx).unwrap();
++			assert!(clip_res.applied);
++			assert!(!clip_res.peak_clamped);
++			assert!((clip_res.gain_db - 4.0).abs() < 1e-6);
++
++			assert_eq!(
++				e.loudness_normalizations(),
++				&[(None, -10.0, Some(-1.0)), (Some(42), -16.0, None)]
++			);
++
++			// Injected error is returned without recording a normalization.
++			e.set_mock_normalize_error(Some("injected loudness error".into()));
++			let err = e.normalize_sequence_loudness(-14.0, Some(-1.0), cx);
++			assert_eq!(err.unwrap_err(), "injected loudness error");
++			assert_eq!(e.loudness_normalizations().len(), 2);
++
++			// Clearing the error and setting silence rejects normalization.
++			e.set_mock_normalize_error(None);
++			e.set_mock_loudness(Some(quercus_engine_rs::editor::LoudnessMeasurement {
++				integrated_lufs: f64::NEG_INFINITY,
++				peak_dbfs: f64::NEG_INFINITY,
++			}));
++			assert!(
++				e.normalize_clip_loudness(42, -14.0, Some(-1.0), cx)
++					.is_err()
++			);
++		});
++	});
++}
+diff --git a/crates/oak-app/src/oakui/real.rs b/crates/oak-app/src/oakui/real.rs
+index 2fe4a5480..370637e17 100644
+--- a/crates/oak-app/src/oakui/real.rs
++++ b/crates/oak-app/src/oakui/real.rs
+@@ -1678,6 +1678,17 @@ impl RealEngine {
+ 		graphops::sequence_time_base(project, self.sequence?)
+ 	}
+ 
++	/// Full time range `[0, sequence_length)` of the open sequence in seconds.
++	fn sequence_time_range(&self) -> Option<quercus_engine_rs::types::TimeRange> {
++		let (num, den) = self.time_base()?;
++		let frames = self.sequence_length().0 as f64;
++		let seconds = frames * num as f64 / den as f64;
++		Some(quercus_engine_rs::types::TimeRange::new(
++			quercus_engine_rs::types::Rational::new(0, 1),
++			quercus_engine_rs::types::Rational::from_f64(seconds),
++		))
++	}
++
+ 	/// The active sequence's frame duration `(num, den)` in seconds, falling
+ 	/// back to the engine frame rate when no sequence is open.
+ 	fn effective_time_base(&self) -> (i64, i64) {
+@@ -6560,16 +6571,72 @@ impl AppEngine for RealEngine {
+ 
+ 	fn measure_loudness(&mut self) -> Option<quercus_engine_rs::editor::LoudnessMeasurement> {
+ 		let session = self.editor_session()?;
+-		let frames = self.sequence_length().0 as f64;
+-		let (num, den) = self.time_base()?;
+-		let seconds = frames * num as f64 / den as f64;
+-		let range = quercus_engine_rs::types::TimeRange::new(
+-			quercus_engine_rs::types::Rational::new(0, 1),
+-			quercus_engine_rs::types::Rational::from_f64(seconds),
+-		);
++		let range = self.sequence_time_range()?;
+ 		session.measure_loudness(range)
+ 	}
+ 
++	fn normalize_sequence_loudness(
++		&mut self,
++		target_lufs: f64,
++		max_true_peak_dbfs: Option<f64>,
++		cx: &mut Context<Self>,
++	) -> Result<quercus_engine_rs::editor::LoudnessNormalization, String> {
++		let Some(session) = self.editor_session() else {
++			return Err("No project open".into());
++		};
++		let Some(range) = self.sequence_time_range() else {
++			return Err("No active sequence".into());
++		};
++		let result = session
++			.normalize_loudness(range, target_lufs, max_true_peak_dbfs)
++			.ok_or_else(|| {
++				"Could not normalize sequence loudness (audio may be silent or unmeasurable)"
++					.to_string()
++			})?;
++		if result.applied {
++			self.apply_edit(Ok(()), "normalize loudness", cx);
++		} else {
++			self.edit_error = None;
++			cx.notify();
++		}
++		Ok(result)
++	}
++
++	fn normalize_clip_loudness(
++		&mut self,
++		clip: u64,
++		target_lufs: f64,
++		max_true_peak_dbfs: Option<f64>,
++		cx: &mut Context<Self>,
++	) -> Result<quercus_engine_rs::editor::LoudnessNormalization, String> {
++		let Some(session) = self.editor_session() else {
++			return Err("No project open".into());
++		};
++		if self
++			.clip_block(ClipId(clip))
++			.is_some_and(|node| self.clip_track_locked(node))
++		{
++			return Err("Selected clip is on a locked track".into());
++		}
++		let result = session
++			.normalize_clip_loudness(
++				quercus_engine_rs::node::NodeId::from_raw(clip),
++				target_lufs,
++				max_true_peak_dbfs,
++			)
++			.ok_or_else(|| {
++				"Could not normalize clip loudness (clip may be silent, disabled, animated, or have non-linear audio effects)"
++					.to_string()
++			})?;
++		if result.applied {
++			self.apply_edit(Ok(()), "normalize clip loudness", cx);
++		} else {
++			self.edit_error = None;
++			cx.notify();
++		}
++		Ok(result)
++	}
++
+ 	fn audio_bus_effects(&self) -> Vec<quercus_engine_rs::editor::AudioBusEffect> {
+ 		let Some(session) = self.editor_session() else {
+ 			return Vec::new();
+@@ -11828,6 +11895,278 @@ mod session_smoke_tests {
+ 			assert!(e.audio_rx.lock().unwrap().try_recv().is_err());
+ 		});
+ 	}
++
++	fn write_pcm_sine_wav(path: &std::path::Path, frames: u32, amplitude: f32) {
++		const RATE: u32 = 48_000;
++		let mut pcm = Vec::with_capacity(frames as usize * 4);
++		let phase_step = 440.0 * std::f32::consts::TAU / RATE as f32;
++		for i in 0..frames {
++			let raw = (i as f32 * phase_step).sin() * amplitude;
++			let scaled = raw * i16::MAX as f32;
++			let sample = scaled as i16;
++			pcm.extend_from_slice(&sample.to_le_bytes());
++			pcm.extend_from_slice(&sample.to_le_bytes());
++		}
++		let mut wav = Vec::new();
++		wav.extend_from_slice(b"RIFF");
++		wav.extend_from_slice(&(36 + pcm.len() as u32).to_le_bytes());
++		wav.extend_from_slice(b"WAVEfmt ");
++		wav.extend_from_slice(&16u32.to_le_bytes());
++		wav.extend_from_slice(&1u16.to_le_bytes());
++		wav.extend_from_slice(&2u16.to_le_bytes());
++		wav.extend_from_slice(&RATE.to_le_bytes());
++		wav.extend_from_slice(&(RATE * 4).to_le_bytes());
++		wav.extend_from_slice(&4u16.to_le_bytes());
++		wav.extend_from_slice(&16u16.to_le_bytes());
++		wav.extend_from_slice(b"data");
++		wav.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
++		wav.extend_from_slice(&pcm);
++		std::fs::write(path, wav).expect("write stereo WAV");
++	}
++
++	#[gpui_kit::test]
++	async fn real_engine_normalize_sequence_loudness_clamps_peak_and_round_trips_undo_redo(
++		cx: &mut TestAppContext,
++	) {
++		struct UndoClearGuard;
++		impl Drop for UndoClearGuard {
++			fn drop(&mut self) {
++				quercus_engine_rs::node::undo_clear();
++			}
++		}
++
++		let _lock = crate::oakui::graphops::test_lock();
++		let _media = media_lock();
++		let _undo_guard = UndoClearGuard;
++		let dir = tempfile::tempdir().unwrap();
++		let tone = dir.path().join("norm_seq.wav");
++		// 1 second of 440 Hz stereo sine at amplitude 0.25 (~ -12 dBFS peak, ~ -15 LUFS).
++		write_pcm_sine_wav(&tone, 48_000, 0.25);
++
++		let engine = cx.update(|cx| {
++			gpui_kit::init(cx);
++			cx.init_colors();
++			cx.new(RealEngine::create)
++		});
++		cx.update(|app| {
++			engine.update(app, |e, cx| {
++				e.new_project(cx);
++				e.import_footage(tone, cx).unwrap();
++				let sound = e
++					.roots()
++					.into_iter()
++					.find(|item| item.name.as_ref() == "norm_seq.wav")
++					.expect("imported audio footage")
++					.id;
++				e.drop_footage(sound, TrackKind::Audio, 0, Frame::ZERO, cx);
++
++				let measured = e.measure_loudness().expect("measurable audio");
++				assert!(measured.integrated_lufs.is_finite());
++				assert!(measured.peak_dbfs.is_finite());
++
++				let before_bus = e.audio_bus_effects();
++				let before_history = e.history_index();
++
++				// Target much louder than peak ceiling allows so true-peak protection engages.
++				let target_lufs = measured.integrated_lufs + 8.0;
++				let peak_ceiling = measured.peak_dbfs + 2.0;
++				let res = e
++					.normalize_sequence_loudness(target_lufs, Some(peak_ceiling), cx)
++					.expect("sequence loudness normalization succeeds");
++				assert!(res.applied);
++				assert!(res.peak_clamped);
++				assert!((res.gain_db - 2.0).abs() < 0.25);
++				assert_eq!(e.history_index(), before_history + 1);
++
++				let after_bus = e.audio_bus_effects();
++				assert_eq!(after_bus.len(), before_bus.len() + 1);
++				let last = after_bus.last().expect("trailing master-bus Volume");
++				assert_eq!(last.type_id, "org.olivevideoeditor.Olive.volume");
++				assert!(last.enabled);
++				let vol = last
++					.params
++					.iter()
++					.find(|(k, _)| k == "volume_in")
++					.map(|(_, v)| *v)
++					.expect("volume_in param");
++				assert!((vol - res.linear_gain).abs() < 1e-3);
++
++				e.undo(cx);
++				assert_eq!(e.audio_bus_effects(), before_bus);
++				assert_eq!(e.history_index(), before_history);
++
++				e.redo(cx);
++				assert_eq!(e.audio_bus_effects(), after_bus);
++				assert_eq!(e.history_index(), before_history + 1);
++
++				e.close_project(cx);
++			});
++		});
++	}
++
++	#[gpui_kit::test]
++	async fn real_engine_normalize_clip_loudness_adjusts_gain_and_round_trips_undo_redo(
++		cx: &mut TestAppContext,
++	) {
++		struct UndoClearGuard;
++		impl Drop for UndoClearGuard {
++			fn drop(&mut self) {
++				quercus_engine_rs::node::undo_clear();
++			}
++		}
++
++		let _lock = crate::oakui::graphops::test_lock();
++		let _media = media_lock();
++		let _undo_guard = UndoClearGuard;
++		let dir = tempfile::tempdir().unwrap();
++		let tone = dir.path().join("norm_clip.wav");
++		write_pcm_sine_wav(&tone, 48_000, 0.15);
++
++		let engine = cx.update(|cx| {
++			gpui_kit::init(cx);
++			cx.init_colors();
++			cx.new(RealEngine::create)
++		});
++		cx.update(|app| {
++			engine.update(app, |e, cx| {
++				e.new_project(cx);
++				e.import_footage(tone, cx).unwrap();
++				let sound = e
++					.roots()
++					.into_iter()
++					.find(|item| item.name.as_ref() == "norm_clip.wav")
++					.expect("imported audio footage")
++					.id;
++				e.drop_footage(sound, TrackKind::Audio, 0, Frame::ZERO, cx);
++
++				let clip = e
++					.tracks
++					.iter()
++					.filter(|t| t.kind == TrackKind::Audio)
++					.flat_map(|t| t.clips.iter())
++					.next()
++					.expect("audio clip")
++					.id
++					.0;
++				let before_clip = e.clip_audio(clip).expect("initial clip audio");
++				assert_eq!(before_clip.gain, 1.0);
++				let before_history = e.history_index();
++
++				let res = e
++					.normalize_clip_loudness(clip, -14.0, Some(-1.0), cx)
++					.expect("clip loudness normalization succeeds");
++				assert!(res.applied);
++				assert!(res.gain_db > 0.0);
++				assert_eq!(e.history_index(), before_history + 1);
++
++				let after_clip = e.clip_audio(clip).expect("normalized clip audio");
++				assert!((after_clip.gain - res.linear_gain).abs() < 1e-3);
++				assert!(after_clip.gain > 1.0);
++
++				e.undo(cx);
++				assert_eq!(e.clip_audio(clip), Some(before_clip));
++				assert_eq!(e.history_index(), before_history);
++
++				e.redo(cx);
++				assert_eq!(e.clip_audio(clip), Some(after_clip));
++				assert_eq!(e.history_index(), before_history + 1);
++
++				e.close_project(cx);
++			});
++		});
++	}
++
++	#[gpui_kit::test]
++	async fn real_engine_normalize_loudness_rejects_silent_and_nonlinear_clips(
++		cx: &mut TestAppContext,
++	) {
++		struct UndoClearGuard;
++		impl Drop for UndoClearGuard {
++			fn drop(&mut self) {
++				quercus_engine_rs::node::undo_clear();
++			}
++		}
++
++		let _lock = crate::oakui::graphops::test_lock();
++		let _media = media_lock();
++		let _undo_guard = UndoClearGuard;
++		let dir = tempfile::tempdir().unwrap();
++		let silent = dir.path().join("silent.wav");
++		let audible = dir.path().join("audible.wav");
++		write_pcm_sine_wav(&silent, 48_000, 0.0);
++		write_pcm_sine_wav(&audible, 48_000, 0.25);
++
++		let engine = cx.update(|cx| {
++			gpui_kit::init(cx);
++			cx.init_colors();
++			cx.new(RealEngine::create)
++		});
++		cx.update(|app| {
++			engine.update(app, |e, cx| {
++				// Case 1: silent sequence and silent clip are rejected without pushing undo.
++				e.new_project(cx);
++				e.import_footage(silent, cx).unwrap();
++				let silent_id = e
++					.roots()
++					.into_iter()
++					.find(|item| item.name.as_ref() == "silent.wav")
++					.expect("silent footage")
++					.id;
++				e.drop_footage(silent_id, TrackKind::Audio, 0, Frame::ZERO, cx);
++				let silent_clip = e
++					.tracks
++					.iter()
++					.filter(|t| t.kind == TrackKind::Audio)
++					.flat_map(|t| t.clips.iter())
++					.next()
++					.expect("silent audio clip")
++					.id
++					.0;
++				let history_before_silent = e.history_index();
++				assert!(
++					e.normalize_sequence_loudness(-14.0, Some(-1.0), cx)
++						.is_err()
++				);
++				assert!(
++					e.normalize_clip_loudness(silent_clip, -14.0, Some(-1.0), cx)
++						.is_err()
++				);
++				assert_eq!(e.history_index(), history_before_silent);
++
++				// Case 2: clip with an enabled non-linear audio effect (Compressor) is rejected.
++				e.new_project(cx);
++				e.import_footage(audible, cx).unwrap();
++				let audible_id = e
++					.roots()
++					.into_iter()
++					.find(|item| item.name.as_ref() == "audible.wav")
++					.expect("audible footage")
++					.id;
++				e.drop_footage(audible_id, TrackKind::Audio, 0, Frame::ZERO, cx);
++				let clip = e
++					.tracks
++					.iter()
++					.filter(|t| t.kind == TrackKind::Audio)
++					.flat_map(|t| t.clips.iter())
++					.next()
++					.expect("audible audio clip")
++					.id
++					.0;
++				e.add_clip_audio_effect(&[clip], "org.olivevideoeditor.Olive.compressor", cx)
++					.unwrap();
++				let before_clip = e.clip_audio(clip).unwrap();
++				let before_history = e.history_index();
++				assert!(
++					e.normalize_clip_loudness(clip, -14.0, Some(-1.0), cx)
++						.is_err()
++				);
++				assert_eq!(e.clip_audio(clip), Some(before_clip));
++				assert_eq!(e.history_index(), before_history);
++
++				e.close_project(cx);
++			});
++		});
++	}
+ }
+ 
+ #[cfg(test)]
+diff --git a/crates/oak-app/src/panels/status_bar.rs b/crates/oak-app/src/panels/status_bar.rs
+index 1e1413703..c6dca579c 100644
+--- a/crates/oak-app/src/panels/status_bar.rs
++++ b/crates/oak-app/src/panels/status_bar.rs
+@@ -32,6 +32,7 @@ use crate::oakui::timecode::{format_duration, format_fps, format_resolution, for
+ /// The global status bar.
+ pub struct StatusBar<E: AppEngine> {
+ 	pub(crate) export_error: Option<String>,
++	pub(crate) status_notice: Option<String>,
+ 	engine: Entity<E>,
+ 	program_clock: Entity<E::Clock>,
+ }
+@@ -45,6 +46,7 @@ impl<E: AppEngine> StatusBar<E> {
+ 	) -> Self {
+ 		Self {
+ 			export_error: None,
++			status_notice: None,
+ 			engine,
+ 			program_clock,
+ 		}
+@@ -109,6 +111,8 @@ impl<E: AppEngine> Render for StatusBar<E> {
+ 					.px_2()
+ 					.text_color(gpui_kit::rgb(0xef7575))
+ 					.child(err.clone())
++			} else if let Some(notice) = &self.status_notice {
++				segment(&colors, notice.clone())
+ 			} else {
+ 				segment(&colors, crate::i18n::tr("status.ready").into())
+ 			})

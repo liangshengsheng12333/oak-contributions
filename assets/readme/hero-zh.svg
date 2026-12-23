@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="420" viewBox="0 0 1200 420" role="img" aria-labelledby="hero-zh-title hero-zh-desc">
   <title id="hero-zh-title">Oak Video Editor 与 Quercus Engine 开源贡献与工程补丁归档</title>
-  <desc id="hero-zh-desc">展示参与 Oak Video Editor 应用层与 Quercus Engine 底层引擎的 26 项跨仓工程 PR（26 项已合入、0 项在审）、+36,614 / -3,349 代码变更、10 项音频路线图提案与 13 个 PR / 32 次社区 Code Review，右侧呈现项目原生示波器波形、dBFS 电平表、OFX 关键帧曲线、音轨 Solo 时间轴与 LUFS / CI 遥测条。</desc>
+  <desc id="hero-zh-desc">展示参与 Oak Video Editor 应用层、Quercus Engine 底层引擎与 Oak Website 官网服务的 35 项跨仓工程 PR（27 项已合入、8 项在审）、+48,531 / -3,694 代码变更、10 项音频路线图提案与 14 个 PR / 33 次社区 Code Review，右侧呈现项目原生示波器波形、dBFS 电平表、OFX 关键帧曲线、音轨 Solo 时间轴与 LUFS / CI 遥测条。</desc>
 
   <defs>
     <linearGradient id="scope-fill" x1="0" y1="0" x2="0" y2="1">
@@ -50,7 +50,7 @@
     <text x="0" y="78" fill="#EEF3EF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="48" font-weight="700" letter-spacing="-0.8">Oak &amp; Quercus</text>
     <text x="0" y="120" fill="#6FA868" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="29" font-weight="600">开源贡献与工程补丁归档</text>
 
-    <text x="0" y="156" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="18.5">横跨 GPUI 应用与 Rust 非编引擎的 26 项跨仓工程交付</text>
+    <text x="0" y="156" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="18.5">横跨 GPUI 应用、Rust 非编引擎与 Go 官网的 35 项跨仓交付</text>
 
     <!-- 5 engineering track tags -->
     <g transform="translate(0 174)">
@@ -74,14 +74,14 @@
     <g transform="translate(0 216)">
       <!-- Card 1: Total PRs -->
       <rect x="0" y="0" width="294" height="60" rx="10" fill="#151C18" stroke="#26332B" stroke-width="1.2"/>
-      <text x="14" y="27" fill="#6FA868" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="22" font-weight="700">26</text>
+      <text x="14" y="27" fill="#6FA868" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="22" font-weight="700">35</text>
       <text x="52" y="26" fill="#EEF3EF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="15" font-weight="600">项有效 PR</text>
-      <text x="14" y="48" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5">26 项已合入 · 0 项在审</text>
+      <text x="14" y="48" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5">27 项已合入 · 8 项在审</text>
 
       <!-- Card 2: Lines Changed -->
       <rect x="306" y="0" width="318" height="60" rx="10" fill="#151C18" stroke="#26332B" stroke-width="1.2"/>
-      <text x="320" y="27" fill="#3EC9A7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="19.5" font-weight="700">+36,614 / -3,349</text>
-      <text x="320" y="48" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5">26 项已全数合入主干</text>
+      <text x="320" y="27" fill="#3EC9A7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="19.5" font-weight="700">+48,531 / -3,694</text>
+      <text x="320" y="48" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5">已合入 +37,221 · 在审 +11,310</text>
 
       <!-- Card 3: Audio Roadmap Issues -->
       <rect x="0" y="70" width="294" height="60" rx="10" fill="#151C18" stroke="#26332B" stroke-width="1.2"/>
@@ -91,8 +91,8 @@
 
       <!-- Card 4: Community Code Review -->
       <rect x="306" y="70" width="318" height="60" rx="10" fill="#151C18" stroke="#26332B" stroke-width="1.2"/>
-      <text x="320" y="97" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18.5" font-weight="700">13 PRs · 32 Reviews</text>
-      <text x="320" y="118" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5">社区代码审查 · 13 已合入 · 0 在审</text>
+      <text x="320" y="97" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18.5" font-weight="700">14 PRs · 33 Reviews</text>
+      <text x="320" y="118" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5">社区代码审查 · 13 已合入 · 1 在审</text>
     </g>
   </g>
 

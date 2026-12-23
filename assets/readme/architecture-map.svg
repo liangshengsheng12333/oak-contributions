@@ -1,31 +1,30 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="928" viewBox="0 0 1200 928" role="img" aria-labelledby="arch-title arch-desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1162" viewBox="0 0 1200 1162" role="img" aria-labelledby="arch-title arch-desc">
   <title id="arch-title">Cross-Repo Engineering Contribution Map</title>
-  <desc id="arch-desc">Architecture map showing how 26 PRs (26 merged, 0 open) connect Oak Video Editor GPUI panels, AI tools, and CI workflows with Quercus Engine Rust SDK, C ABI, FFmpeg, OpenFX, and audio DSP across five cross-repo engineering tracks: Video Scopes, Export Rate Control, OFX Keyframes and Hardening, Pro Audio and AI Levels, and Cross-Repo CI and AI Review.</desc>
+  <desc id="arch-desc">Architecture map showing all 35 PRs (27 merged, 8 open) across six tracks connecting Oak Video Editor GPUI panels, AI tools, CI workflows, Oak Website Go service, and Quercus Engine Rust SDK, C ABI, FFmpeg, OpenFX, and audio DSP.</desc>
 
   <!-- Canvas -->
-  <rect x="0" y="0" width="1200" height="928" rx="24" fill="#0E1210"/>
-  <rect x="0.75" y="0.75" width="1198.5" height="926.5" rx="23.25" fill="none" stroke="#26332B" stroke-width="1.5"/>
+  <rect x="0" y="0" width="1200" height="1162" rx="24" fill="#0E1210"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="1160.5" rx="23.25" fill="none" stroke="#26332B" stroke-width="1.5"/>
 
   <!-- Header -->
   <g transform="translate(44 30)">
     <text x="0" y="24" fill="#EEF3EF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="26" font-weight="700">Cross-Repo Contribution Map</text>
-    <text x="418" y="23" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15.5">oak / oak-editor  ⇄  quercus-engine</text>
+    <text x="380" y="23" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14.5">oak-editor · oak-website ⇄ quercus-engine</text>
 
     <!-- Legend -->
     <circle cx="808" cy="17" r="5.5" fill="#6FA868"/>
-    <text x="820" y="23" fill="#C4D1C8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15.5">26 Merged</text>
+    <text x="820" y="23" fill="#C4D1C8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15.5">27 Merged</text>
     <circle cx="934" cy="17" r="5.5" fill="#E5A93B"/>
-    <text x="946" y="23" fill="#C4D1C8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15.5">0 Open</text>
+    <text x="946" y="23" fill="#C4D1C8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15.5">8 Open</text>
 
     <rect x="1022" y="4" width="90" height="26" rx="13" fill="#15221B" stroke="#2E4D3C" stroke-width="1.2"/>
-    <text x="1067" y="21.5" text-anchor="middle" fill="#8CE0B9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="700">26 PRs</text>
+    <text x="1067" y="21.5" text-anchor="middle" fill="#8CE0B9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="700">35 PRs</text>
   </g>
 
   <!-- ===================================================================== -->
   <!-- BAND 1: Tracks 01, 02, 03 (Scopes, Export Rate Control, OFX)          -->
   <!-- ===================================================================== -->
   <g id="band-core-media" transform="translate(44 76)">
-    <!-- Track Headers -->
     <text x="16" y="14" fill="#3EC9A7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14.5" font-weight="700">01 · VIDEO SCOPES / 视频示波器</text>
     <text x="381" y="14" fill="#6FA868" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14.5" font-weight="700">02 · EXPORT RATE CONTROL / 导出码控</text>
     <text x="746" y="14" fill="#E5A93B" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14.5" font-weight="700">03 · OFX KEYFRAMES / 关键帧与修复</text>
@@ -75,13 +74,11 @@
       <rect x="0" y="0" width="1112" height="28" rx="8" fill="#17231C" stroke="#365040" stroke-width="1.2"/>
       <text x="16" y="19" fill="#8CE0B9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5">BRIDGE BUS · quercus-engine-rs SDK · C ABI · Cross-Process IPC</text>
 
-      <!-- Col 2 connector (center x=556) -->
       <line x1="556" y1="-12" x2="556" y2="0" stroke="#6FA868" stroke-width="2.2"/>
       <line x1="556" y1="28" x2="556" y2="40" stroke="#6FA868" stroke-width="2.2"/>
       <circle cx="556" cy="-12" r="3.8" fill="#6FA868"/>
       <circle cx="556" cy="40" r="3.8" fill="#6FA868"/>
 
-      <!-- Col 3 connector (center x=921) -->
       <line x1="921" y1="-12" x2="921" y2="0" stroke="#E5A93B" stroke-width="2.2"/>
       <line x1="921" y1="28" x2="921" y2="40" stroke="#E5A93B" stroke-width="2.2"/>
       <circle cx="921" cy="-12" r="3.8" fill="#E5A93B"/>
@@ -92,14 +89,12 @@
     <rect x="0" y="218" width="1112" height="124" rx="14" fill="#131A16" stroke="#26332B" stroke-width="1.2"/>
     <text x="16" y="239" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14">CORE ENGINE LAYER · quercus-engine (Rust / FFmpeg / OpenFX / C ABI)</text>
 
-    <!-- Col 1 Engine Placeholder -->
     <g transform="translate(16 248)">
       <rect x="0" y="0" width="350" height="82" rx="10" fill="#0E1310" stroke="#222E27" stroke-width="1.2" stroke-dasharray="5 5"/>
       <text x="16" y="34" fill="#7C8E82" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14">App-only pipeline track · 应用层闭环</text>
       <text x="16" y="60" fill="#637469" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5">oak-app::scopes · 0-copy Arc&lt;[f32]&gt;</text>
     </g>
 
-    <!-- Col 2 Engine Card -->
     <g transform="translate(381 248)">
       <rect x="0" y="0" width="350" height="82" rx="10" fill="#0B0F0D" stroke="#24352C" stroke-width="1.2"/>
       <circle cx="16" cy="24" r="4.5" fill="#6FA868"/>
@@ -108,7 +103,6 @@
       <text x="16" y="59" fill="#9CB0A3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">8 软硬编码器 CRF/CQP (x264/NVENC/QSV/VT)</text>
     </g>
 
-    <!-- Col 3 Engine Card -->
     <g transform="translate(746 248)">
       <rect x="0" y="0" width="350" height="82" rx="10" fill="#0B0F0D" stroke="#24352C" stroke-width="1.2"/>
       <circle cx="16" cy="24" r="4.5" fill="#6FA868"/>
@@ -124,75 +118,87 @@
   <!-- ===================================================================== -->
   <!-- BAND 2: Tracks 04 & 05 (Pro Audio & AI Levels, Cross-Repo CI/Review)  -->
   <!-- ===================================================================== -->
-  <g id="band-audio-ci" transform="translate(44 442)">
-    <!-- Track Headers -->
-    <text x="16" y="14" fill="#3EC9A7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14.5" font-weight="700">04 · PRO AUDIO &amp; AI LEVELS / 专业音频与 AI 电平</text>
-    <text x="640" y="14" fill="#7AA2F7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14.5" font-weight="700">05 · CROSS-REPO CI &amp; AI REVIEW / 跨仓 CI 与 AI 审查</text>
+  <g id="band-audio-ci" transform="translate(44 440)">
+    <text x="16" y="14" fill="#3EC9A7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14.5" font-weight="700">04 · PRO AUDIO, 5.1, SUBMIX &amp; AI LEVELS / 专业音频与 AI 电平</text>
+    <text x="640" y="14" fill="#7AA2F7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14.5" font-weight="700">05 · CROSS-REPO CI &amp; TOOLING / 跨仓 CI 与工具仓</text>
 
     <!-- Upper Swimlane: App / AI / CI Workflows -->
-    <rect x="0" y="24" width="1112" height="162" rx="14" fill="#131A16" stroke="#26332B" stroke-width="1.2"/>
+    <rect x="0" y="24" width="1112" height="202" rx="14" fill="#131A16" stroke="#26332B" stroke-width="1.2"/>
     <text x="16" y="45" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14">APP · AI TOOLS · CI WORKFLOWS · oak / oak-editor</text>
 
-    <!-- Col 4 App Card: Pro Audio & AI Levels (2x2 internal grid) -->
+    <!-- Col 4 App Card: 7 Pro Audio & AI PRs (4 Merged + 3 Open) -->
     <g transform="translate(16 54)">
-      <rect x="0" y="0" width="608" height="120" rx="10" fill="#0B0F0D" stroke="#24352C" stroke-width="1.2"/>
-      <line x1="304" y1="10" x2="304" y2="110" stroke="#1C2821" stroke-width="1"/>
-      <line x1="12" y1="60" x2="596" y2="60" stroke="#1C2821" stroke-width="1"/>
+      <rect x="0" y="0" width="608" height="160" rx="10" fill="#0B0F0D" stroke="#24352C" stroke-width="1.2"/>
+      <line x1="304" y1="10" x2="304" y2="118" stroke="#1C2821" stroke-width="1"/>
+      <line x1="12" y1="40" x2="596" y2="40" stroke="#1C2821" stroke-width="1"/>
+      <line x1="12" y1="80" x2="596" y2="80" stroke="#1C2821" stroke-width="1"/>
+      <line x1="12" y1="120" x2="596" y2="120" stroke="#1C2821" stroke-width="1"/>
 
-      <!-- Q1: oak#102 -->
-      <circle cx="16" cy="21" r="4.5" fill="#6FA868"/>
-      <text x="28" y="26" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">oak#102</text>
-      <text x="98" y="26" fill="#EEF3EF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="600">dBFS 电平表 &amp; 削波峰值</text>
-      <text x="28" y="47" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5">优先级防重叠刻度 · dBFS 数学工具</text>
+      <!-- Row 1 -->
+      <circle cx="16" cy="20" r="4.5" fill="#6FA868"/>
+      <text x="28" y="25" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">oak#102</text>
+      <text x="98" y="25" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">dBFS 电平表 &amp; 削波峰值</text>
 
-      <!-- Q2: editor#3 -->
-      <circle cx="320" cy="21" r="4.5" fill="#6FA868"/>
-      <text x="332" y="26" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">editor#3</text>
-      <text x="410" y="26" fill="#EEF3EF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="600">时间轴 Solo &amp; 8-Locale</text>
-      <text x="332" y="47" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5">Solo 静音视觉反馈 · 音频节点翻译</text>
+      <circle cx="320" cy="20" r="4.5" fill="#6FA868"/>
+      <text x="332" y="25" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">editor#3</text>
+      <text x="410" y="25" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">时间轴 Solo &amp; 8-Locale</text>
 
-      <!-- Q3: editor#4 -->
-      <circle cx="16" cy="81" r="4.5" fill="#6FA868"/>
-      <text x="28" y="86" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">editor#4</text>
-      <text x="106" y="86" fill="#EEF3EF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="600">主总线效果链编辑器</text>
-      <text x="28" y="107" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5">原子撤销回滚 · 未改动/旁路保护</text>
+      <!-- Row 2 -->
+      <circle cx="16" cy="60" r="4.5" fill="#6FA868"/>
+      <text x="28" y="65" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">editor#4</text>
+      <text x="106" y="65" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">主总线效果链事务编辑器</text>
 
-      <!-- Q4: editor#29 -->
-      <circle cx="320" cy="81" r="4.5" fill="#6FA868"/>
-      <text x="330" y="86" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="600">editor#29</text>
-      <text x="410" y="86" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.2" font-weight="600">render.get_audio_levels</text>
-      <text x="330" y="107" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5">10s 有界流式分块 · 真实引擎 E2E</text>
+      <circle cx="320" cy="60" r="4.5" fill="#6FA868"/>
+      <text x="332" y="65" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="600">editor#29</text>
+      <text x="412" y="65" fill="#C4D1C8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.2">render.get_audio_levels</text>
+
+      <!-- Row 3 (Open) -->
+      <circle cx="16" cy="100" r="4.5" fill="#E5A93B"/>
+      <text x="28" y="105" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">editor#63</text>
+      <text x="114" y="105" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">Ducking 显式侧链音轨 UI</text>
+
+      <circle cx="320" cy="100" r="4.5" fill="#E5A93B"/>
+      <text x="332" y="105" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">editor#64</text>
+      <text x="418" y="105" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">目标 LUFS / 真峰值归一化 UI</text>
+
+      <!-- Row 4 Full Width (Open) -->
+      <circle cx="16" cy="140" r="4.5" fill="#E5A93B"/>
+      <text x="28" y="145" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">editor#65</text>
+      <text x="114" y="145" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">音轨级音频效果链弹窗 &amp; 音轨 Ducking 侧链路由（多轨草稿原子提交 · 双入口 · 8-Locale）</text>
     </g>
 
     <!-- Col 5 App CI Card -->
     <g transform="translate(640 54)">
-      <rect x="0" y="0" width="456" height="120" rx="10" fill="#0B0F0D" stroke="#24352C" stroke-width="1.2"/>
+      <rect x="0" y="0" width="456" height="160" rx="10" fill="#0B0F0D" stroke="#24352C" stroke-width="1.2"/>
 
-      <circle cx="16" cy="25" r="4.5" fill="#6FA868"/>
-      <text x="28" y="30" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">editor#5</text>
-      <text x="102" y="30" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5">并行 pr-preflight · SDK 边界 / 增量 fmt / submodule</text>
+      <circle cx="16" cy="24" r="4.5" fill="#6FA868"/>
+      <text x="28" y="29" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">editor#5</text>
+      <text x="102" y="29" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5">并行 pr-preflight · SDK 边界 / 增量 fmt / submodule</text>
 
-      <circle cx="16" cy="61" r="4.5" fill="#6FA868"/>
-      <text x="28" y="66" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">editor#6</text>
-      <text x="104" y="66" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">两阶段鉴权 Kimi AI Review · main-only / 防 pwn</text>
+      <circle cx="16" cy="60" r="4.5" fill="#6FA868"/>
+      <text x="28" y="65" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">editor#6</text>
+      <text x="104" y="65" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">两阶段鉴权 Kimi AI Review · main-only / 防 pwn</text>
 
-      <circle cx="16" cy="97" r="4.5" fill="#6FA868"/>
-      <text x="28" y="102" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">editor#25</text>
-      <text x="112" y="102" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">SSE 流式防超时 · reasoning 剥离 · 计费审计</text>
+      <circle cx="16" cy="96" r="4.5" fill="#6FA868"/>
+      <text x="28" y="101" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">editor#25</text>
+      <text x="112" y="101" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">SSE 流式防超时 · reasoning 剥离 · 计费审计</text>
+
+      <line x1="14" y1="118" x2="442" y2="118" stroke="#1C2821" stroke-width="1"/>
+      <rect x="14" y="128" width="110" height="20" rx="10" fill="#151C29" stroke="#344B73" stroke-width="1"/>
+      <text x="69" y="142" text-anchor="middle" fill="#7AA2F7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="600">oak-pr-review</text>
+      <text x="134" y="142" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5">组织配套仓 · 定制 PR 审查与推送前 CI 门禁 Skill</text>
     </g>
 
     <!-- Bridge Bus 2 -->
-    <g transform="translate(0 198)">
+    <g transform="translate(0 238)">
       <rect x="0" y="0" width="1112" height="28" rx="8" fill="#17231C" stroke="#365040" stroke-width="1.2"/>
-      <text x="16" y="19" fill="#8CE0B9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5">SYNC &amp; GOVERNANCE BUS · C ABI · Unclipped Worker IPC · Submodule Pin · Paired GitHub Actions</text>
+      <text x="16" y="19" fill="#8CE0B9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5">SYNC &amp; GOVERNANCE BUS · C ABI · Worker IPC v2 · Submodule Pin · Paired GitHub Actions</text>
 
-      <!-- Col 4 connector (center x=320) -->
       <line x1="320" y1="-12" x2="320" y2="0" stroke="#3EC9A7" stroke-width="2.2"/>
       <line x1="320" y1="28" x2="320" y2="40" stroke="#3EC9A7" stroke-width="2.2"/>
       <circle cx="320" cy="-12" r="3.8" fill="#3EC9A7"/>
       <circle cx="320" cy="40" r="3.8" fill="#3EC9A7"/>
 
-      <!-- Col 5 connector (center x=868) -->
       <line x1="868" y1="-12" x2="868" y2="0" stroke="#7AA2F7" stroke-width="2.2"/>
       <line x1="868" y1="28" x2="868" y2="40" stroke="#7AA2F7" stroke-width="2.2"/>
       <circle cx="868" cy="-12" r="3.8" fill="#7AA2F7"/>
@@ -200,73 +206,121 @@
     </g>
 
     <!-- Lower Swimlane: Core Engine & CI Infrastructure -->
-    <rect x="0" y="238" width="1112" height="212" rx="14" fill="#131A16" stroke="#26332B" stroke-width="1.2"/>
-    <text x="16" y="259" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14">CORE ENGINE &amp; CI INFRASTRUCTURE · quercus-engine</text>
+    <rect x="0" y="278" width="1112" height="278" rx="14" fill="#131A16" stroke="#26332B" stroke-width="1.2"/>
+    <text x="16" y="299" fill="#8FA195" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14">CORE ENGINE &amp; CI INFRASTRUCTURE · quercus-engine</text>
 
-    <!-- Col 4 Engine Card: 8 Audio & BWF PRs (#52, #53, #60, #61, #64, #68, #72, #73) -->
-    <g transform="translate(16 268)">
-      <rect x="0" y="0" width="608" height="170" rx="10" fill="#0B0F0D" stroke="#24352C" stroke-width="1.2"/>
-      <line x1="304" y1="10" x2="304" y2="160" stroke="#1C2821" stroke-width="1"/>
-      <line x1="12" y1="42.5" x2="596" y2="42.5" stroke="#1C2821" stroke-width="1"/>
-      <line x1="12" y1="85" x2="596" y2="85" stroke="#1C2821" stroke-width="1"/>
-      <line x1="12" y1="127.5" x2="596" y2="127.5" stroke="#1C2821" stroke-width="1"/>
+    <!-- Col 4 Engine Card: 12 Audio & Codec PRs (8 Merged + 4 Open) -->
+    <g transform="translate(16 308)">
+      <rect x="0" y="0" width="608" height="236" rx="10" fill="#0B0F0D" stroke="#24352C" stroke-width="1.2"/>
+      <line x1="304" y1="10" x2="304" y2="226" stroke="#1C2821" stroke-width="1"/>
+      <line x1="12" y1="39.3" x2="596" y2="39.3" stroke="#1C2821" stroke-width="1"/>
+      <line x1="12" y1="78.6" x2="596" y2="78.6" stroke="#1C2821" stroke-width="1"/>
+      <line x1="12" y1="118" x2="596" y2="118" stroke="#1C2821" stroke-width="1"/>
+      <line x1="12" y1="157.3" x2="596" y2="157.3" stroke="#1C2821" stroke-width="1"/>
+      <line x1="12" y1="196.6" x2="596" y2="196.6" stroke="#1C2821" stroke-width="1"/>
 
-      <!-- Row 1 Left: #52 -->
-      <circle cx="16" cy="21" r="4.5" fill="#6FA868"/>
-      <text x="28" y="26" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">#52</text>
-      <text x="64" y="26" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">Track Solo ABI · 混音与 .ove</text>
+      <!-- Row 1 -->
+      <circle cx="16" cy="20" r="4.5" fill="#6FA868"/>
+      <text x="28" y="25" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">#52</text>
+      <text x="64" y="25" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">Track Solo ABI · 混音与 .ove</text>
 
-      <!-- Row 1 Right: #53 -->
-      <circle cx="320" cy="21" r="4.5" fill="#6FA868"/>
-      <text x="332" y="26" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">#53</text>
-      <text x="368" y="26" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">确定性音频 E2E (+3 Bug Fixes)</text>
+      <circle cx="320" cy="20" r="4.5" fill="#6FA868"/>
+      <text x="332" y="25" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">#53</text>
+      <text x="368" y="25" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">确定性音频 E2E (+3 Bug Fixes)</text>
 
-      <!-- Row 2 Left: #60 -->
-      <circle cx="16" cy="64" r="4.5" fill="#6FA868"/>
-      <text x="28" y="69" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">#60</text>
-      <text x="64" y="69" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">统一 audio_dsp + 5 节点 (68→73)</text>
+      <!-- Row 2 -->
+      <circle cx="16" cy="59" r="4.5" fill="#6FA868"/>
+      <text x="28" y="64" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">#60</text>
+      <text x="64" y="64" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">统一 audio_dsp + 5 节点 (68→73)</text>
 
-      <!-- Row 2 Right: #61 -->
-      <circle cx="320" cy="64" r="4.5" fill="#6FA868"/>
-      <text x="332" y="69" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">#61</text>
-      <text x="368" y="69" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">目标 LUFS + 真峰值 &amp; 未削波 IPC</text>
+      <circle cx="320" cy="59" r="4.5" fill="#6FA868"/>
+      <text x="332" y="64" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">#61</text>
+      <text x="368" y="64" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">目标 LUFS + 真峰值 &amp; 未削波 IPC</text>
 
-      <!-- Row 3 Left: #64 -->
-      <circle cx="16" cy="106" r="4.5" fill="#6FA868"/>
-      <text x="28" y="111" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">#64</text>
-      <text x="64" y="111" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">音轨级效果链 · 子混音 · 7 ABI</text>
+      <!-- Row 3 -->
+      <circle cx="16" cy="98" r="4.5" fill="#6FA868"/>
+      <text x="28" y="103" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">#64</text>
+      <text x="64" y="103" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">音轨级效果链 · 子混音 · 7 ABI</text>
 
-      <!-- Row 3 Right: #68 -->
-      <circle cx="320" cy="106" r="4.5" fill="#6FA868"/>
-      <text x="332" y="111" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">#68</text>
-      <text x="368" y="111" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">片段音频关键帧 · IPC 降级 · E2E</text>
+      <circle cx="320" cy="98" r="4.5" fill="#6FA868"/>
+      <text x="332" y="103" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">#68</text>
+      <text x="368" y="103" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">片段音频关键帧 · IPC 降级 · E2E</text>
 
-      <!-- Row 4 Left: #72 -->
-      <circle cx="16" cy="149" r="4.5" fill="#6FA868"/>
-      <text x="28" y="154" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">#72</text>
-      <text x="64" y="154" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">显式侧链音轨 Ducking · 4 ABI</text>
+      <!-- Row 4 -->
+      <circle cx="16" cy="138" r="4.5" fill="#6FA868"/>
+      <text x="28" y="143" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">#72</text>
+      <text x="64" y="143" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">显式侧链音轨 Ducking · 4 ABI</text>
 
-      <!-- Row 4 Right: #73 -->
-      <circle cx="320" cy="149" r="4.5" fill="#6FA868"/>
-      <text x="332" y="154" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">#73</text>
-      <text x="368" y="154" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">BWF 大 time_reference 边界测试</text>
+      <circle cx="320" cy="138" r="4.5" fill="#6FA868"/>
+      <text x="332" y="143" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">#73</text>
+      <text x="368" y="143" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">BWF 大 time_reference 边界测试</text>
+
+      <!-- Row 5 (Open) -->
+      <circle cx="16" cy="177" r="4.5" fill="#E5A93B"/>
+      <text x="28" y="182" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">#74</text>
+      <text x="64" y="182" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">音频关键帧只读快照 ABI / SDK</text>
+
+      <circle cx="320" cy="177" r="4.5" fill="#E5A93B"/>
+      <text x="332" y="182" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">#75</text>
+      <text x="368" y="182" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">5.1 环绕声 · BS.1770-4 加权响度</text>
+
+      <!-- Row 6 (Open) -->
+      <circle cx="16" cy="216" r="4.5" fill="#E5A93B"/>
+      <text x="28" y="221" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">#76</text>
+      <text x="64" y="221" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">跳过 ATTACHED_PIC 封面流与索引</text>
+
+      <circle cx="320" cy="216" r="4.5" fill="#E5A93B"/>
+      <text x="332" y="221" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">#77</text>
+      <text x="368" y="221" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">单层子混音编组总线 · IPC v2 · 16 ABI</text>
     </g>
 
-    <!-- Col 5 Engine CI Card: 3 CI PRs (#56, #57, #58) -->
-    <g transform="translate(640 268)">
-      <rect x="0" y="0" width="456" height="170" rx="10" fill="#0B0F0D" stroke="#24352C" stroke-width="1.2"/>
+    <!-- Col 5 Engine CI Card: 3 CI PRs (#56, #57, #58) + openkylin-v3-dep-audit -->
+    <g transform="translate(640 308)">
+      <rect x="0" y="0" width="456" height="236" rx="10" fill="#0B0F0D" stroke="#24352C" stroke-width="1.2"/>
 
-      <circle cx="16" cy="34" r="4.5" fill="#6FA868"/>
-      <text x="28" y="39" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">#56</text>
-      <text x="64" y="39" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">并行 pr-preflight · C ABI 漂移 / C11&amp;C++17 / fmt</text>
+      <circle cx="16" cy="36" r="4.5" fill="#6FA868"/>
+      <text x="28" y="41" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">#56</text>
+      <text x="64" y="41" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">并行 pr-preflight · C ABI 漂移 / C11&amp;C++17 / fmt</text>
 
-      <circle cx="16" cy="85" r="4.5" fill="#6FA868"/>
-      <text x="28" y="90" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">#57</text>
-      <text x="64" y="90" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">两阶段鉴权 Kimi AI Review · main-only / 防 pwn-request</text>
+      <circle cx="16" cy="88" r="4.5" fill="#6FA868"/>
+      <text x="28" y="93" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">#57</text>
+      <text x="64" y="93" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">两阶段鉴权 Kimi AI Review · main-only / 防 pwn-request</text>
 
-      <circle cx="16" cy="136" r="4.5" fill="#6FA868"/>
-      <text x="28" y="141" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">#58</text>
-      <text x="64" y="141" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">SSE 流式防超时 · reasoning 剥离 · Token 计费审计</text>
+      <circle cx="16" cy="140" r="4.5" fill="#6FA868"/>
+      <text x="28" y="145" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">#58</text>
+      <text x="64" y="145" fill="#C4D1C8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">SSE 流式防超时 · reasoning 剥离 · Token 计费审计</text>
+
+      <line x1="14" y1="172" x2="442" y2="172" stroke="#1C2821" stroke-width="1"/>
+      <rect x="14" y="188" width="166" height="24" rx="12" fill="#151C29" stroke="#344B73" stroke-width="1"/>
+      <text x="97" y="204" text-anchor="middle" fill="#7AA2F7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="600">openkylin-v3-dep-audit</text>
+      <text x="190" y="204" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5">openKylin V3.0 依赖完整性实证审计仓</text>
+    </g>
+  </g>
+
+  <!-- ===================================================================== -->
+  <!-- BAND 3: Track 06 (Oak Website & Release Distribution Service)         -->
+  <!-- ===================================================================== -->
+  <g id="band-website" transform="translate(44 1020)">
+    <text x="16" y="14" fill="#8CE0B9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14.5" font-weight="700">06 · OAK WEBSITE &amp; RELEASE SERVICE / 官网与发布分发服务 (Go + PostgreSQL + R2)</text>
+
+    <rect x="0" y="24" width="1112" height="90" rx="14" fill="#131A16" stroke="#26332B" stroke-width="1.2"/>
+
+    <!-- Left: website#1 (Merged) -->
+    <g transform="translate(16 36)">
+      <rect x="0" y="0" width="532" height="66" rx="10" fill="#0B0F0D" stroke="#24352C" stroke-width="1.2"/>
+      <circle cx="16" cy="23" r="4.5" fill="#6FA868"/>
+      <text x="28" y="28" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">website#1</text>
+      <text x="114" y="28" fill="#EEF3EF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="600">发布同步持久化、R2 缓存与安全加固</text>
+      <text x="28" y="51" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5">DB 优先保 UUID · 软下架 · varchar(255) 校验 · /admin 加固 · +304 行 PG 回归测试</text>
+    </g>
+
+    <!-- Right: website#2 (Open / Ready) -->
+    <g transform="translate(564 36)">
+      <rect x="0" y="0" width="532" height="66" rx="10" fill="#0B0F0D" stroke="#24352C" stroke-width="1.2"/>
+      <circle cx="16" cy="23" r="4.5" fill="#E5A93B"/>
+      <text x="28" y="28" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">website#2</text>
+      <text x="114" y="28" fill="#EEF3EF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="600">0.5 实机截图展区、下载体验与双语 SEO</text>
+      <text x="28" y="51" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5">严格 64 位客户端推荐 · 架构/格式标签 · 4 社区渠道 · canonical/hreflang/OG</text>
     </g>
   </g>
 </svg>

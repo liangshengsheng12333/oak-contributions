@@ -1,0 +1,4825 @@
+From 5ca8a4698a80f4a4548cf890f14e567c96cc9a35 Mon Sep 17 00:00:00 2001
+From: liangshengsheng12333
+ <337343742+liangshengsheng12333@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 00:42:44 +0800
+Subject: [PATCH] feat(audio): add single-layer submix group buses, routing,
+ IPC v2, C ABI, and Rust SDK
+
+Signed-off-by: liangshengsheng12333 <337343742+liangshengsheng12333@users.noreply.github.com>
+---
+ crates/quercus-engine-rs/src/editor/audio.rs  | 419 +++++++++-
+ crates/quercus-engine-rs/tests/audio_e2e.rs   | 242 ++++++
+ .../quercus-engine/include/quercus_engine.h   |  28 +-
+ crates/quercus-engine/src/editor/audio.rs     | 720 ++++++++++++++++++
+ crates/quercus-engine/src/editor_commands.rs  |   2 +
+ .../src/editor_commands/submix_audio.rs       | 658 ++++++++++++++++
+ .../src/editor_commands/track_audio.rs        |   2 +-
+ crates/quercus-engine/src/preview_audio.rs    |  49 +-
+ crates/quercus-engine/src/worker/mod.rs       |   9 +
+ .../src/worker/procpool_integration.rs        | 230 ++++++
+ crates/quercus-engine/src/worker/tests.rs     |  12 +
+ crates/quercus-node/src/project.rs            |   9 +-
+ crates/quercus-node/src/sequence.rs           | 215 ++++++
+ crates/quercus-node/src/serializer.rs         |   3 +
+ crates/quercus-node/src/track.rs              | 138 +++-
+ crates/quercus-render/src/eval/audio.rs       | 150 +++-
+ crates/quercus-render/src/eval/tests.rs       | 169 ++++
+ crates/quercus-render/src/ipc.rs              |  61 ++
+ crates/quercus-render/src/ipc/tests.rs        |  47 ++
+ crates/quercus-render/src/procpool.rs         |  15 +
+ crates/quercus-render/src/procpool/tests.rs   |   4 +
+ crates/quercus-render/src/ticket.rs           | 208 ++++-
+ crates/quercus-task/src/render.rs             |  39 +-
+ crates/quercus-task/src/render/tests.rs       |   6 +-
+ docs/c-api/reference.md                       | 102 ++-
+ tooling/gen_c_api_docs.py                     |   4 +-
+ 26 files changed, 3458 insertions(+), 83 deletions(-)
+ create mode 100644 crates/quercus-engine/src/editor_commands/submix_audio.rs
+
+diff --git a/crates/quercus-engine-rs/src/editor/audio.rs b/crates/quercus-engine-rs/src/editor/audio.rs
+index e5a52016..db532c78 100644
+--- a/crates/quercus-engine-rs/src/editor/audio.rs
++++ b/crates/quercus-engine-rs/src/editor/audio.rs
+@@ -73,7 +73,7 @@ pub struct AudioBusEffect {
+ 	pub params: Vec<(String, f64)>,
+ }
+ 
+-/// One entry of an audio track's effect chain.
++/// One entry of an audio track's or submix bus's effect chain.
+ #[derive(Clone, Debug, PartialEq)]
+ pub struct TrackAudioEffect {
+ 	/// Built-in effect type id.
+@@ -83,10 +83,30 @@ pub struct TrackAudioEffect {
+ 	/// All static scalar parameters the entry carries, keyed by input id.
+ 	pub params: Vec<(String, f64)>,
+ 	/// Optional explicit sidechain source audio track id (used by `Ducking`).
+-	/// `None` uses the legacy sequence-accumulator fallback.
++	/// `None` uses the legacy sequence-accumulator fallback on tracks, or
++	/// bypasses on submix buses.
+ 	pub sidechain_track: Option<NodeId>,
+ }
+ 
++/// One named single-layer audio submix / group bus on the current sequence.
++#[derive(Clone, Debug, PartialEq)]
++pub struct AudioSubmixBus {
++	/// Stable non-zero identifier unique within the owning sequence.
++	pub id: u32,
++	/// Human-readable submix bus name.
++	pub name: String,
++	/// Linear bus gain (`0.0..=4.0`, `1.0` = unity).
++	pub gain: f64,
++	/// Stereo balance pan (`-1.0..=1.0`, `0.0` = centre).
++	pub pan: f64,
++	/// Whether the submix bus is muted (`muted` overrides `solo`).
++	pub muted: bool,
++	/// Whether the submix bus is soloed.
++	pub solo: bool,
++	/// Ordered submix-level audio effect chain.
++	pub effects: Vec<TrackAudioEffect>,
++}
++
+ /// Per-clip audio mix state.
+ #[derive(Clone, Debug, PartialEq, Default)]
+ pub struct ClipAudioState {
+@@ -130,6 +150,32 @@ impl Default for QuercusClipAudioEffectInfo {
+ 	}
+ }
+ 
++#[repr(C)]
++#[derive(Clone, Copy, Debug)]
++struct QuercusAudioSubmixInfo {
++	id: u32,
++	name: [u8; 128],
++	gain: f64,
++	pan: f64,
++	muted: bool,
++	solo: bool,
++	effect_count: i32,
++}
++
++impl Default for QuercusAudioSubmixInfo {
++	fn default() -> Self {
++		Self {
++			id: 0,
++			name: [0u8; 128],
++			gain: 1.0,
++			pan: 0.0,
++			muted: false,
++			solo: false,
++			effect_count: 0,
++		}
++	}
++}
++
+ #[cfg_attr(
+ 	all(windows, feature = "engine-cdylib"),
+ 	windows,
+@@ -305,6 +351,95 @@ unsafe extern "C" {
+ 		index: i32,
+ 		sidechain_track: u64,
+ 	) -> bool;
++	fn quercus_editor_audio_submix_count(session: *const c_void) -> i32;
++	fn quercus_editor_audio_submix_info(
++		session: *const c_void,
++		index: i32,
++		out: *mut QuercusAudioSubmixInfo,
++	) -> bool;
++	fn quercus_editor_create_audio_submix(
++		session: *const c_void,
++		name: *const u8,
++		name_len: usize,
++		out_id: *mut u32,
++	) -> bool;
++	fn quercus_editor_remove_audio_submix(session: *const c_void, submix_id: u32) -> bool;
++	fn quercus_editor_rename_audio_submix(
++		session: *const c_void,
++		submix_id: u32,
++		name: *const u8,
++		name_len: usize,
++	) -> bool;
++	fn quercus_editor_set_audio_submix_state(
++		session: *const c_void,
++		submix_id: u32,
++		gain: f64,
++		pan: f64,
++		muted: bool,
++		solo: bool,
++	) -> bool;
++	fn quercus_editor_track_audio_submix(
++		session: *const c_void,
++		track: u64,
++		out_submix_id: *mut u32,
++	) -> bool;
++	fn quercus_editor_set_track_audio_submix(
++		session: *const c_void,
++		track: u64,
++		submix_id: u32,
++	) -> bool;
++	fn quercus_editor_audio_submix_effect_info(
++		session: *const c_void,
++		submix_id: u32,
++		index: i32,
++		out: *mut QuercusClipAudioEffectInfo,
++	) -> bool;
++	fn quercus_editor_audio_submix_effect_param(
++		session: *const c_void,
++		submix_id: u32,
++		index: i32,
++		input_id: *const u8,
++		input_id_len: usize,
++		out_value: *mut f64,
++	) -> bool;
++	fn quercus_editor_add_audio_submix_effect(
++		session: *const c_void,
++		submix_id: u32,
++		type_id: *const u8,
++		type_id_len: usize,
++		index: i32,
++	) -> bool;
++	fn quercus_editor_remove_audio_submix_effect(
++		session: *const c_void,
++		submix_id: u32,
++		index: i32,
++	) -> bool;
++	fn quercus_editor_set_audio_submix_effect_enabled(
++		session: *const c_void,
++		submix_id: u32,
++		index: i32,
++		enabled: bool,
++	) -> bool;
++	fn quercus_editor_set_audio_submix_effect_param(
++		session: *const c_void,
++		submix_id: u32,
++		index: i32,
++		input_id: *const u8,
++		input_id_len: usize,
++		value: f64,
++	) -> bool;
++	fn quercus_editor_audio_submix_effect_sidechain_track(
++		session: *const c_void,
++		submix_id: u32,
++		index: i32,
++		out_track: *mut u64,
++	) -> bool;
++	fn quercus_editor_set_audio_submix_effect_sidechain_track(
++		session: *const c_void,
++		submix_id: u32,
++		index: i32,
++		sidechain_track: u64,
++	) -> bool;
+ }
+ 
+ /// Known static parameter input ids for each built-in audio effect type.
+@@ -966,4 +1101,284 @@ impl EditorSession {
+ 			)
+ 		}
+ 	}
++
++	/// Read all single-layer audio submix / group buses on the current
++	/// sequence.
++	pub fn audio_submixes(&self) -> Vec<AudioSubmixBus> {
++		let count = unsafe { quercus_editor_audio_submix_count(self.ptr) }.max(0);
++		let mut submixes = Vec::with_capacity(count as usize);
++		for index in 0..count {
++			let mut info = QuercusAudioSubmixInfo::default();
++			if !unsafe { quercus_editor_audio_submix_info(self.ptr, index, &mut info) } {
++				continue;
++			}
++			let end = info
++				.name
++				.iter()
++				.position(|&byte| byte == 0)
++				.unwrap_or(info.name.len());
++			let name = String::from_utf8_lossy(&info.name[..end]).into_owned();
++			let effect_count = info.effect_count.max(0);
++			let mut effects = Vec::with_capacity(effect_count as usize);
++			for fx_idx in 0..effect_count {
++				let mut fx_info = QuercusClipAudioEffectInfo::default();
++				if !unsafe {
++					quercus_editor_audio_submix_effect_info(self.ptr, info.id, fx_idx, &mut fx_info)
++				} {
++					continue;
++				}
++				let type_id = decode_effect_type_id(&fx_info);
++				let params = read_audio_effect_params(&type_id, |input| {
++					let mut value = 0.0f64;
++					unsafe {
++						quercus_editor_audio_submix_effect_param(
++							self.ptr,
++							info.id,
++							fx_idx,
++							input.as_ptr(),
++							input.len(),
++							&mut value,
++						)
++					}
++					.then_some(value)
++				});
++				let sidechain_track =
++					self.audio_submix_effect_sidechain_track(info.id, fx_idx as usize);
++				effects.push(TrackAudioEffect {
++					type_id,
++					enabled: fx_info.enabled,
++					params,
++					sidechain_track,
++				});
++			}
++			submixes.push(AudioSubmixBus {
++				id: info.id,
++				name,
++				gain: info.gain,
++				pan: info.pan,
++				muted: info.muted,
++				solo: info.solo,
++				effects,
++			});
++		}
++		submixes
++	}
++
++	/// Look up one audio submix bus on the current sequence by id.
++	pub fn audio_submix(&self, submix_id: u32) -> Option<AudioSubmixBus> {
++		if submix_id == 0 {
++			return None;
++		}
++		self.audio_submixes()
++			.into_iter()
++			.find(|bus| bus.id == submix_id)
++	}
++
++	/// Creates a new named single-layer audio submix bus on the current
++	/// sequence as one undo entry, returning its stable non-zero id.
++	pub fn create_audio_submix(&self, name: &str) -> Option<u32> {
++		let mut id = 0u32;
++		let ok = unsafe {
++			quercus_editor_create_audio_submix(self.ptr, name.as_ptr(), name.len(), &mut id)
++		};
++		(ok && id != 0).then_some(id)
++	}
++
++	/// Removes an audio submix bus and unassigns all audio tracks routed to it
++	/// as one atomic undo entry.
++	pub fn remove_audio_submix(&self, submix_id: u32) -> bool {
++		unsafe { quercus_editor_remove_audio_submix(self.ptr, submix_id) }
++	}
++
++	/// Renames an audio submix bus on the current sequence as one undo entry.
++	pub fn rename_audio_submix(&self, submix_id: u32, name: &str) -> bool {
++		unsafe {
++			quercus_editor_rename_audio_submix(self.ptr, submix_id, name.as_ptr(), name.len())
++		}
++	}
++
++	/// Sets an audio submix bus's gain (`0.0..=4.0`), pan (`-1.0..=1.0`),
++	/// muted, and solo flags as one undo entry.
++	pub fn set_audio_submix_state(
++		&self,
++		submix_id: u32,
++		gain: f64,
++		pan: f64,
++		muted: bool,
++		solo: bool,
++	) -> bool {
++		unsafe {
++			quercus_editor_set_audio_submix_state(self.ptr, submix_id, gain, pan, muted, solo)
++		}
++	}
++
++	/// Sets only an audio submix bus's linear gain (`0.0..=4.0`) as one undo
++	/// entry.
++	pub fn set_audio_submix_gain(&self, submix_id: u32, gain: f64) -> bool {
++		let Some(bus) = self.audio_submix(submix_id) else {
++			return false;
++		};
++		self.set_audio_submix_state(submix_id, gain, bus.pan, bus.muted, bus.solo)
++	}
++
++	/// Sets only an audio submix bus's stereo balance pan (`-1.0..=1.0`) as
++	/// one undo entry.
++	pub fn set_audio_submix_pan(&self, submix_id: u32, pan: f64) -> bool {
++		let Some(bus) = self.audio_submix(submix_id) else {
++			return false;
++		};
++		self.set_audio_submix_state(submix_id, bus.gain, pan, bus.muted, bus.solo)
++	}
++
++	/// Sets only an audio submix bus's muted flag as one undo entry.
++	pub fn set_audio_submix_muted(&self, submix_id: u32, muted: bool) -> bool {
++		let Some(bus) = self.audio_submix(submix_id) else {
++			return false;
++		};
++		self.set_audio_submix_state(submix_id, bus.gain, bus.pan, muted, bus.solo)
++	}
++
++	/// Sets only an audio submix bus's solo flag as one undo entry.
++	pub fn set_audio_submix_solo(&self, submix_id: u32, solo: bool) -> bool {
++		let Some(bus) = self.audio_submix(submix_id) else {
++			return false;
++		};
++		self.set_audio_submix_state(submix_id, bus.gain, bus.pan, bus.muted, solo)
++	}
++
++	/// Reads an audio track's assigned submix bus id (`None` = direct to
++	/// master).
++	pub fn track_audio_submix(&self, track: NodeId) -> Option<u32> {
++		let mut submix_id = 0u32;
++		if !unsafe { quercus_editor_track_audio_submix(self.ptr, track.raw(), &mut submix_id) }
++			|| submix_id == 0
++		{
++			return None;
++		}
++		Some(submix_id)
++	}
++
++	/// Assigns or clears an audio track's single-layer submix bus routing as
++	/// one undo entry. Passing `None` routes directly to the master bus.
++	pub fn set_track_audio_submix(&self, track: NodeId, submix_id: Option<u32>) -> bool {
++		let raw = match submix_id {
++			None => 0,
++			Some(0) => return false,
++			Some(id) => id,
++		};
++		unsafe { quercus_editor_set_track_audio_submix(self.ptr, track.raw(), raw) }
++	}
++
++	/// Appends an audio effect to a submix bus at `index` (clamped to the
++	/// chain length) as one undo entry.
++	pub fn add_audio_submix_effect(&self, submix_id: u32, type_id: &str, index: usize) -> bool {
++		let Ok(index) = i32::try_from(index) else {
++			return false;
++		};
++		unsafe {
++			quercus_editor_add_audio_submix_effect(
++				self.ptr,
++				submix_id,
++				type_id.as_ptr(),
++				type_id.len(),
++				index,
++			)
++		}
++	}
++
++	/// Removes one entry of an audio submix bus's effect chain as one undo
++	/// entry.
++	pub fn remove_audio_submix_effect(&self, submix_id: u32, index: usize) -> bool {
++		let Ok(index) = i32::try_from(index) else {
++			return false;
++		};
++		unsafe { quercus_editor_remove_audio_submix_effect(self.ptr, submix_id, index) }
++	}
++
++	/// Enables or disables one entry of an audio submix bus's effect chain as
++	/// one undo entry.
++	pub fn set_audio_submix_effect_enabled(
++		&self,
++		submix_id: u32,
++		index: usize,
++		enabled: bool,
++	) -> bool {
++		let Ok(index) = i32::try_from(index) else {
++			return false;
++		};
++		unsafe {
++			quercus_editor_set_audio_submix_effect_enabled(self.ptr, submix_id, index, enabled)
++		}
++	}
++
++	/// Sets one static scalar parameter of an audio submix bus effect entry as
++	/// one undo entry.
++	pub fn set_audio_submix_effect_param(
++		&self,
++		submix_id: u32,
++		index: usize,
++		input_id: &str,
++		value: f64,
++	) -> bool {
++		let Ok(index) = i32::try_from(index) else {
++			return false;
++		};
++		unsafe {
++			quercus_editor_set_audio_submix_effect_param(
++				self.ptr,
++				submix_id,
++				index,
++				input_id.as_ptr(),
++				input_id.len(),
++				value,
++			)
++		}
++	}
++
++	/// Reads the explicit sidechain source track id of one audio submix effect
++	/// entry, or `None` when none is configured.
++	pub fn audio_submix_effect_sidechain_track(
++		&self,
++		submix_id: u32,
++		index: usize,
++	) -> Option<NodeId> {
++		let Ok(index) = i32::try_from(index) else {
++			return None;
++		};
++		let mut raw = 0u64;
++		if !unsafe {
++			quercus_editor_audio_submix_effect_sidechain_track(self.ptr, submix_id, index, &mut raw)
++		} || raw == 0
++		{
++			return None;
++		}
++		Some(NodeId::from_raw(raw))
++	}
++
++	/// Sets or clears the explicit sidechain source track of one audio submix
++	/// effect entry as one undo entry.
++	pub fn set_audio_submix_effect_sidechain_track(
++		&self,
++		submix_id: u32,
++		index: usize,
++		sidechain_track: Option<NodeId>,
++	) -> bool {
++		let Ok(index) = i32::try_from(index) else {
++			return false;
++		};
++		let raw_target = match sidechain_track {
++			None => 0,
++			Some(id) => {
++				if !id.is_valid() || id.raw() == 0 {
++					return false;
++				}
++				id.raw()
++			}
++		};
++		unsafe {
++			quercus_editor_set_audio_submix_effect_sidechain_track(
++				self.ptr, submix_id, index, raw_target,
++			)
++		}
++	}
+ }
+diff --git a/crates/quercus-engine-rs/tests/audio_e2e.rs b/crates/quercus-engine-rs/tests/audio_e2e.rs
+index 180c9a50..09baa48d 100644
+--- a/crates/quercus-engine-rs/tests/audio_e2e.rs
++++ b/crates/quercus-engine-rs/tests/audio_e2e.rs
+@@ -1846,3 +1846,245 @@ fn explicit_sidechain_ducking_with_keyframed_source_track_e2e() {
+ 		"reopened project mismatch: early=({r_early_l},{early_l}) late=({r_late_l},{late_l})"
+ 	);
+ }
++
++#[test]
++fn audio_submix_buses_e2e_routing_solo_mute_ducking_undo_and_ove_roundtrip() {
++	let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
++	init_render();
++	let bgm1_wav = write_wav_fixture("submix_e2e_bgm1", 48_000, 0x3, 220.0, 0.25);
++	let bgm2_wav = write_wav_fixture("submix_e2e_bgm2", 48_000, 0x3, 220.0, 0.25);
++	let voice_wav = write_wav_fixture("submix_e2e_voice", 48_000, 0x3, 440.0, 0.5);
++
++	let (session, sequence, _clip_bgm1) = setup_audio_sequence("AudioSubmixE2E", &bgm1_wav.0);
++	let fps = session
++		.snapshot()
++		.sequences
++		.first()
++		.map(|s| s.frame_rate)
++		.unwrap_or(Rational::new(25, 1));
++	let one_sec_ticks = (fps.num as f64 / fps.den.max(1) as f64).round().max(1.0) as i64;
++
++	let footage_bgm2 = session
++		.project()
++		.import_footage(bgm2_wav.0.to_str().expect("utf-8 bgm2 path"))
++		.expect("import bgm2");
++	session
++		.execute(EditCommand::PlaceFootageClip {
++			footage: footage_bgm2,
++			kind: TrackKind::Audio,
++			track_index: 1,
++			in_ts: 0,
++			out_ts: one_sec_ticks,
++			media_in_ts: 0,
++		})
++		.expect("place bgm2 on track 1");
++
++	session
++		.execute(EditCommand::AddTrack {
++			kind: TrackKind::Audio,
++		})
++		.expect("add third audio track");
++	let footage_voice = session
++		.project()
++		.import_footage(voice_wav.0.to_str().expect("utf-8 voice path"))
++		.expect("import voice");
++	let clip_voice = session
++		.execute(EditCommand::PlaceFootageClip {
++			footage: footage_voice,
++			kind: TrackKind::Audio,
++			track_index: 2,
++			in_ts: 0,
++			out_ts: one_sec_ticks,
++			media_in_ts: 0,
++		})
++		.expect("place voice on track 2")
++		.primary
++		.expect("voice clip id");
++	assert!(session.set_clip_pan(clip_voice, 1.0)); // hard right
++
++	let snap = session.snapshot();
++	let seq_snap = snap.sequences.first().expect("sequence");
++	let video_track = seq_snap
++		.tracks
++		.iter()
++		.find(|t| t.kind == Some(TrackKind::Video))
++		.map(|t| t.id);
++	let audio_tracks: Vec<NodeId> = seq_snap
++		.tracks
++		.iter()
++		.filter(|t| t.kind == Some(TrackKind::Audio))
++		.map(|t| t.id)
++		.collect();
++	assert!(audio_tracks.len() >= 3);
++	let (t_bgm1, t_bgm2, t_voice) = (audio_tracks[0], audio_tracks[1], audio_tracks[2]);
++
++	// 1. Validation: reject empty/control/overlong names, bad gain/pan, non-audio tracks, bad ids.
++	assert!(session.create_audio_submix("   ").is_none());
++	assert!(session.create_audio_submix("bad\nname").is_none());
++	assert!(session.create_audio_submix(&"a".repeat(128)).is_none());
++	assert!(!session.set_track_audio_submix(t_bgm1, Some(999)));
++	if let Some(vt) = video_track {
++		assert!(!session.set_track_audio_submix(vt, None));
++	}
++
++	// 2. Create "Music" submix, rename, route Track 0 & Track 1 into it, leave Track 2 ungrouped.
++	let music_bus = session
++		.create_audio_submix("BGM")
++		.expect("create music submix");
++	assert!(session.rename_audio_submix(music_bus, "Music"));
++	assert_eq!(session.audio_submix(music_bus).unwrap().name, "Music");
++	assert!(!session.set_audio_submix_gain(music_bus, 5.0));
++	assert!(!session.set_audio_submix_gain(music_bus, f64::NAN));
++	assert!(!session.set_audio_submix_pan(music_bus, -1.5));
++	assert!(session.set_audio_submix_gain(music_bus, 0.5));
++	assert!(session.set_audio_submix_pan(music_bus, -1.0)); // hard left
++
++	assert!(session.set_track_audio_submix(t_bgm1, Some(music_bus)));
++	assert!(session.set_track_audio_submix(t_bgm2, Some(music_bus)));
++	assert_eq!(session.track_audio_submix(t_bgm1), Some(music_bus));
++	assert_eq!(session.track_audio_submix(t_bgm2), Some(music_bus));
++	assert_eq!(session.track_audio_submix(t_voice), None);
++	if let Some(vt) = video_track {
++		assert!(!session.set_track_audio_submix(vt, Some(music_bus)));
++	}
++
++	// 3. Zero double-mixing + gain/pan + Preview/Export parity:
++	//    Track 0 (0.25) + Track 1 (0.25) = 0.5 in-phase sine -> submix gain 0.5 & pan -1.0
++	//    -> L RMS = 0.25 / sqrt(2) ~= 0.1768 (if double-mixed would be ~0.53).
++	//    Track 2 (0.5, pan +1.0) ungrouped -> R RMS = 0.5 / sqrt(2) ~= 0.3535.
++	let (s_start, s_end) = (12_000, 36_000);
++	let preview = render_sequence_block(&session.project(), sequence, 48_000, 0x3);
++	let export = export_and_decode_wav(
++		&session.project(),
++		sequence,
++		"submix_e2e_parity",
++		48_000,
++		0x3,
++	);
++	let prev_l = channel_rms(&preview.samples(), 2, 0, s_start, s_end);
++	let prev_r = channel_rms(&preview.samples(), 2, 1, s_start, s_end);
++	let exp_l = channel_rms(&export.samples(), 2, 0, s_start, s_end);
++	let exp_r = channel_rms(&export.samples(), 2, 1, s_start, s_end);
++	let want_l = 0.25f32 / std::f32::consts::SQRT_2;
++	let want_r = 0.5f32 / std::f32::consts::SQRT_2;
++	assert!(
++		(prev_l - want_l).abs() < 0.02,
++		"submix L RMS mismatch (check double-mix): got {prev_l}, want {want_l}"
++	);
++	assert!(
++		(prev_r - want_r).abs() < 0.02,
++		"ungrouped R RMS mismatch: got {prev_r}, want {want_r}"
++	);
++	assert!(
++		(prev_l - exp_l).abs() < 1e-3 && (prev_r - exp_r).abs() < 1e-3,
++		"preview/export parity mismatch: preview=({prev_l},{prev_r}) export=({exp_l},{exp_r})"
++	);
++
++	// 4. Mute/Solo truth table:
++	//    a) Submix solo silences ungrouped Track 2 (R=0), keeps grouped Music (L~=want_l).
++	assert!(session.set_audio_submix_solo(music_bus, true));
++	let solo_preview = render_sequence_block(&session.project(), sequence, 48_000, 0x3);
++	assert!(
++		(channel_rms(&solo_preview.samples(), 2, 0, s_start, s_end) - want_l).abs() < 0.02,
++		"submix solo must keep grouped tracks audible"
++	);
++	assert!(
++		channel_rms(&solo_preview.samples(), 2, 1, s_start, s_end) < 1e-4,
++		"submix solo must silence ungrouped track"
++	);
++	//    b) Submix mute overrides submix solo -> Music L becomes silent too.
++	assert!(session.set_audio_submix_muted(music_bus, true));
++	let muted_preview = render_sequence_block(&session.project(), sequence, 48_000, 0x3);
++	assert!(
++		channel_rms(&muted_preview.samples(), 2, 0, s_start, s_end) < 1e-4,
++		"submix mute must override submix solo"
++	);
++	//    Restore mute=false, solo=false.
++	assert!(session.set_audio_submix_state(music_bus, 0.5, -1.0, false, false));
++
++	// 5. Submix explicit sidechain Ducking keyed by ungrouped Track 2 (Dialogue):
++	assert!(session.add_audio_submix_effect(music_bus, AUDIO_DUCKING_ID, 0));
++	assert!(session.set_audio_submix_effect_param(music_bus, 0, "threshold_db", -12.0));
++	assert!(session.set_audio_submix_effect_param(music_bus, 0, "amount_db", -12.0));
++	assert!(session.set_audio_submix_effect_param(music_bus, 0, "attack_ms", 1.0));
++	assert!(session.set_audio_submix_effect_param(music_bus, 0, "release_ms", 10.0));
++	assert!(session.set_audio_submix_effect_sidechain_track(music_bus, 0, Some(t_voice)));
++	assert_eq!(
++		session.audio_submix_effect_sidechain_track(music_bus, 0),
++		Some(t_voice)
++	);
++
++	let ducked_preview = render_sequence_block(&session.project(), sequence, 48_000, 0x3);
++	let ducked_export = export_and_decode_wav(
++		&session.project(),
++		sequence,
++		"submix_e2e_ducking",
++		48_000,
++		0x3,
++	);
++	let ducked_l = channel_rms(&ducked_preview.samples(), 2, 0, s_start, s_end);
++	let ducked_exp_l = channel_rms(&ducked_export.samples(), 2, 0, s_start, s_end);
++	assert!(
++		ducked_l < want_l * 0.45,
++		"submix L must duck against Track 2 sidechain: got {ducked_l}, unducked={want_l}"
++	);
++	assert!(
++		(ducked_l - ducked_exp_l).abs() < 1e-3,
++		"ducked submix preview/export mismatch: preview={ducked_l} export={ducked_exp_l}"
++	);
++
++	// 6. Save .ove and reopen: submix, track routing, and remapped sidechain_track all survive!
++	let ove_path = std::env::temp_dir()
++		.join(format!("quercus_submix_e2e_{}.ove", std::process::id()))
++		.to_string_lossy()
++		.into_owned();
++	session.save(&ove_path).expect("save submix project");
++	let reopened = EditorSession::open(&ove_path).expect("reopen submix project");
++	let _ = std::fs::remove_file(&ove_path);
++
++	let r_snap = reopened.snapshot();
++	let r_seq = r_snap.sequences.first().expect("reopened seq");
++	let r_audio_tracks: Vec<NodeId> = r_seq
++		.tracks
++		.iter()
++		.filter(|t| t.kind == Some(TrackKind::Audio))
++		.map(|t| t.id)
++		.collect();
++	let r_submixes = reopened.audio_submixes();
++	assert_eq!(r_submixes.len(), 1);
++	assert_eq!(r_submixes[0].id, music_bus);
++	assert_eq!(r_submixes[0].name, "Music");
++	assert!((r_submixes[0].gain - 0.5).abs() < 1e-6);
++	assert!((r_submixes[0].pan - -1.0).abs() < 1e-6);
++	assert_eq!(r_submixes[0].effects.len(), 1);
++	assert_eq!(
++		r_submixes[0].effects[0].sidechain_track,
++		Some(r_audio_tracks[2])
++	);
++	assert_eq!(
++		reopened.track_audio_submix(r_audio_tracks[0]),
++		Some(music_bus)
++	);
++	assert_eq!(
++		reopened.track_audio_submix(r_audio_tracks[1]),
++		Some(music_bus)
++	);
++	assert_eq!(reopened.track_audio_submix(r_audio_tracks[2]), None);
++
++	let r_preview = render_sequence_block(&reopened.project(), r_seq.id, 48_000, 0x3);
++	let r_l = channel_rms(&r_preview.samples(), 2, 0, s_start, s_end);
++	assert!(
++		(r_l - ducked_l).abs() < 1e-3,
++		"reopened submix render mismatch: reopened={r_l} original={ducked_l}"
++	);
++
++	// 7. Atomic remove_audio_submix unassigns routed tracks; single undo restores bus + routing.
++	assert!(session.remove_audio_submix(music_bus));
++	assert!(session.audio_submixes().is_empty());
++	assert_eq!(session.track_audio_submix(t_bgm1), None);
++	assert_eq!(session.track_audio_submix(t_bgm2), None);
++	assert!(quercus_engine_rs::node::undo());
++	assert_eq!(session.audio_submixes().len(), 1);
++	assert_eq!(session.track_audio_submix(t_bgm1), Some(music_bus));
++	assert_eq!(session.track_audio_submix(t_bgm2), Some(music_bus));
++}
+diff --git a/crates/quercus-engine/include/quercus_engine.h b/crates/quercus-engine/include/quercus_engine.h
+index f6559e09..72ef9659 100644
+--- a/crates/quercus-engine/include/quercus_engine.h
++++ b/crates/quercus-engine/include/quercus_engine.h
+@@ -11,7 +11,7 @@
+ extern "C" {
+ #endif
+ 
+-/* 63 POD structs, 16 enums, 787 functions. */
++/* 64 POD structs, 16 enums, 803 functions. */
+ 
+ /* 3x3 color matrix returned by the colormath helpers. */
+ typedef struct QuercusMat3 { float v[3][3]; } QuercusMat3;
+@@ -255,6 +255,7 @@ typedef struct Xy Xy;
+ typedef struct Primaries Primaries;
+ typedef struct PropertyRaw PropertyRaw;
+ typedef struct ProxyParams ProxyParams;
++typedef struct QuercusAudioSubmixInfo QuercusAudioSubmixInfo;
+ typedef struct QuercusClipAudioEffectInfo QuercusClipAudioEffectInfo;
+ typedef struct QuercusClipAudioState QuercusClipAudioState;
+ typedef struct QuercusClipboardClip QuercusClipboardClip;
+@@ -473,6 +474,15 @@ struct ProxyParams {
+     uint8_t extension[32];
+     uint8_t preset[32];
+ };
++struct QuercusAudioSubmixInfo {
++    uint32_t id;
++    uint8_t name[128];
++    double gain;
++    double pan;
++    bool muted;
++    bool solo;
++    int32_t effect_count;
++};
+ struct QuercusClipAudioEffectInfo {
+     uint8_t type_id[128];
+     bool enabled;
+@@ -1130,6 +1140,7 @@ int32_t quercus_core_videoparams_effective_height(const VideoParams* params);
+ int32_t quercus_core_videoparams_effective_width(const VideoParams* params);
+ bool quercus_core_videoparams_is_valid(const VideoParams* params);
+ bool quercus_editor_add_audio_bus_effect(const void* session, const uint8_t* type_id, size_t type_id_len, int32_t index);
++bool quercus_editor_add_audio_submix_effect(const void* session, uint32_t submix_id, const uint8_t* type_id, size_t type_id_len, int32_t index);
+ bool quercus_editor_add_clip_audio_effect(const void* session, uint64_t clip, const uint8_t* type_id, size_t type_id_len, int32_t index);
+ void quercus_editor_add_ref(const void* session);
+ bool quercus_editor_add_track_audio_effect(const void* session, uint64_t track, const uint8_t* type_id, size_t type_id_len, int32_t index);
+@@ -1137,6 +1148,11 @@ void* quercus_editor_adopt_storage_project_handle(StorageProjectHandle project);
+ int32_t quercus_editor_audio_bus_effect_count(const void* session);
+ bool quercus_editor_audio_bus_effect_info(const void* session, int32_t index, QuercusClipAudioEffectInfo* out);
+ bool quercus_editor_audio_bus_effect_param(const void* session, int32_t index, const uint8_t* input, size_t input_len, double* out);
++int32_t quercus_editor_audio_submix_count(const void* session);
++bool quercus_editor_audio_submix_effect_info(const void* session, uint32_t submix_id, int32_t index, QuercusClipAudioEffectInfo* out);
++bool quercus_editor_audio_submix_effect_param(const void* session, uint32_t submix_id, int32_t index, const uint8_t* input_id, size_t input_id_len, double* out_value);
++bool quercus_editor_audio_submix_effect_sidechain_track(const void* session, uint32_t submix_id, int32_t index, uint64_t* out_track);
++bool quercus_editor_audio_submix_info(const void* session, int32_t index, QuercusAudioSubmixInfo* out);
+ bool quercus_editor_bind_project_to_library(void* session);
+ bool quercus_editor_caption_bounds(const void* session, uint64_t sequence, size_t track_index, int64_t tick, double* rect);
+ bool quercus_editor_caption_metrics(const void* session, uint64_t sequence, size_t track_index, int64_t tick, double* rect);
+@@ -1148,6 +1164,7 @@ bool quercus_editor_clip_audio_state(const void* session, uint64_t clip, Quercus
+ int32_t quercus_editor_clip_media_filename(const void* session, uint64_t clip, uint8_t* buf, size_t buf_len);
+ bool quercus_editor_clip_sync_info(const void* session, uint64_t clip, ClipSyncInfo* out);
+ bool quercus_editor_convert_text_v1(const void* session, uint64_t sequence, const uint8_t* old, size_t old_len, const uint8_t* new_doc, size_t new_len, const uint8_t* selection, size_t selection_len);
++bool quercus_editor_create_audio_submix(const void* session, const uint8_t* name, size_t name_len, uint32_t* out_id);
+ void* quercus_editor_create_library(const uint8_t* name, size_t name_len, int32_t* error);
+ uint64_t quercus_editor_create_sequence(void* session, const uint8_t* name, size_t name_len);
+ uint64_t quercus_editor_current_sequence(const void* session);
+@@ -1218,13 +1235,20 @@ int32_t quercus_editor_proxy_path(const void* session, uint64_t footage, uint8_t
+ bool quercus_editor_proxy_status(const void* session, uint64_t footage, RawProxyStatus* out);
+ void quercus_editor_release(const void* session);
+ bool quercus_editor_remove_audio_bus_effect(const void* session, int32_t index);
++bool quercus_editor_remove_audio_submix(const void* session, uint32_t submix_id);
++bool quercus_editor_remove_audio_submix_effect(const void* session, uint32_t submix_id, int32_t index);
+ bool quercus_editor_remove_clip_audio_effect(const void* session, uint64_t clip, int32_t index);
+ bool quercus_editor_remove_clip_audio_keyframe(const void* session, uint64_t clip, int32_t effect_index, const uint8_t* input_id, size_t input_id_len, int64_t time_num, int64_t time_den);
+ bool quercus_editor_remove_track_audio_effect(const void* session, uint64_t track, int32_t index);
++bool quercus_editor_rename_audio_submix(const void* session, uint32_t submix_id, const uint8_t* name, size_t name_len);
+ bool quercus_editor_replace_captions_v1(const void* session, uint64_t sequence, const uint8_t* old, size_t old_len, const uint8_t* new_doc, size_t new_len);
+ int32_t quercus_editor_save(const void* session, const uint8_t* path, size_t path_len, uint32_t options);
+ bool quercus_editor_set_audio_bus_effect_enabled(const void* session, int32_t index, bool enabled);
+ bool quercus_editor_set_audio_bus_effect_param(const void* session, int32_t index, const uint8_t* input_id, size_t input_id_len, double value);
++bool quercus_editor_set_audio_submix_effect_enabled(const void* session, uint32_t submix_id, int32_t index, bool enabled);
++bool quercus_editor_set_audio_submix_effect_param(const void* session, uint32_t submix_id, int32_t index, const uint8_t* input_id, size_t input_id_len, double value);
++bool quercus_editor_set_audio_submix_effect_sidechain_track(const void* session, uint32_t submix_id, int32_t index, uint64_t sidechain_track);
++bool quercus_editor_set_audio_submix_state(const void* session, uint32_t submix_id, double gain, double pan, bool muted, bool solo);
+ bool quercus_editor_set_clip_audio_effect_enabled(const void* session, uint64_t clip, int32_t index, bool enabled);
+ bool quercus_editor_set_clip_audio_effect_param(const void* session, uint64_t clip, int32_t index, const uint8_t* input_id, size_t input_id_len, double value);
+ bool quercus_editor_set_clip_audio_effect_sidechain_track(const void* session, uint64_t clip, int32_t index, uint64_t sidechain_track);
+@@ -1236,6 +1260,7 @@ bool quercus_editor_set_subtitle_style(const void* session, uint64_t clip, const
+ bool quercus_editor_set_track_audio_effect_enabled(const void* session, uint64_t track, int32_t index, bool enabled);
+ bool quercus_editor_set_track_audio_effect_param(const void* session, uint64_t track, int32_t index, const uint8_t* input_id, size_t input_id_len, double value);
+ bool quercus_editor_set_track_audio_effect_sidechain_track(const void* session, uint64_t track, int32_t index, uint64_t sidechain_track);
++bool quercus_editor_set_track_audio_submix(const void* session, uint64_t track, uint32_t submix_id);
+ bool quercus_editor_storage_bound(const void* session);
+ int32_t quercus_editor_storage_last_error(const void* session, uint8_t* buf, size_t buf_len);
+ bool quercus_editor_subtitle_style(const void* session, uint64_t clip, QuercusSubtitleStyle* out);
+@@ -1244,6 +1269,7 @@ int32_t quercus_editor_track_audio_effect_count(const void* session, uint64_t tr
+ bool quercus_editor_track_audio_effect_info(const void* session, uint64_t track, int32_t index, QuercusClipAudioEffectInfo* out);
+ bool quercus_editor_track_audio_effect_param(const void* session, uint64_t track, int32_t index, const uint8_t* input, size_t input_len, double* out);
+ bool quercus_editor_track_audio_effect_sidechain_track(const void* session, uint64_t track, int32_t index, uint64_t* out_track);
++bool quercus_editor_track_audio_submix(const void* session, uint64_t track, uint32_t* out_submix_id);
+ bool quercus_editor_unbind(void* session);
+ bool quercus_editor_upsert_clip_audio_keyframe(const void* session, uint64_t clip, int32_t effect_index, const uint8_t* input_id, size_t input_id_len, int64_t time_num, int64_t time_den, double value, int32_t interpolation, double in_x, double in_y, double out_x, double out_y);
+ bool quercus_editor_workarea(const void* session, TimeRange* out);
+diff --git a/crates/quercus-engine/src/editor/audio.rs b/crates/quercus-engine/src/editor/audio.rs
+index d3b3b0b4..dde9f3df 100644
+--- a/crates/quercus-engine/src/editor/audio.rs
++++ b/crates/quercus-engine/src/editor/audio.rs
+@@ -45,6 +45,40 @@ impl Default for QuercusClipAudioEffectInfo {
+ 	}
+ }
+ 
++/// C mirror of one sequence single-layer audio submix bus.
++#[repr(C)]
++#[derive(Clone, Copy, Debug)]
++pub struct QuercusAudioSubmixInfo {
++	/// Stable non-zero submix bus id within the sequence.
++	pub id: u32,
++	/// NUL-terminated UTF-8 bus name.
++	pub name: [u8; 128],
++	/// Linear bus gain (`0.0..=4.0`, `1.0` = unity).
++	pub gain: f64,
++	/// Stereo balance pan (`-1.0..=1.0`, `0.0` = centre).
++	pub pan: f64,
++	/// Whether the submix bus is muted.
++	pub muted: bool,
++	/// Whether the submix bus is soloed.
++	pub solo: bool,
++	/// Number of entries in the submix bus audio effect chain.
++	pub effect_count: i32,
++}
++
++impl Default for QuercusAudioSubmixInfo {
++	fn default() -> Self {
++		Self {
++			id: 0,
++			name: [0u8; 128],
++			gain: 1.0,
++			pan: 0.0,
++			muted: false,
++			solo: false,
++			effect_count: 0,
++		}
++	}
++}
++
+ /// Reads a clip's audio mix core: gain, pan, fade-in/out and a snapshot of
+ /// its effect chain.
+ ///
+@@ -1342,6 +1376,692 @@ pub unsafe extern "C" fn quercus_editor_set_track_audio_effect_sidechain_track(
+ 	.is_ok()
+ }
+ 
++/// Counts the single-layer audio submix buses on the session's current
++/// sequence.
++///
++/// # Returns
++///
++/// The number of submix buses, or `0` for a null/invalid session or when no
++/// current sequence is selected.
++///
++/// # Safety
++///
++/// `session` must be null or a live handle from this ABI; it is dereferenced
++/// only for the duration of the call.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn quercus_editor_audio_submix_count(
++	session: *const EditorSessionHandle,
++) -> i32 {
++	let Some(session) = (unsafe { session.as_ref() }) else {
++		return 0;
++	};
++	let Some(sequence) = current_sequence(session) else {
++		return 0;
++	};
++	crate::editor_commands::audio_submix_count(&session.project(), sequence)
++		.map(|count| i32::try_from(count).unwrap_or(i32::MAX))
++		.unwrap_or(0)
++}
++
++/// Reads one audio submix bus snapshot by zero-based list index into `out`.
++///
++/// `index` is the position in the current sequence's submix bus list. On
++/// success `out` is overwritten with the bus's stable id, NUL-terminated name,
++/// gain, pan, mute/solo flags, and effect count.
++///
++/// # Returns
++///
++/// `false` for a null/invalid session, no current sequence, a negative or
++/// out-of-range `index`, a null `out`, or a bus name that does not fit the
++/// 128-byte NUL-terminated buffer.
++///
++/// # Safety
++///
++/// `session` must be null or a live handle from this ABI, and `out` must be
++/// null or point to one writable [`QuercusAudioSubmixInfo`].
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn quercus_editor_audio_submix_info(
++	session: *const EditorSessionHandle,
++	index: i32,
++	out: *mut QuercusAudioSubmixInfo,
++) -> bool {
++	let Some(session) = (unsafe { session.as_ref() }) else {
++		return false;
++	};
++	if out.is_null() {
++		return false;
++	}
++	let Ok(index) = usize::try_from(index) else {
++		return false;
++	};
++	let Some(sequence) = current_sequence(session) else {
++		return false;
++	};
++	let Ok(Some(info)) =
++		crate::editor_commands::with_audio_submixes(&session.project(), sequence, |submixes| {
++			let bus = submixes.get(index)?;
++			let bytes = bus.name.as_bytes();
++			let mut info = QuercusAudioSubmixInfo {
++				id: bus.id,
++				gain: bus.gain,
++				pan: bus.pan,
++				muted: bus.muted,
++				solo: bus.solo,
++				effect_count: i32::try_from(bus.audio_effects.len()).unwrap_or(i32::MAX),
++				..Default::default()
++			};
++			if bytes.len() >= info.name.len() || bytes.contains(&0) {
++				return None;
++			}
++			info.name[..bytes.len()].copy_from_slice(bytes);
++			Some(info)
++		})
++	else {
++		return false;
++	};
++	unsafe {
++		out.write(info);
++	}
++	true
++}
++
++/// Creates a new named single-layer audio submix bus on the current sequence
++/// as one undo entry.
++///
++/// When `out_id` is non-null, writes the newly assigned non-zero submix bus id
++/// into `*out_id` on success.
++///
++/// # Returns
++///
++/// `false` for a null/invalid session, no current sequence, a null/non-UTF-8
++/// `name`, or an empty, overly long (`>= 128` bytes), or XML-incompatible name.
++///
++/// # Safety
++///
++/// `session` must be null or a live handle from this ABI, `name` must be null
++/// or point to `name_len` readable bytes of valid UTF-8, and `out_id` must be
++/// null or point to one writable `u32`.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn quercus_editor_create_audio_submix(
++	session: *const EditorSessionHandle,
++	name: *const u8,
++	name_len: usize,
++	out_id: *mut u32,
++) -> bool {
++	let Some(session) = (unsafe { session.as_ref() }) else {
++		return false;
++	};
++	let Some(name) = (unsafe { str_arg(name, name_len) }) else {
++		return false;
++	};
++	let Some(sequence) = current_sequence(session) else {
++		return false;
++	};
++	let Ok(id) = crate::editor_commands::create_audio_submix(&session.project(), sequence, name)
++	else {
++		return false;
++	};
++	if !out_id.is_null() {
++		unsafe {
++			out_id.write(id);
++		}
++	}
++	true
++}
++
++/// Removes an audio submix bus and unassigns all audio tracks routed to it as
++/// one atomic undo entry.
++///
++/// # Returns
++///
++/// `false` for a null/invalid session, no current sequence, or an unknown/zero
++/// `submix_id`.
++///
++/// # Safety
++///
++/// `session` must be null or a live handle from this ABI, and must not be used
++/// concurrently from another thread for the duration of the call.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn quercus_editor_remove_audio_submix(
++	session: *const EditorSessionHandle,
++	submix_id: u32,
++) -> bool {
++	let Some(session) = (unsafe { session.as_ref() }) else {
++		return false;
++	};
++	let Some(sequence) = current_sequence(session) else {
++		return false;
++	};
++	crate::editor_commands::remove_audio_submix(&session.project(), sequence, submix_id).is_ok()
++}
++
++/// Renames an audio submix bus on the current sequence as one undo entry.
++///
++/// Writing the name already stored is a no-op and records no undo entry.
++///
++/// # Returns
++///
++/// `false` for a null/invalid session, no current sequence, an unknown/zero
++/// `submix_id`, a null/non-UTF-8 `name`, or an empty, overly long (`>= 128`
++/// bytes), or XML-incompatible name.
++///
++/// # Safety
++///
++/// `session` must be null or a live handle from this ABI, and `name` must be
++/// null or point to `name_len` readable bytes of valid UTF-8.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn quercus_editor_rename_audio_submix(
++	session: *const EditorSessionHandle,
++	submix_id: u32,
++	name: *const u8,
++	name_len: usize,
++) -> bool {
++	let Some(session) = (unsafe { session.as_ref() }) else {
++		return false;
++	};
++	let Some(name) = (unsafe { str_arg(name, name_len) }) else {
++		return false;
++	};
++	let Some(sequence) = current_sequence(session) else {
++		return false;
++	};
++	crate::editor_commands::rename_audio_submix(&session.project(), sequence, submix_id, name)
++		.is_ok()
++}
++
++/// Sets an audio submix bus's gain, stereo balance pan, mute, and solo flags
++/// as one undo entry.
++///
++/// `gain` must be finite in `0.0..=4.0` and `pan` must be finite in
++/// `-1.0..=1.0`. Writing values already stored is a no-op and records no undo
++/// entry.
++///
++/// # Returns
++///
++/// `false` for a null/invalid session, no current sequence, an unknown/zero
++/// `submix_id`, or out-of-range/non-finite `gain` or `pan`.
++///
++/// # Safety
++///
++/// `session` must be null or a live handle from this ABI, and must not be used
++/// concurrently from another thread for the duration of the call.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn quercus_editor_set_audio_submix_state(
++	session: *const EditorSessionHandle,
++	submix_id: u32,
++	gain: f64,
++	pan: f64,
++	muted: bool,
++	solo: bool,
++) -> bool {
++	let Some(session) = (unsafe { session.as_ref() }) else {
++		return false;
++	};
++	let Some(sequence) = current_sequence(session) else {
++		return false;
++	};
++	crate::editor_commands::set_audio_submix_state(
++		&session.project(),
++		sequence,
++		submix_id,
++		gain,
++		pan,
++		muted,
++		solo,
++	)
++	.is_ok()
++}
++
++/// Reads an audio track's assigned submix bus id into `out_submix_id`.
++///
++/// Writes `0` into `*out_submix_id` when the track routes directly to the
++/// master bus, or the non-zero submix bus id when assigned.
++///
++/// # Returns
++///
++/// `false` for a null/invalid session, a non-audio or invalid `track`, or a
++/// null `out_submix_id` (nothing is written).
++///
++/// # Safety
++///
++/// `session` must be null or a live handle from this ABI, and `out_submix_id`
++/// must be null or point to one writable `u32`.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn quercus_editor_track_audio_submix(
++	session: *const EditorSessionHandle,
++	track: u64,
++	out_submix_id: *mut u32,
++) -> bool {
++	let Some(session) = (unsafe { session.as_ref() }) else {
++		return false;
++	};
++	if out_submix_id.is_null() {
++		return false;
++	}
++	let Some(track) = NodeId::from_identity(track) else {
++		return false;
++	};
++	let Ok(submix) = crate::editor_commands::track_audio_submix(&session.project(), track) else {
++		return false;
++	};
++	unsafe {
++		out_submix_id.write(submix.unwrap_or(0));
++	}
++	true
++}
++
++/// Assigns or clears an audio track's single-layer submix bus routing as one
++/// undo entry.
++///
++/// Passing `submix_id == 0` clears the assignment so the track routes directly
++/// to the master bus. A non-zero `submix_id` must exist on the track's owning
++/// sequence. Writing the already stored assignment is a no-op and records no
++/// undo entry.
++///
++/// # Returns
++///
++/// `false` for a null/invalid session, a non-audio or invalid `track`, or an
++/// unknown non-zero `submix_id`.
++///
++/// # Safety
++///
++/// `session` must be null or a live handle from this ABI, and must not be used
++/// concurrently from another thread for the duration of the call.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn quercus_editor_set_track_audio_submix(
++	session: *const EditorSessionHandle,
++	track: u64,
++	submix_id: u32,
++) -> bool {
++	let Some(session) = (unsafe { session.as_ref() }) else {
++		return false;
++	};
++	let Some(track) = NodeId::from_identity(track) else {
++		return false;
++	};
++	let target = (submix_id != 0).then_some(submix_id);
++	crate::editor_commands::set_track_audio_submix(&session.project(), track, target).is_ok()
++}
++
++/// Reads one audio submix effect entry's type id and enabled flag into `out`.
++///
++/// `index` is the zero-based position in the submix bus's audio effect chain.
++/// On success `out.type_id` is NUL-filled and holds the NUL-terminated type id,
++/// and `out.enabled` mirrors the chain entry.
++///
++/// # Returns
++///
++/// `false` for a null/invalid session, no current sequence, an unknown/zero
++/// `submix_id`, a negative or out-of-range `index`, a null `out`, or a type id
++/// that does not fit the 128-byte buffer.
++///
++/// # Safety
++///
++/// `session` must be null or a live handle from this ABI, and `out` must be
++/// null or point to one writable [`QuercusClipAudioEffectInfo`].
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn quercus_editor_audio_submix_effect_info(
++	session: *const EditorSessionHandle,
++	submix_id: u32,
++	index: i32,
++	out: *mut QuercusClipAudioEffectInfo,
++) -> bool {
++	let Some(session) = (unsafe { session.as_ref() }) else {
++		return false;
++	};
++	if out.is_null() {
++		return false;
++	}
++	let Ok(index) = usize::try_from(index) else {
++		return false;
++	};
++	let Some(sequence) = current_sequence(session) else {
++		return false;
++	};
++	let Ok(Some(info)) =
++		crate::editor_commands::with_audio_submix(&session.project(), sequence, submix_id, |bus| {
++			let effect = bus.audio_effects.get(index)?;
++			let bytes = effect.type_id.as_bytes();
++			let mut info = QuercusClipAudioEffectInfo {
++				enabled: effect.enabled,
++				..Default::default()
++			};
++			if bytes.len() >= info.type_id.len() || bytes.contains(&0) {
++				return None;
++			}
++			info.type_id[..bytes.len()].copy_from_slice(bytes);
++			Some(info)
++		})
++	else {
++		return false;
++	};
++	unsafe {
++		out.write(info);
++	}
++	true
++}
++
++/// Reads one static scalar parameter of an audio submix effect entry into
++/// `out_value`.
++///
++/// # Returns
++///
++/// `false` for a null/invalid session, no current sequence, an unknown/zero
++/// `submix_id`, a negative or out-of-range `index`, a null/non-UTF-8 or
++/// XML-incompatible `input_id`, a null `out_value`, or a parameter not stored
++/// on that entry.
++///
++/// # Safety
++///
++/// `session` must be null or a live handle from this ABI, `input_id` must be
++/// null or point to `input_id_len` readable bytes of valid UTF-8, and
++/// `out_value` must be null or point to one writable `f64`.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn quercus_editor_audio_submix_effect_param(
++	session: *const EditorSessionHandle,
++	submix_id: u32,
++	index: i32,
++	input_id: *const u8,
++	input_id_len: usize,
++	out_value: *mut f64,
++) -> bool {
++	let Some(session) = (unsafe { session.as_ref() }) else {
++		return false;
++	};
++	if out_value.is_null() {
++		return false;
++	}
++	let Ok(index) = usize::try_from(index) else {
++		return false;
++	};
++	let Some(input_id) = (unsafe { str_arg(input_id, input_id_len) }) else {
++		return false;
++	};
++	let Some(sequence) = current_sequence(session) else {
++		return false;
++	};
++	let Some(value) = crate::editor_commands::audio_submix_effect_param(
++		&session.project(),
++		sequence,
++		submix_id,
++		index,
++		input_id,
++	) else {
++		return false;
++	};
++	unsafe {
++		out_value.write(value);
++	}
++	true
++}
++
++/// Attaches an audio effect to a submix bus at `index` as one undo entry.
++///
++/// `index` is clamped to the chain length. Unknown type ids are stored and
++/// bypassed with a warning during mixing.
++///
++/// # Returns
++///
++/// `false` for a null/invalid session, no current sequence, an unknown/zero
++/// `submix_id`, a negative `index`, or a null, non-UTF-8, empty, overly long
++/// (`>= 128` bytes), or XML-incompatible `type_id`.
++///
++/// # Safety
++///
++/// `session` must be null or a live handle from this ABI, and `type_id` must
++/// be null or point to `type_id_len` readable bytes of valid UTF-8.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn quercus_editor_add_audio_submix_effect(
++	session: *const EditorSessionHandle,
++	submix_id: u32,
++	type_id: *const u8,
++	type_id_len: usize,
++	index: i32,
++) -> bool {
++	let Some(session) = (unsafe { session.as_ref() }) else {
++		return false;
++	};
++	let Some(type_id) = (unsafe { str_arg(type_id, type_id_len) }) else {
++		return false;
++	};
++	let Ok(index) = usize::try_from(index) else {
++		return false;
++	};
++	let Some(sequence) = current_sequence(session) else {
++		return false;
++	};
++	crate::editor_commands::add_audio_submix_effect(
++		&session.project(),
++		sequence,
++		submix_id,
++		type_id,
++		index,
++	)
++	.is_ok()
++}
++
++/// Removes one entry of an audio submix bus's effect chain as one undo entry.
++///
++/// # Returns
++///
++/// `false` for a null/invalid session, no current sequence, an unknown/zero
++/// `submix_id`, or a negative or out-of-range `index`.
++///
++/// # Safety
++///
++/// `session` must be null or a live handle from this ABI, and must not be used
++/// concurrently from another thread for the duration of the call.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn quercus_editor_remove_audio_submix_effect(
++	session: *const EditorSessionHandle,
++	submix_id: u32,
++	index: i32,
++) -> bool {
++	let Some(session) = (unsafe { session.as_ref() }) else {
++		return false;
++	};
++	let Ok(index) = usize::try_from(index) else {
++		return false;
++	};
++	let Some(sequence) = current_sequence(session) else {
++		return false;
++	};
++	crate::editor_commands::remove_audio_submix_effect(
++		&session.project(),
++		sequence,
++		submix_id,
++		index,
++	)
++	.is_ok()
++}
++
++/// Enables or disables one entry of an audio submix bus's effect chain as one
++/// undo entry.
++///
++/// Writing the state already stored is a no-op and records no undo entry.
++///
++/// # Returns
++///
++/// `false` for a null/invalid session, no current sequence, an unknown/zero
++/// `submix_id`, or a negative or out-of-range `index`.
++///
++/// # Safety
++///
++/// `session` must be null or a live handle from this ABI, and must not be used
++/// concurrently from another thread for the duration of the call.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn quercus_editor_set_audio_submix_effect_enabled(
++	session: *const EditorSessionHandle,
++	submix_id: u32,
++	index: i32,
++	enabled: bool,
++) -> bool {
++	let Some(session) = (unsafe { session.as_ref() }) else {
++		return false;
++	};
++	let Ok(index) = usize::try_from(index) else {
++		return false;
++	};
++	let Some(sequence) = current_sequence(session) else {
++		return false;
++	};
++	crate::editor_commands::set_audio_submix_effect_enabled(
++		&session.project(),
++		sequence,
++		submix_id,
++		index,
++		enabled,
++	)
++	.is_ok()
++}
++
++/// Sets one static float parameter of an audio submix effect entry as one undo
++/// entry.
++///
++/// Writing the value already stored is a no-op and records no undo entry.
++///
++/// # Returns
++///
++/// `false` for a null/invalid session, no current sequence, an unknown/zero
++/// `submix_id`, a negative or out-of-range `index`, a null/non-UTF-8 or
++/// XML-incompatible `input_id`, or a non-finite `value`.
++///
++/// # Safety
++///
++/// `session` must be null or a live handle from this ABI, and `input_id` must
++/// be null or point to `input_id_len` readable bytes of valid UTF-8.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn quercus_editor_set_audio_submix_effect_param(
++	session: *const EditorSessionHandle,
++	submix_id: u32,
++	index: i32,
++	input_id: *const u8,
++	input_id_len: usize,
++	value: f64,
++) -> bool {
++	let Some(session) = (unsafe { session.as_ref() }) else {
++		return false;
++	};
++	let Some(input_id) = (unsafe { str_arg(input_id, input_id_len) }) else {
++		return false;
++	};
++	let Ok(index) = usize::try_from(index) else {
++		return false;
++	};
++	let Some(sequence) = current_sequence(session) else {
++		return false;
++	};
++	crate::editor_commands::set_audio_submix_effect_param(
++		&session.project(),
++		sequence,
++		submix_id,
++		index,
++		input_id,
++		value,
++	)
++	.is_ok()
++}
++
++/// Reads the explicit sidechain source track id of one audio submix effect
++/// entry into `out_track`.
++///
++/// Writes `0` into `*out_track` when no explicit sidechain track is configured,
++/// or the non-zero sidechain track identity when set.
++///
++/// # Returns
++///
++/// `false` for a null/invalid session, no current sequence, an unknown/zero
++/// `submix_id`, a negative or out-of-range `index`, or a null `out_track`.
++///
++/// # Safety
++///
++/// `session` must be null or a live handle from this ABI, and `out_track` must
++/// be null or point to one writable `u64`.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn quercus_editor_audio_submix_effect_sidechain_track(
++	session: *const EditorSessionHandle,
++	submix_id: u32,
++	index: i32,
++	out_track: *mut u64,
++) -> bool {
++	let Some(session) = (unsafe { session.as_ref() }) else {
++		return false;
++	};
++	if out_track.is_null() {
++		return false;
++	}
++	let Ok(index) = usize::try_from(index) else {
++		return false;
++	};
++	let Some(sequence) = current_sequence(session) else {
++		return false;
++	};
++	let Ok(sidechain) = crate::editor_commands::audio_submix_effect_sidechain_track(
++		&session.project(),
++		sequence,
++		submix_id,
++		index,
++	) else {
++		return false;
++	};
++	unsafe {
++		out_track.write(sidechain.map(|id| id.identity()).unwrap_or(0));
++	}
++	true
++}
++
++/// Sets or clears the explicit sidechain source track of one audio submix
++/// effect entry as one undo entry.
++///
++/// Passing `sidechain_track == 0` clears the explicit sidechain routing. A
++/// non-zero `sidechain_track` requires the effect to be `Ducking` and
++/// `sidechain_track` to name an audio track in the current sequence.
++///
++/// # Returns
++///
++/// `false` for a null/invalid session, no current sequence, an unknown/zero
++/// `submix_id`, a negative or out-of-range `index`, a non-ducking effect when
++/// `sidechain_track != 0`, or an invalid, non-audio, or cross-sequence
++/// `sidechain_track`.
++///
++/// # Safety
++///
++/// `session` must be null or a live handle from this ABI, and must not be used
++/// concurrently from another thread for the duration of the call.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn quercus_editor_set_audio_submix_effect_sidechain_track(
++	session: *const EditorSessionHandle,
++	submix_id: u32,
++	index: i32,
++	sidechain_track: u64,
++) -> bool {
++	let Some(session) = (unsafe { session.as_ref() }) else {
++		return false;
++	};
++	let Ok(index) = usize::try_from(index) else {
++		return false;
++	};
++	let Some(sequence) = current_sequence(session) else {
++		return false;
++	};
++	let target = if sidechain_track == 0 {
++		None
++	} else {
++		let Some(id) = NodeId::from_identity(sidechain_track) else {
++			return false;
++		};
++		Some(id)
++	};
++	crate::editor_commands::set_audio_submix_effect_sidechain_track(
++		&session.project(),
++		sequence,
++		submix_id,
++		index,
++		target,
++	)
++	.is_ok()
++}
++
+ #[cfg(test)]
+ mod tests {
+ 	use super::*;
+diff --git a/crates/quercus-engine/src/editor_commands.rs b/crates/quercus-engine/src/editor_commands.rs
+index 71c14afc..ddbd6849 100644
+--- a/crates/quercus-engine/src/editor_commands.rs
++++ b/crates/quercus-engine/src/editor_commands.rs
+@@ -30,7 +30,9 @@ mod multicam;
+ pub use multicam::*;
+ mod audio_bus;
+ pub use audio_bus::*;
++mod submix_audio;
+ mod track_audio;
++pub use submix_audio::*;
+ pub use track_audio::*;
+ mod audio_keyframes;
+ pub use audio_keyframes::*;
+diff --git a/crates/quercus-engine/src/editor_commands/submix_audio.rs b/crates/quercus-engine/src/editor_commands/submix_audio.rs
+new file mode 100644
+index 00000000..b8b4fb7a
+--- /dev/null
++++ b/crates/quercus-engine/src/editor_commands/submix_audio.rs
+@@ -0,0 +1,658 @@
++// Quercus Video Editor - Non-Linear Video Editor
++// Copyright (C) 2026 Quercus Team
++//
++// This program is free software: you can redistribute it and/or modify
++// it under the terms of the GNU General Public License as published by
++// the Free Software Foundation, either version 3 of the License, or
++// (at your option) any later version.
++//
++// This program is distributed in the hope that it will be useful,
++// but WITHOUT ANY WARRANTY; without even the implied warranty of
++// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++// GNU General Public License for more details.
++//
++// You should have received a copy of the GNU General Public License
++// along with this program.  If not, see <http://www.gnu.org/licenses/>.
++
++//! Single-layer sequence audio submix / group bus queries and undoable
++//! commands.
++//!
++//! Submix buses live directly on [`SequenceBehavior::audio_submixes`] and each
++//! audio track's assignment lives on [`TrackBehavior::audio_submix`], so both
++//! persist in `.ove` project XML and survive deep copies and undo/redo cleanly.
++
++use super::prelude::*;
++use super::project::{lock, sequence_behavior, track_behavior, track_list_behavior};
++use super::track_audio::{owning_sequence_of_track, validate_xml_id};
++use quercus_node::block::{AUDIO_EFFECT_DUCKING_TYPE_ID, ClipAudioEffect};
++use quercus_node::sequence::AudioSubmixBus;
++use quercus_node::value::NodeValue;
++use quercus_undo::error::Error;
++
++/// Maximum UTF-8 byte length of a submix bus name (fits a 128-byte C buffer
++/// with trailing NUL).
++const MAX_SUBMIX_NAME_BYTES: usize = 127;
++
++/// Validate a submix bus name at the public API boundary.
++fn validate_submix_name(raw: &str) -> Result<&str, String> {
++	let name = validate_xml_id(raw, "audio submix name")?;
++	if name.len() > MAX_SUBMIX_NAME_BYTES {
++		return Err("audio submix name must be shorter than 128 bytes".into());
++	}
++	Ok(name)
++}
++
++/// Validate a submix bus gain value (`0.0..=4.0`, finite).
++fn validate_submix_gain(gain: f64) -> Result<f64, String> {
++	if !gain.is_finite() || !(0.0..=4.0).contains(&gain) {
++		return Err("audio submix gain must be finite and within 0.0..=4.0".into());
++	}
++	Ok(gain)
++}
++
++/// Validate a submix bus stereo balance pan value (`-1.0..=1.0`, finite).
++fn validate_submix_pan(pan: f64) -> Result<f64, String> {
++	if !pan.is_finite() || !(-1.0..=1.0).contains(&pan) {
++		return Err("audio submix pan must be finite and within -1.0..=1.0".into());
++	}
++	Ok(pan)
++}
++
++/// Validate that `target` is a live audio track belonging to `own_sequence`.
++fn validate_submix_sidechain_target(
++	graph: &Graph,
++	own_sequence: NodeId,
++	target: NodeId,
++) -> Result<(), String> {
++	let target_behavior = track_behavior(graph, target)
++		.ok_or_else(|| "sidechain target is not a track".to_string())?;
++	if target_behavior.kind != TrackType::Audio {
++		return Err("sidechain target must be an audio track".into());
++	}
++	let target_sequence = owning_sequence_of_track(graph, target)
++		.ok_or_else(|| "sidechain target track is not in a sequence".to_string())?;
++	if target_sequence != own_sequence {
++		return Err("sidechain target track must belong to the same sequence".into());
++	}
++	Ok(())
++}
++
++/// Replace `SequenceBehavior::audio_submixes` (and optionally advance
++/// `next_audio_submix_id`) and mark the project modified.
++fn set_sequence_submixes(
++	project: &ProjectRef,
++	sequence: NodeId,
++	submixes: &[AudioSubmixBus],
++	min_next_id: Option<u32>,
++) {
++	let mut guard = lock(project);
++	if let Some(seq) = guard
++		.graph
++		.get_mut(sequence)
++		.and_then(|entry| entry.behavior.as_any_mut())
++		.and_then(|behavior| behavior.downcast_mut::<SequenceBehavior>())
++	{
++		seq.audio_submixes = submixes.to_vec();
++		if let Some(next_id) = min_next_id {
++			seq.next_audio_submix_id = seq.next_audio_submix_id.max(next_id);
++		}
++		guard.modified = true;
++	}
++}
++
++/// Replace `SequenceBehavior::audio_submixes` and update `TrackBehavior::audio_submix`
++/// on the listed tracks atomically under one project lock.
++fn set_sequence_submixes_and_track_assignments(
++	project: &ProjectRef,
++	sequence: NodeId,
++	submixes: &[AudioSubmixBus],
++	tracks: &[NodeId],
++	assignment: Option<u32>,
++) {
++	let mut guard = lock(project);
++	if let Some(seq) = guard
++		.graph
++		.get_mut(sequence)
++		.and_then(|entry| entry.behavior.as_any_mut())
++		.and_then(|behavior| behavior.downcast_mut::<SequenceBehavior>())
++	{
++		seq.audio_submixes = submixes.to_vec();
++	}
++	for &track_id in tracks {
++		if let Some(track) = guard
++			.graph
++			.get_mut(track_id)
++			.and_then(|entry| entry.behavior.as_any_mut())
++			.and_then(|behavior| behavior.downcast_mut::<TrackBehavior>())
++		{
++			track.audio_submix = assignment;
++		}
++	}
++	guard.modified = true;
++}
++
++/// Replace `TrackBehavior::audio_submix` on `track` and mark the project
++/// modified.
++fn set_track_submix_assignment(project: &ProjectRef, track: NodeId, submix_id: Option<u32>) {
++	let mut guard = lock(project);
++	if let Some(behavior) = guard
++		.graph
++		.get_mut(track)
++		.and_then(|entry| entry.behavior.as_any_mut())
++		.and_then(|behavior| behavior.downcast_mut::<TrackBehavior>())
++	{
++		behavior.audio_submix = submix_id;
++		guard.modified = true;
++	}
++}
++
++/// Apply `update` to a cloned sequence submix list and push one undo row when
++/// anything changed.
++fn update_sequence_submixes(
++	project: &ProjectRef,
++	sequence: NodeId,
++	label: &'static str,
++	update: impl FnOnce(&mut Vec<AudioSubmixBus>) -> Result<bool, String>,
++) -> Result<(), String> {
++	quercus_undo::global::push_prepared(label, || {
++		let (old, new) = {
++			let guard = lock(project);
++			let seq = sequence_behavior(&guard.graph, sequence)
++				.ok_or_else(|| Error::Failed("the node is not a sequence".into()))?;
++			let mut new = seq.audio_submixes.clone();
++			if !update(&mut new).map_err(Error::Failed)? || new == seq.audio_submixes {
++				return Ok(None);
++			}
++			(seq.audio_submixes.clone(), new)
++		};
++		let redo_project = project.clone();
++		let undo_project = project.clone();
++		Ok(Some(quercus_undo::undocommand::UndoCommand::from_closures(
++			move || set_sequence_submixes(&redo_project, sequence, &new, None),
++			move || set_sequence_submixes(&undo_project, sequence, &old, None),
++		)))
++	})
++	.map_err(|e| e.to_string())
++}
++
++/// Borrow a sequence's audio submix buses under the project lock.
++pub fn with_audio_submixes<R>(
++	project: &ProjectRef,
++	sequence: NodeId,
++	f: impl FnOnce(&[AudioSubmixBus]) -> R,
++) -> Result<R, String> {
++	let guard = lock(project);
++	let seq = sequence_behavior(&guard.graph, sequence)
++		.ok_or_else(|| "the node is not a sequence".to_string())?;
++	Ok(f(&seq.audio_submixes))
++}
++
++/// Borrow one audio submix bus by id under the project lock.
++pub fn with_audio_submix<R>(
++	project: &ProjectRef,
++	sequence: NodeId,
++	submix_id: u32,
++	f: impl FnOnce(&AudioSubmixBus) -> R,
++) -> Result<R, String> {
++	with_audio_submixes(project, sequence, |submixes| {
++		submixes
++			.iter()
++			.find(|bus| bus.id == submix_id && submix_id != 0)
++			.map(f)
++			.ok_or_else(|| "audio submix bus not found".to_string())
++	})?
++}
++
++/// Count the audio submix buses on `sequence`.
++pub fn audio_submix_count(project: &ProjectRef, sequence: NodeId) -> Result<usize, String> {
++	with_audio_submixes(project, sequence, <[AudioSubmixBus]>::len)
++}
++
++/// Read an owned snapshot of `sequence`'s audio submix buses.
++pub fn audio_submixes(
++	project: &ProjectRef,
++	sequence: NodeId,
++) -> Result<Vec<AudioSubmixBus>, String> {
++	with_audio_submixes(project, sequence, <[AudioSubmixBus]>::to_vec)
++}
++
++/// Create a new named audio submix bus on `sequence` as one undo row and
++/// return its stable non-zero sequence-local id.
++pub fn create_audio_submix(
++	project: &ProjectRef,
++	sequence: NodeId,
++	name: &str,
++) -> Result<u32, String> {
++	let name = validate_submix_name(name)?.to_string();
++	let mut created_id = 0u32;
++	quercus_undo::global::push_prepared("Create Audio Submix", || {
++		let (old, new, next_id) = {
++			let guard = lock(project);
++			let seq = sequence_behavior(&guard.graph, sequence)
++				.ok_or_else(|| Error::Failed("the node is not a sequence".into()))?;
++			let floor = seq
++				.audio_submixes
++				.iter()
++				.map(|bus| bus.id)
++				.max()
++				.unwrap_or(0)
++				.checked_add(1)
++				.ok_or_else(|| Error::Failed("audio submix id space exhausted".into()))?;
++			let id = seq.next_audio_submix_id.max(floor).max(1);
++			if seq.audio_submixes.iter().any(|bus| bus.id == id) {
++				return Err(Error::Failed("audio submix id space exhausted".into()));
++			}
++			let next_id = id.saturating_add(1);
++			let old = seq.audio_submixes.clone();
++			let mut new = old.clone();
++			new.push(AudioSubmixBus::new(id, name.clone()));
++			created_id = id;
++			(old, new, next_id)
++		};
++		let redo_project = project.clone();
++		let undo_project = project.clone();
++		Ok(Some(quercus_undo::undocommand::UndoCommand::from_closures(
++			move || set_sequence_submixes(&redo_project, sequence, &new, Some(next_id)),
++			move || set_sequence_submixes(&undo_project, sequence, &old, None),
++		)))
++	})
++	.map_err(|e| e.to_string())?;
++	Ok(created_id)
++}
++
++/// Remove an audio submix bus and unassign all audio tracks in `sequence`
++/// routed to it as one atomic undo row.
++pub fn remove_audio_submix(
++	project: &ProjectRef,
++	sequence: NodeId,
++	submix_id: u32,
++) -> Result<(), String> {
++	if submix_id == 0 {
++		return Err("audio submix bus not found".into());
++	}
++	quercus_undo::global::push_prepared("Remove Audio Submix", || {
++		let (old, new, affected_tracks) = {
++			let guard = lock(project);
++			let seq = sequence_behavior(&guard.graph, sequence)
++				.ok_or_else(|| Error::Failed("the node is not a sequence".into()))?;
++			let Some(pos) = seq
++				.audio_submixes
++				.iter()
++				.position(|bus| bus.id == submix_id)
++			else {
++				return Err(Error::Failed("audio submix bus not found".into()));
++			};
++			let old = seq.audio_submixes.clone();
++			let mut new = old.clone();
++			new.remove(pos);
++			let mut affected_tracks = Vec::new();
++			for &list_id in &seq.track_lists {
++				let Some(list) = track_list_behavior(&guard.graph, list_id) else {
++					continue;
++				};
++				if list.kind != TrackType::Audio {
++					continue;
++				}
++				for &track_id in &list.tracks {
++					if track_behavior(&guard.graph, track_id)
++						.is_some_and(|t| t.audio_submix == Some(submix_id))
++					{
++						affected_tracks.push(track_id);
++					}
++				}
++			}
++			(old, new, affected_tracks)
++		};
++		let redo_project = project.clone();
++		let undo_project = project.clone();
++		let redo_tracks = affected_tracks.clone();
++		let undo_tracks = affected_tracks;
++		Ok(Some(quercus_undo::undocommand::UndoCommand::from_closures(
++			move || {
++				set_sequence_submixes_and_track_assignments(
++					&redo_project,
++					sequence,
++					&new,
++					&redo_tracks,
++					None,
++				)
++			},
++			move || {
++				set_sequence_submixes_and_track_assignments(
++					&undo_project,
++					sequence,
++					&old,
++					&undo_tracks,
++					Some(submix_id),
++				)
++			},
++		)))
++	})
++	.map_err(|e| e.to_string())
++}
++
++/// Rename an audio submix bus as one undo row. Setting the existing name is a
++/// no-op and pushes no undo row.
++pub fn rename_audio_submix(
++	project: &ProjectRef,
++	sequence: NodeId,
++	submix_id: u32,
++	name: &str,
++) -> Result<(), String> {
++	if submix_id == 0 {
++		return Err("audio submix bus not found".into());
++	}
++	let name = validate_submix_name(name)?.to_string();
++	update_sequence_submixes(project, sequence, "Rename Audio Submix", |submixes| {
++		let bus = submixes
++			.iter_mut()
++			.find(|bus| bus.id == submix_id)
++			.ok_or_else(|| "audio submix bus not found".to_string())?;
++		if bus.name == name {
++			return Ok(false);
++		}
++		bus.name = name;
++		Ok(true)
++	})
++}
++
++/// Set an audio submix bus's gain, pan, mute, and solo flags as one undo row.
++/// Writing the already stored state is a no-op and pushes no undo row.
++pub fn set_audio_submix_state(
++	project: &ProjectRef,
++	sequence: NodeId,
++	submix_id: u32,
++	gain: f64,
++	pan: f64,
++	muted: bool,
++	solo: bool,
++) -> Result<(), String> {
++	if submix_id == 0 {
++		return Err("audio submix bus not found".into());
++	}
++	let gain = validate_submix_gain(gain)?;
++	let pan = validate_submix_pan(pan)?;
++	update_sequence_submixes(project, sequence, "Set Audio Submix State", |submixes| {
++		let bus = submixes
++			.iter_mut()
++			.find(|bus| bus.id == submix_id)
++			.ok_or_else(|| "audio submix bus not found".to_string())?;
++		if bus.gain == gain && bus.pan == pan && bus.muted == muted && bus.solo == solo {
++			return Ok(false);
++		}
++		bus.gain = gain;
++		bus.pan = pan;
++		bus.muted = muted;
++		bus.solo = solo;
++		Ok(true)
++	})
++}
++
++/// Read an audio track's assigned submix bus id (`None` = direct to master).
++pub fn track_audio_submix(project: &ProjectRef, track: NodeId) -> Result<Option<u32>, String> {
++	let guard = lock(project);
++	let behavior =
++		track_behavior(&guard.graph, track).ok_or_else(|| "the node is not a track".to_string())?;
++	if behavior.kind != TrackType::Audio {
++		return Err("audio submix routing is only supported on audio tracks".into());
++	}
++	Ok(behavior.audio_submix.filter(|&id| id != 0))
++}
++
++/// Assign or clear an audio track's single-layer submix bus routing as one
++/// undo row. Passing `None` routes directly to the master bus.
++pub fn set_track_audio_submix(
++	project: &ProjectRef,
++	track: NodeId,
++	submix_id: Option<u32>,
++) -> Result<(), String> {
++	if submix_id == Some(0) {
++		return Err("audio submix bus not found".into());
++	}
++	quercus_undo::global::push_prepared("Set Track Audio Submix", || {
++		let old = {
++			let guard = lock(project);
++			let behavior = track_behavior(&guard.graph, track)
++				.ok_or_else(|| Error::Failed("the node is not a track".into()))?;
++			if behavior.kind != TrackType::Audio {
++				return Err(Error::Failed(
++					"audio submix routing is only supported on audio tracks".into(),
++				));
++			}
++			if let Some(target_id) = submix_id {
++				let own_seq = owning_sequence_of_track(&guard.graph, track)
++					.ok_or_else(|| Error::Failed("track is not attached to a sequence".into()))?;
++				let seq = sequence_behavior(&guard.graph, own_seq)
++					.ok_or_else(|| Error::Failed("the node is not a sequence".into()))?;
++				if seq.audio_submix(target_id).is_none() {
++					return Err(Error::Failed("audio submix bus not found".into()));
++				}
++			}
++			let current = behavior.audio_submix.filter(|&id| id != 0);
++			if current == submix_id {
++				return Ok(None);
++			}
++			current
++		};
++		let redo_project = project.clone();
++		let undo_project = project.clone();
++		Ok(Some(quercus_undo::undocommand::UndoCommand::from_closures(
++			move || set_track_submix_assignment(&redo_project, track, submix_id),
++			move || set_track_submix_assignment(&undo_project, track, old),
++		)))
++	})
++	.map_err(|e| e.to_string())
++}
++
++/// Read one static scalar parameter of a submix bus effect entry.
++pub fn audio_submix_effect_param(
++	project: &ProjectRef,
++	sequence: NodeId,
++	submix_id: u32,
++	index: usize,
++	input_id: &str,
++) -> Option<f64> {
++	let input_id = validate_xml_id(input_id, "audio submix effect input id").ok()?;
++	with_audio_submix(project, sequence, submix_id, |bus| {
++		bus.audio_effects
++			.get(index)?
++			.param(input_id)
++			.map(NodeValue::to_double)
++	})
++	.ok()?
++}
++
++/// Attach an audio effect to a submix bus at `index` (clamped to the chain
++/// length) as one undo row.
++pub fn add_audio_submix_effect(
++	project: &ProjectRef,
++	sequence: NodeId,
++	submix_id: u32,
++	type_id: &str,
++	index: usize,
++) -> Result<(), String> {
++	if submix_id == 0 {
++		return Err("audio submix bus not found".into());
++	}
++	let type_id = validate_xml_id(type_id, "audio submix effect type id")?;
++	if type_id.len() >= 128 {
++		return Err("audio submix effect type id must be shorter than 128 bytes".into());
++	}
++	let effect = ClipAudioEffect::new(type_id);
++	update_sequence_submixes(project, sequence, "Add Audio Submix Effect", |submixes| {
++		let bus = submixes
++			.iter_mut()
++			.find(|bus| bus.id == submix_id)
++			.ok_or_else(|| "audio submix bus not found".to_string())?;
++		let index = index.min(bus.audio_effects.len());
++		bus.audio_effects.insert(index, effect);
++		Ok(true)
++	})
++}
++
++/// Remove one entry from a submix bus's effect chain as one undo row.
++pub fn remove_audio_submix_effect(
++	project: &ProjectRef,
++	sequence: NodeId,
++	submix_id: u32,
++	index: usize,
++) -> Result<(), String> {
++	if submix_id == 0 {
++		return Err("audio submix bus not found".into());
++	}
++	update_sequence_submixes(
++		project,
++		sequence,
++		"Remove Audio Submix Effect",
++		|submixes| {
++			let bus = submixes
++				.iter_mut()
++				.find(|bus| bus.id == submix_id)
++				.ok_or_else(|| "audio submix bus not found".to_string())?;
++			if index >= bus.audio_effects.len() {
++				return Err("audio submix effect index out of range".into());
++			}
++			bus.audio_effects.remove(index);
++			Ok(true)
++		},
++	)
++}
++
++/// Enable or disable one entry of a submix bus's effect chain as one undo row.
++pub fn set_audio_submix_effect_enabled(
++	project: &ProjectRef,
++	sequence: NodeId,
++	submix_id: u32,
++	index: usize,
++	enabled: bool,
++) -> Result<(), String> {
++	if submix_id == 0 {
++		return Err("audio submix bus not found".into());
++	}
++	update_sequence_submixes(
++		project,
++		sequence,
++		"Set Audio Submix Effect Enabled",
++		|submixes| {
++			let bus = submixes
++				.iter_mut()
++				.find(|bus| bus.id == submix_id)
++				.ok_or_else(|| "audio submix bus not found".to_string())?;
++			let effect = bus
++				.audio_effects
++				.get_mut(index)
++				.ok_or_else(|| "audio submix effect index out of range".to_string())?;
++			if effect.enabled == enabled {
++				return Ok(false);
++			}
++			effect.enabled = enabled;
++			Ok(true)
++		},
++	)
++}
++
++/// Set one static float parameter of a submix bus effect entry as one undo
++/// row.
++pub fn set_audio_submix_effect_param(
++	project: &ProjectRef,
++	sequence: NodeId,
++	submix_id: u32,
++	index: usize,
++	input_id: &str,
++	value: f64,
++) -> Result<(), String> {
++	if submix_id == 0 {
++		return Err("audio submix bus not found".into());
++	}
++	let input_id = validate_xml_id(input_id, "audio submix effect input id")?;
++	if !value.is_finite() {
++		return Err("audio submix effect parameter must be finite".into());
++	}
++	let input_id = input_id.to_string();
++	update_sequence_submixes(
++		project,
++		sequence,
++		"Set Audio Submix Effect Param",
++		|submixes| {
++			let bus = submixes
++				.iter_mut()
++				.find(|bus| bus.id == submix_id)
++				.ok_or_else(|| "audio submix bus not found".to_string())?;
++			let effect = bus
++				.audio_effects
++				.get_mut(index)
++				.ok_or_else(|| "audio submix effect index out of range".to_string())?;
++			if effect.param(&input_id) == Some(&NodeValue::Float(value)) {
++				return Ok(false);
++			}
++			effect.set_param(&input_id, NodeValue::Float(value));
++			Ok(true)
++		},
++	)
++}
++
++/// Read the explicit sidechain source track of one submix bus effect entry.
++pub fn audio_submix_effect_sidechain_track(
++	project: &ProjectRef,
++	sequence: NodeId,
++	submix_id: u32,
++	index: usize,
++) -> Result<Option<NodeId>, String> {
++	with_audio_submix(project, sequence, submix_id, |bus| {
++		bus.audio_effects
++			.get(index)
++			.map(|effect| effect.sidechain_track)
++			.ok_or_else(|| "audio submix effect index out of range".to_string())
++	})?
++}
++
++/// Set or clear the explicit sidechain source track of one submix bus effect
++/// entry as one undo row.
++pub fn set_audio_submix_effect_sidechain_track(
++	project: &ProjectRef,
++	sequence: NodeId,
++	submix_id: u32,
++	index: usize,
++	sidechain_track: Option<NodeId>,
++) -> Result<(), String> {
++	if submix_id == 0 {
++		return Err("audio submix bus not found".into());
++	}
++	quercus_undo::global::push_prepared("Set Audio Submix Effect Sidechain", || {
++		let (old, new) = {
++			let guard = lock(project);
++			let seq = sequence_behavior(&guard.graph, sequence)
++				.ok_or_else(|| Error::Failed("the node is not a sequence".into()))?;
++			let Some(bus_pos) = seq.audio_submixes.iter().position(|b| b.id == submix_id) else {
++				return Err(Error::Failed("audio submix bus not found".into()));
++			};
++			let effect = seq.audio_submixes[bus_pos]
++				.audio_effects
++				.get(index)
++				.ok_or_else(|| Error::Failed("audio submix effect index out of range".into()))?;
++			if let Some(target) = sidechain_track {
++				if effect.type_id != AUDIO_EFFECT_DUCKING_TYPE_ID {
++					return Err(Error::Failed(
++						"explicit sidechain routing is only supported on Ducking effects".into(),
++					));
++				}
++				validate_submix_sidechain_target(&guard.graph, sequence, target)
++					.map_err(Error::Failed)?;
++			}
++			if effect.sidechain_track == sidechain_track {
++				return Ok(None);
++			}
++			let old = seq.audio_submixes.clone();
++			let mut new = old.clone();
++			new[bus_pos].audio_effects[index].sidechain_track = sidechain_track;
++			(old, new)
++		};
++		let redo_project = project.clone();
++		let undo_project = project.clone();
++		Ok(Some(quercus_undo::undocommand::UndoCommand::from_closures(
++			move || set_sequence_submixes(&redo_project, sequence, &new, None),
++			move || set_sequence_submixes(&undo_project, sequence, &old, None),
++		)))
++	})
++	.map_err(|e| e.to_string())
++}
+diff --git a/crates/quercus-engine/src/editor_commands/track_audio.rs b/crates/quercus-engine/src/editor_commands/track_audio.rs
+index 948fc45d..cb4d05bf 100644
+--- a/crates/quercus-engine/src/editor_commands/track_audio.rs
++++ b/crates/quercus-engine/src/editor_commands/track_audio.rs
+@@ -44,7 +44,7 @@ fn is_xml_incompatible_char(c: char) -> bool {
+ /// Rejects XML-incompatible characters before trimming (so control whitespace
+ /// such as `\t`, `\n`, and `\r` is never silently accepted), trims surrounding
+ /// spaces, and rejects empty ids.
+-fn validate_xml_id<'a>(raw: &'a str, label: &str) -> Result<&'a str, String> {
++pub(crate) fn validate_xml_id<'a>(raw: &'a str, label: &str) -> Result<&'a str, String> {
+ 	if raw.chars().any(is_xml_incompatible_char) {
+ 		return Err(format!(
+ 			"{label} must not contain XML-incompatible characters"
+diff --git a/crates/quercus-engine/src/preview_audio.rs b/crates/quercus-engine/src/preview_audio.rs
+index 78a21182..9f3dc50c 100644
+--- a/crates/quercus-engine/src/preview_audio.rs
++++ b/crates/quercus-engine/src/preview_audio.rs
+@@ -16,8 +16,8 @@ use quercus_render::audio;
+ use quercus_render::eval;
+ use quercus_render::manager::RenderManager;
+ use quercus_render::ticket::{
+-	AudioTicketParams, AudioTrackBus, MontageAudio, MontageClip, TicketPayload,
+-	resolve_audio_track_buses,
++	AudioSubmixBus, AudioTicketParams, AudioTrackBus, MontageAudio, MontageClip, TicketPayload,
++	resolve_audio_buses,
+ };
+ use std::ptr;
+ use std::sync;
+@@ -242,21 +242,34 @@ fn footage_of(project: &Project, clip: NodeId) -> Option<&FootageBehavior> {
+ /// nothing is audible. A track bus is emitted only for audible tracks that
+ /// contribute at least one overlapping clip and carry at least one enabled
+ /// track-level audio effect.
++#[cfg(test)]
+ fn audio_montage(
+ 	project: &Project,
+ 	sequence: NodeId,
+ 	range: TimeRange,
+ ) -> (Vec<MontageClip>, Vec<AudioTrackBus>) {
++	let (clips, track_buses, _) = audio_montage_with_submixes(project, sequence, range);
++	(clips, track_buses)
++}
++
++fn audio_montage_with_submixes(
++	project: &Project,
++	sequence: NodeId,
++	range: TimeRange,
++) -> (Vec<MontageClip>, Vec<AudioTrackBus>, Vec<AudioSubmixBus>) {
+ 	let Some(sequence) = project
+ 		.graph
+ 		.get(sequence)
+ 		.and_then(|entry| entry.behavior.as_any())
+ 		.and_then(|behavior| behavior.downcast_ref::<SequenceBehavior>())
+ 	else {
+-		return (Vec::new(), Vec::new());
++		return (Vec::new(), Vec::new(), Vec::new());
+ 	};
+-	let (tracks, history) =
+-		quercus_node::track::audible_tracks_with_history(&project.graph, &sequence.track_lists);
++	let (tracks, history) = quercus_node::track::audible_tracks_with_submix_history(
++		&project.graph,
++		&sequence.track_lists,
++		&sequence.audio_submixes,
++	);
+ 	let decode_start = range.in_() - history;
+ 	let mut clips = Vec::new();
+ 	let mut clip_sidechains: Vec<Vec<Option<NodeId>>> = Vec::new();
+@@ -265,6 +278,7 @@ fn audio_montage(
+ 		usize,
+ 		usize,
+ 		&[quercus_node::block::ClipAudioEffect],
++		Option<u32>,
+ 	)> = Vec::new();
+ 	for (track_id, track) in tracks {
+ 		let clip_start = clips.len();
+@@ -312,10 +326,21 @@ fn audio_montage(
+ 			});
+ 		}
+ 		let clip_end = clips.len();
+-		audible_tracks.push((track_id, clip_start, clip_end, &track.audio_effects));
++		audible_tracks.push((
++			track_id,
++			clip_start,
++			clip_end,
++			&track.audio_effects,
++			track.audio_submix,
++		));
+ 	}
+-	let track_buses = resolve_audio_track_buses(&mut clips, &clip_sidechains, &audible_tracks);
+-	(clips, track_buses)
++	let (track_buses, submix_buses) = resolve_audio_buses(
++		&mut clips,
++		&clip_sidechains,
++		&audible_tracks,
++		&sequence.audio_submixes,
++	);
++	(clips, track_buses, submix_buses)
+ }
+ 
+ /// Mixes one sequence or footage range. Existing render managers keep their
+@@ -341,7 +366,7 @@ fn render_audio_with_clamp(
+ 	if range.out() <= range.in_() || sample_rate <= 0 || channel_layout == 0 {
+ 		return Err("invalid audio range or output layout".into());
+ 	}
+-	let (montage, track_buses, bus_effects) = {
++	let (montage, track_buses, submix_buses, bus_effects) = {
+ 		let guard = project.lock().unwrap_or_else(|e| e.into_inner());
+ 		if guard
+ 			.graph
+@@ -350,10 +375,12 @@ fn render_audio_with_clamp(
+ 			.and_then(|behavior| behavior.downcast_ref::<SequenceBehavior>())
+ 			.is_some()
+ 		{
+-			let (montage, track_buses) = audio_montage(&guard, viewer, range);
++			let (montage, track_buses, submix_buses) =
++				audio_montage_with_submixes(&guard, viewer, range);
+ 			(
+ 				montage,
+ 				track_buses,
++				submix_buses,
+ 				audio::load_bus_effects(&guard.settings, viewer.identity()),
+ 			)
+ 		} else {
+@@ -383,6 +410,7 @@ fn render_audio_with_clamp(
+ 					}],
+ 					Vec::new(),
+ 					Vec::new(),
++					Vec::new(),
+ 				)
+ 			}
+ 		}
+@@ -394,6 +422,7 @@ fn render_audio_with_clamp(
+ 		channel_layout,
+ 		montage,
+ 		track_buses,
++		submix_buses,
+ 		bus_effects,
+ 		unclipped,
+ 	};
+diff --git a/crates/quercus-engine/src/worker/mod.rs b/crates/quercus-engine/src/worker/mod.rs
+index cc5eb7c5..57fd4a09 100644
+--- a/crates/quercus-engine/src/worker/mod.rs
++++ b/crates/quercus-engine/src/worker/mod.rs
+@@ -621,6 +621,7 @@ impl WorkerSession {
+ 			"track_audio_effects": true,
+ 			"clip_audio_keyframes": true,
+ 			"sidechain_ducking": true,
++			"audio_submix_buses": true,
+ 		}))
+ 	}
+ 
+@@ -1180,6 +1181,12 @@ impl WorkerSession {
+ 			.map(crate::worker::ipc::montage_clip_from)
+ 			.collect();
+ 		let montage_len = montage.len();
++		let submix_buses: Vec<quercus_render::ticket::AudioSubmixBus> = spec
++			.submix_buses
++			.iter()
++			.map(crate::worker::ipc::audio_submix_bus_from)
++			.collect();
++		let submix_len = submix_buses.len();
+ 		let track_buses = spec
+ 			.track_buses
+ 			.iter()
+@@ -1187,6 +1194,7 @@ impl WorkerSession {
+ 				let mut bus = crate::worker::ipc::audio_track_bus_from(wire);
+ 				bus.clip_start = bus.clip_start.min(montage_len);
+ 				bus.clip_end = bus.clip_end.min(montage_len);
++				bus.submix_bus = bus.submix_bus.filter(|&s| s < submix_len);
+ 				bus
+ 			})
+ 			.collect();
+@@ -1202,6 +1210,7 @@ impl WorkerSession {
+ 			channel_layout: spec.channel_layout,
+ 			montage,
+ 			track_buses,
++			submix_buses,
+ 			bus_effects,
+ 			unclipped: spec.unclipped,
+ 		})
+diff --git a/crates/quercus-engine/src/worker/procpool_integration.rs b/crates/quercus-engine/src/worker/procpool_integration.rs
+index ee01ec65..df2d7c55 100644
+--- a/crates/quercus-engine/src/worker/procpool_integration.rs
++++ b/crates/quercus-engine/src/worker/procpool_integration.rs
+@@ -1378,9 +1378,11 @@ fn audio_tickets_with_track_buses_match_inline_rendering() {
+ 				)],
+ 				..Default::default()
+ 			}],
++			submix_bus: None,
+ 		}],
+ 		bus_effects: Vec::new(),
+ 		unclipped: false,
++		submix_buses: Vec::new(),
+ 	};
+ 	let inline = match eval::render_audio_samples(&audio_params).expect("inline render") {
+ 		TicketPayload::Audio(s) => s.samples,
+@@ -1571,6 +1573,7 @@ fn real_worker_renders_explicit_sidechain_ducking_matching_inline() {
+ 					sidechain: Some(AudioSidechainSource::Track(1)),
+ 					..Default::default()
+ 				}],
++				submix_bus: None,
+ 			},
+ 			AudioTrackBus {
+ 				clip_start: 1,
+@@ -1585,10 +1588,12 @@ fn real_worker_renders_explicit_sidechain_ducking_matching_inline() {
+ 					sidechain: None,
+ 					..Default::default()
+ 				}],
++				submix_bus: None,
+ 			},
+ 		],
+ 		bus_effects: Vec::new(),
+ 		unclipped: false,
++		submix_buses: Vec::new(),
+ 	};
+ 	let inline = match eval::render_audio_samples(&audio_params).expect("inline render") {
+ 		TicketPayload::Audio(s) => s.samples,
+@@ -1660,3 +1665,228 @@ fn real_worker_renders_explicit_sidechain_ducking_matching_inline() {
+ 		);
+ 	}
+ }
++
++/// Out-of-process worker audio rendering with single-layer `submix_buses`
++/// (including gain/pan and explicit track sidechain ducking on the submix bus)
++/// matches inline rendering bit-for-bit.
++#[test]
++fn audio_tickets_with_submix_buses_match_inline_rendering() {
++	use quercus_node::block::{
++		AUDIO_DUCKING_AMOUNT_INPUT, AUDIO_DUCKING_ATTACK_INPUT, AUDIO_DUCKING_RELEASE_INPUT,
++		AUDIO_DUCKING_THRESHOLD_INPUT, AUDIO_EFFECT_DUCKING_TYPE_ID,
++	};
++	use quercus_render::eval;
++	use quercus_render::ticket::{
++		AudioSidechainSource, AudioSubmixBus, AudioTicketParams, AudioTrackBus, MontageAudioEffect,
++		MontageClip, TicketPayload, VideoTicketParams,
++	};
++	use quercus_render::worker::{Job, JobDispatch, JobSchedule};
++
++	if skip_without_worker() {
++		return;
++	}
++	let _guard = lock_test();
++	let rate = 48_000i32;
++	let frames = (rate / 20) as usize;
++	let tmp = std::env::temp_dir();
++	let pid = std::process::id();
++	let bgm1_path = tmp.join(format!("quercus_worker_submix_bgm1_{pid}.wav"));
++	let bgm2_path = tmp.join(format!("quercus_worker_submix_bgm2_{pid}.wav"));
++	let voice_path = tmp.join(format!("quercus_worker_submix_voice_{pid}.wav"));
++	let write_wav = |path: &std::path::Path, amp: f32| {
++		let path_str = path.to_string_lossy().into_owned();
++		let mut filename = [0u8; 1024];
++		filename[..path_str.len()].copy_from_slice(path_str.as_bytes());
++		let enc_params = quercus_codec::encodingparams::EncodingParams {
++			filename,
++			format: quercus_codec::exportformat::Format::WAV as i32,
++			audio_enabled: 1,
++			audio_codec: quercus_codec::exportcodec::Codec::PCM as i32,
++			audio_sample_rate: rate,
++			audio_channel_layout: 0x3,
++			audio_sample_format: quercus_core::SampleFormat::F32,
++			..Default::default()
++		};
++		let enc = quercus_codec::encoder::create_from_params(&enc_params).expect("wav encoder");
++		enc.open().expect("open wav");
++		enc.write_audio(&vec![amp; frames * 2], rate)
++			.expect("write wav");
++		let _ = enc.flush();
++		let _ = enc.close();
++		path_str
++	};
++	let bgm1_str = write_wav(&bgm1_path, 0.25);
++	let bgm2_str = write_wav(&bgm2_path, 0.25);
++	let voice_str = write_wav(&voice_path, 0.5);
++
++	let audio_params = AudioTicketParams {
++		viewer: 1,
++		range: TimeRange::new(Rational::new(0, 1), Rational::new(1, 20)),
++		sample_rate: rate,
++		channel_layout: 0x3,
++		montage: vec![
++			MontageClip {
++				filename: bgm1_str,
++				stream_index: 0,
++				in_time: Rational::new(0, 1),
++				out_time: Rational::new(1, 20),
++				media_in: Rational::new(0, 1),
++				gain: 1.0,
++				pan: 0.0,
++				fade_in: Rational::new(0, 1),
++				fade_out: Rational::new(0, 1),
++				gain_keyframes: quercus_node::keyframe::KeyframeTrack::new(),
++				effects: Vec::new(),
++				audio_effects: Vec::new(),
++			},
++			MontageClip {
++				filename: bgm2_str,
++				stream_index: 0,
++				in_time: Rational::new(0, 1),
++				out_time: Rational::new(1, 20),
++				media_in: Rational::new(0, 1),
++				gain: 1.0,
++				pan: 0.0,
++				fade_in: Rational::new(0, 1),
++				fade_out: Rational::new(0, 1),
++				gain_keyframes: quercus_node::keyframe::KeyframeTrack::new(),
++				effects: Vec::new(),
++				audio_effects: Vec::new(),
++			},
++			MontageClip {
++				filename: voice_str,
++				stream_index: 0,
++				in_time: Rational::new(0, 1),
++				out_time: Rational::new(1, 20),
++				media_in: Rational::new(0, 1),
++				gain: 1.0,
++				pan: 1.0,
++				fade_in: Rational::new(0, 1),
++				fade_out: Rational::new(0, 1),
++				gain_keyframes: quercus_node::keyframe::KeyframeTrack::new(),
++				effects: Vec::new(),
++				audio_effects: Vec::new(),
++			},
++		],
++		track_buses: vec![
++			AudioTrackBus {
++				clip_start: 0,
++				clip_end: 1,
++				effects: Vec::new(),
++				submix_bus: Some(0),
++			},
++			AudioTrackBus {
++				clip_start: 1,
++				clip_end: 2,
++				effects: Vec::new(),
++				submix_bus: Some(0),
++			},
++			AudioTrackBus {
++				clip_start: 2,
++				clip_end: 3,
++				effects: Vec::new(),
++				submix_bus: None,
++			},
++		],
++		submix_buses: vec![AudioSubmixBus {
++			gain: 0.8,
++			pan: -1.0,
++			effects: vec![MontageAudioEffect {
++				type_id: AUDIO_EFFECT_DUCKING_TYPE_ID.to_string(),
++				enabled: true,
++				params: vec![
++					(
++						AUDIO_DUCKING_THRESHOLD_INPUT.to_string(),
++						quercus_node::value::NodeValue::Float(-12.0),
++					),
++					(
++						AUDIO_DUCKING_AMOUNT_INPUT.to_string(),
++						quercus_node::value::NodeValue::Float(-12.0),
++					),
++					(
++						AUDIO_DUCKING_ATTACK_INPUT.to_string(),
++						quercus_node::value::NodeValue::Float(0.5),
++					),
++					(
++						AUDIO_DUCKING_RELEASE_INPUT.to_string(),
++						quercus_node::value::NodeValue::Float(10.0),
++					),
++				],
++				sidechain: Some(AudioSidechainSource::Track(2)),
++				..Default::default()
++			}],
++		}],
++		bus_effects: Vec::new(),
++		unclipped: false,
++	};
++	let inline = match eval::render_audio_samples(&audio_params).expect("inline render") {
++		TicketPayload::Audio(s) => s.samples,
++		_ => panic!("expected Audio payload"),
++	};
++
++	let dispatcher = ProcessDispatcher::new(config(1, 4)).expect("dispatcher config");
++	dispatcher.start().expect("worker starts");
++	let results = Arc::new(Mutex::new(Vec::new()));
++	let results_cb = results.clone();
++	let job = Job {
++		node_identity: 1,
++		time: Rational::new(0, 1),
++		params: Arc::new(VideoTicketParams {
++			viewer: 1,
++			project: String::new(),
++			time: Rational::new(0, 1),
++			force_size: None,
++			force_format: None,
++			cache: None,
++			cache_dir: None,
++			cache_id: None,
++			cache_timebase: None,
++			footage: None,
++			montage: Vec::new(),
++			adjustments: Vec::new(),
++		}),
++		audio: Some(Arc::new(audio_params)),
++		produce: Arc::new(|_, _| {
++			Err(error::Error::Failed(
++				"process backend does not use the in-process producer".into(),
++			))
++		}),
++		done: Box::new(move |result| {
++			results_cb
++				.lock()
++				.unwrap_or_else(|e| e.into_inner())
++				.push(result);
++		}),
++		schedule: JobSchedule::seek(),
++		cancelled: None,
++	};
++	assert!(
++		dispatcher.post(job),
++		"worker must accept audio submix bus ticket"
++	);
++	pump_until(&dispatcher, &results, 1);
++
++	let result = results
++		.lock()
++		.unwrap_or_else(|e| e.into_inner())
++		.pop()
++		.unwrap()
++		.expect("worker submix ticket succeeded");
++	let TicketPayload::ShmAudio(shm) = result else {
++		panic!("expected ShmAudio payload");
++	};
++	let worker_samples = shm.samples().to_vec();
++	dispatcher.release_audio_frame(&shm);
++	dispatcher.shutdown();
++	let _ = fs::remove_file(&bgm1_path);
++	let _ = fs::remove_file(&bgm2_path);
++	let _ = fs::remove_file(&voice_path);
++
++	assert_eq!(worker_samples.len(), inline.len());
++	for (w, i) in worker_samples.iter().zip(inline.iter()) {
++		assert!(
++			(w - i).abs() < 1e-6,
++			"out-of-process submix worker/inline mismatch: worker={w} inline={i}"
++		);
++	}
++}
+diff --git a/crates/quercus-engine/src/worker/tests.rs b/crates/quercus-engine/src/worker/tests.rs
+index 1c64381a..54cdb07e 100644
+--- a/crates/quercus-engine/src/worker/tests.rs
++++ b/crates/quercus-engine/src/worker/tests.rs
+@@ -1452,9 +1452,11 @@ fn audio_ticket_params_maps_montage_and_effects() {
+ 				}],
+ 				..Default::default()
+ 			}],
++			submix_bus: None,
+ 		}],
+ 		bus_effects: Vec::new(),
+ 		unclipped: true,
++		submix_buses: Vec::new(),
+ 	};
+ 	let params = s.audio_ticket_params(&spec).expect("valid geometry");
+ 	assert!(params.unclipped);
+@@ -1577,6 +1579,7 @@ fn audio_ticket_params_maps_audio_keyframes_and_legacy_defaults() {
+ 		}],
+ 		bus_effects: Vec::new(),
+ 		unclipped: false,
++		submix_buses: Vec::new(),
+ 	};
+ 
+ 	// Simulate NDJSON wire delivery from main process to worker.
+@@ -2147,9 +2150,11 @@ fn render_audio_ticket_to_slot_with_track_buses_matches_inline() {
+ 				)],
+ 				..Default::default()
+ 			}],
++			submix_bus: None,
+ 		}],
+ 		bus_effects: Vec::new(),
+ 		unclipped: false,
++		submix_buses: Vec::new(),
+ 	};
+ 	let inline = match eval::render_audio_samples(&params).expect("inline audio") {
+ 		quercus_render::ticket::TicketPayload::Audio(s) => s.samples,
+@@ -2182,6 +2187,7 @@ fn render_audio_ticket_to_slot_with_track_buses_matches_inline() {
+ 			.collect(),
+ 		bus_effects: Vec::new(),
+ 		unclipped: false,
++		..Default::default()
+ 	};
+ 	let slot = s
+ 		.render_audio_ticket_to_slot(&spec)
+@@ -2357,6 +2363,7 @@ fn render_audio_batch_animated_keyframes_matches_inline_render() {
+ 		montage: vec![clip.clone()],
+ 		bus_effects: Vec::new(),
+ 		unclipped: false,
++		..Default::default()
+ 	};
+ 
+ 	let inline_samples = match eval::render_audio_samples(&params).expect("inline audio render") {
+@@ -2385,6 +2392,7 @@ fn render_audio_batch_animated_keyframes_matches_inline_render() {
+ 		montage: vec![wire_clip],
+ 		bus_effects: Vec::new(),
+ 		unclipped: false,
++		..Default::default()
+ 	};
+ 	let mut batch_value = serde_json::to_value(RenderAudioBatchMsg {
+ 		batch_id: 19,
+@@ -2550,6 +2558,7 @@ fn worker_handshake_advertises_sidechain_ducking_and_renders_reversed_sidechain(
+ 					sidechain: Some(AudioSidechainSource::Track(1)),
+ 					..Default::default()
+ 				}],
++				submix_bus: None,
+ 			},
+ 			AudioTrackBus {
+ 				clip_start: 1,
+@@ -2564,10 +2573,12 @@ fn worker_handshake_advertises_sidechain_ducking_and_renders_reversed_sidechain(
+ 					sidechain: None,
+ 					..Default::default()
+ 				}],
++				submix_bus: None,
+ 			},
+ 		],
+ 		bus_effects: Vec::new(),
+ 		unclipped: false,
++		submix_buses: Vec::new(),
+ 	};
+ 	let inline = match eval::render_audio_samples(&params).expect("inline audio") {
+ 		quercus_render::ticket::TicketPayload::Audio(a) => a.samples,
+@@ -2596,6 +2607,7 @@ fn worker_handshake_advertises_sidechain_ducking_and_renders_reversed_sidechain(
+ 			.collect(),
+ 		bus_effects: Vec::new(),
+ 		unclipped: false,
++		..Default::default()
+ 	};
+ 	let slot = s
+ 		.render_audio_ticket_to_slot(&spec)
+diff --git a/crates/quercus-node/src/project.rs b/crates/quercus-node/src/project.rs
+index 65d3c028..5f9c5caa 100644
+--- a/crates/quercus-node/src/project.rs
++++ b/crates/quercus-node/src/project.rs
+@@ -260,7 +260,14 @@ impl Project {
+ 				continue;
+ 			};
+ 			let behavior = &mut *entry.behavior;
+-			if let Some(t) = behavior
++			if let Some(s) = behavior
++				.as_any_mut()
++				.and_then(|a| a.downcast_mut::<crate::sequence::SequenceBehavior>())
++			{
++				for submix in &mut s.audio_submixes {
++					remap_effects(&mut submix.audio_effects);
++				}
++			} else if let Some(t) = behavior
+ 				.as_any_mut()
+ 				.and_then(|a| a.downcast_mut::<crate::track::TrackBehavior>())
+ 			{
+diff --git a/crates/quercus-node/src/sequence.rs b/crates/quercus-node/src/sequence.rs
+index f2342c53..f154975b 100644
+--- a/crates/quercus-node/src/sequence.rs
++++ b/crates/quercus-node/src/sequence.rs
+@@ -36,6 +36,45 @@ pub const SAMPLES_INPUT: &str = "samples_in";
+ /// Sequence per-track input id format (C++ `Sequence::k_track_input_format`).
+ pub const TRACK_INPUT_FORMAT: &str = "track_in_%1";
+ 
++/// One named single-layer audio submix / group bus owned by a sequence.
++///
++/// Audio tracks routed to this bus (`TrackBehavior::audio_submix == Some(id)`)
++/// are summed after per-track effects, scaled by `gain` and `pan`, processed
++/// through `audio_effects`, and mixed once into the sequence master bus.
++#[derive(Clone, Debug, PartialEq)]
++pub struct AudioSubmixBus {
++	/// Stable non-zero identifier unique within the owning sequence.
++	pub id: u32,
++	/// Human-readable bus name (UTF-8, XML-safe).
++	pub name: String,
++	/// Linear bus gain (`0.0..=4.0`, `1.0` = unity).
++	pub gain: f64,
++	/// Stereo balance pan (`-1.0..=1.0`, `0.0` = centre).
++	pub pan: f64,
++	/// Muted flag (`muted` always takes precedence over `solo`).
++	pub muted: bool,
++	/// Solo flag (participates in sequence-wide audio solo).
++	pub solo: bool,
++	/// Ordered submix-level audio effect chain.
++	pub audio_effects: Vec<crate::block::ClipAudioEffect>,
++}
++
++impl AudioSubmixBus {
++	/// New submix bus with unity gain, centre pan, unmuted, unsoloed, and an
++	/// empty audio effect chain.
++	pub fn new(id: u32, name: impl Into<String>) -> Self {
++		Self {
++			id,
++			name: name.into(),
++			gain: 1.0,
++			pan: 0.0,
++			muted: false,
++			solo: false,
++			audio_effects: Vec::new(),
++		}
++	}
++}
++
+ /// Sequence behavior (viewer node).
+ pub struct SequenceBehavior {
+ 	/// Track list node ids (video then audio, C++ order).
+@@ -58,6 +97,11 @@ pub struct SequenceBehavior {
+ 	pub video_params: Vec<VideoParams>,
+ 	/// Audio parameter streams.
+ 	pub audio_params: Vec<AudioParams>,
++	/// Single-layer named audio submix / group buses owned by this sequence.
++	pub audio_submixes: Vec<AudioSubmixBus>,
++	/// Next monotonic non-zero id to assign to a newly created audio submix
++	/// bus (never decremented on delete so undo/redo never collides on ids).
++	pub next_audio_submix_id: u32,
+ }
+ 
+ impl SequenceBehavior {
+@@ -73,7 +117,39 @@ impl SequenceBehavior {
+ 			playhead: Rational::new(0, 1),
+ 			video_params: Vec::new(),
+ 			audio_params: Vec::new(),
++			audio_submixes: Vec::new(),
++			next_audio_submix_id: 1,
++		}
++	}
++
++	/// Look up an audio submix bus by its sequence-local id.
++	pub fn audio_submix(&self, id: u32) -> Option<&AudioSubmixBus> {
++		if id == 0 {
++			return None;
+ 		}
++		self.audio_submixes.iter().find(|bus| bus.id == id)
++	}
++
++	/// Mutably look up an audio submix bus by its sequence-local id.
++	pub fn audio_submix_mut(&mut self, id: u32) -> Option<&mut AudioSubmixBus> {
++		if id == 0 {
++			return None;
++		}
++		self.audio_submixes.iter_mut().find(|bus| bus.id == id)
++	}
++
++	/// Reserve the next unused non-zero audio submix id for this sequence.
++	pub fn allocate_audio_submix_id(&mut self) -> Option<u32> {
++		let floor = self
++			.audio_submixes
++			.iter()
++			.map(|bus| bus.id)
++			.max()
++			.unwrap_or(0)
++			.checked_add(1)?;
++		let id = self.next_audio_submix_id.max(floor).max(1);
++		self.next_audio_submix_id = id.saturating_add(1);
++		Some(id)
+ 	}
+ 
+ 	/// Constructor: the C++ `Sequence` input surface with default
+@@ -305,6 +381,8 @@ impl NodeBehavior for SequenceBehavior {
+ 			playhead: self.playhead,
+ 			video_params: self.video_params.clone(),
+ 			audio_params: self.audio_params.clone(),
++			audio_submixes: self.audio_submixes.clone(),
++			next_audio_submix_id: self.next_audio_submix_id,
+ 		}))
+ 	}
+ 
+@@ -359,6 +437,34 @@ impl NodeBehavior for SequenceBehavior {
+ 			writer.attribute("format", &a.format.to_string());
+ 			writer.end_element(); // audioparams
+ 		}
++		if !self.audio_submixes.is_empty() {
++			writer.start_element("audio_submixes");
++			for submix in &self.audio_submixes {
++				if submix.id == 0 {
++					continue;
++				}
++				writer.start_element("audio_submix");
++				writer.attribute("id", &submix.id.to_string());
++				writer.attribute("name", &submix.name);
++				let gain = if submix.gain.is_finite() {
++					submix.gain.clamp(0.0, 4.0)
++				} else {
++					1.0
++				};
++				let pan = if submix.pan.is_finite() {
++					submix.pan.clamp(-1.0, 1.0)
++				} else {
++					0.0
++				};
++				writer.attribute("gain", &gain.to_string());
++				writer.attribute("pan", &pan.to_string());
++				writer.attribute("muted", if submix.muted { "1" } else { "0" });
++				writer.attribute("solo", if submix.solo { "1" } else { "0" });
++				crate::block::save_audio_effects(writer, &submix.audio_effects);
++				writer.end_element(); // audio_submix
++			}
++			writer.end_element(); // audio_submixes
++		}
+ 	}
+ 
+ 	/// Custom project load (C++ `Sequence::LoadCustom`): the track-list
+@@ -426,6 +532,64 @@ impl NodeBehavior for SequenceBehavior {
+ 					});
+ 					reader.skip_current_element();
+ 				}
++				"audio_submixes" => {
++					self.audio_submixes.clear();
++					let mut seen_ids = std::collections::HashSet::new();
++					while reader.next_start_element() {
++						if reader.name() != "audio_submix" {
++							reader.skip_current_element();
++							continue;
++						}
++						let id = reader
++							.attribute("id")
++							.and_then(|v| v.trim().parse::<u32>().ok())
++							.unwrap_or(0);
++						if id == 0 || !seen_ids.insert(id) {
++							reader.skip_current_element();
++							continue;
++						}
++						let name = reader.attribute("name").unwrap_or_default();
++						let gain = reader
++							.attribute("gain")
++							.and_then(|v| v.trim().parse::<f64>().ok())
++							.filter(|v| v.is_finite())
++							.map(|v| v.clamp(0.0, 4.0))
++							.unwrap_or(1.0);
++						let pan = reader
++							.attribute("pan")
++							.and_then(|v| v.trim().parse::<f64>().ok())
++							.filter(|v| v.is_finite())
++							.map(|v| v.clamp(-1.0, 1.0))
++							.unwrap_or(0.0);
++						let muted = read_bool_attribute(reader, "muted");
++						let solo = read_bool_attribute(reader, "solo");
++						let mut audio_effects = Vec::new();
++						while reader.next_start_element() {
++							if reader.name() == "audio_effects" {
++								crate::block::load_audio_effects(reader, &mut audio_effects);
++							} else {
++								reader.skip_current_element();
++							}
++						}
++						self.audio_submixes.push(AudioSubmixBus {
++							id,
++							name,
++							gain,
++							pan,
++							muted,
++							solo,
++							audio_effects,
++						});
++					}
++					self.next_audio_submix_id = self
++						.audio_submixes
++						.iter()
++						.map(|bus| bus.id)
++						.max()
++						.unwrap_or(0)
++						.saturating_add(1)
++						.max(1);
++				}
+ 				_ => reader.skip_current_element(),
+ 			}
+ 		}
+@@ -525,6 +689,57 @@ mod tests {
+ 		assert_eq!(seq.video_params.len(), 1);
+ 		assert_eq!(seq.video_params[0].width, 1280);
+ 		assert!(seq.video_params[0].interlaced);
++		assert!(seq.audio_submixes.is_empty());
++	}
++
++	#[test]
++	fn custom_segment_round_trips_audio_submixes_and_deduplicates_invalid() {
++		use crate::block::{
++			ClipAudioEffect, AUDIO_EFFECT_DUCKING_TYPE_ID, AUDIO_EFFECT_VOLUME_TYPE_ID,
++			AUDIO_VOLUME_INPUT,
++		};
++		let mut seq = SequenceBehavior::new();
++		let mut music = AudioSubmixBus::new(1, "Music");
++		music.gain = 0.65;
++		music.pan = -0.25;
++		music.muted = false;
++		music.solo = true;
++		let mut vol = ClipAudioEffect::new(AUDIO_EFFECT_VOLUME_TYPE_ID);
++		vol.set_param(AUDIO_VOLUME_INPUT, NodeValue::Float(0.8));
++		let mut duck = ClipAudioEffect::new(AUDIO_EFFECT_DUCKING_TYPE_ID);
++		duck.sidechain_track = Some(NodeId::from_identity(42).expect("valid id"));
++		music.audio_effects = vec![vol, duck];
++		seq.audio_submixes.push(music);
++
++		let mut writer = crate::serializer::XmlWriterBridge::new().expect("XML writer");
++		writer.start_element("custom");
++		seq.save_custom(&NodeCore::new(), &mut writer);
++		writer.end_element();
++		let xml = writer.output();
++		assert!(xml.contains("<audio_submixes>"), "xml: {xml}");
++		assert!(xml.contains("name=\"Music\""), "xml: {xml}");
++
++		let mut reader = crate::serializer::XmlReaderBridge::new(&xml).expect("XML reader");
++		assert!(reader.next_start_element());
++		let mut loaded = SequenceBehavior::new();
++		assert!(loaded.load_custom(&mut NodeCore::new(), &mut reader));
++		assert_eq!(loaded.audio_submixes, seq.audio_submixes);
++		assert_eq!(loaded.next_audio_submix_id, 2);
++
++		// Invalid id=0 and duplicate id=1 entries are ignored on load.
++		let malformed = "<custom><audio_submixes>\
++			<audio_submix id=\"0\" name=\"Zero\"/>\
++			<audio_submix id=\"1\" name=\"First\" gain=\"9.0\" pan=\"-3.0\"/>\
++			<audio_submix id=\"1\" name=\"Dup\"/>\
++		</audio_submixes></custom>";
++		let mut reader = crate::serializer::XmlReaderBridge::new(malformed).expect("XML reader");
++		assert!(reader.next_start_element());
++		let mut loaded = SequenceBehavior::new();
++		assert!(loaded.load_custom(&mut NodeCore::new(), &mut reader));
++		assert_eq!(loaded.audio_submixes.len(), 1);
++		assert_eq!(loaded.audio_submixes[0].name, "First");
++		assert_eq!(loaded.audio_submixes[0].gain, 4.0);
++		assert_eq!(loaded.audio_submixes[0].pan, -1.0);
+ 	}
+ }
+ 
+diff --git a/crates/quercus-node/src/serializer.rs b/crates/quercus-node/src/serializer.rs
+index 12357ed8..018deccc 100644
+--- a/crates/quercus-node/src/serializer.rs
++++ b/crates/quercus-node/src/serializer.rs
+@@ -1293,6 +1293,9 @@ fn resolve_timeline_refs(graph: &mut Graph, id_map: &std::collections::HashMap<u
+ 			.and_then(|a| a.downcast_mut::<crate::sequence::SequenceBehavior>())
+ 		{
+ 			s.track_lists = s.track_lists.iter().filter_map(resolve).collect();
++			for submix in &mut s.audio_submixes {
++				remap_effects(&mut submix.audio_effects);
++			}
+ 		} else if let Some(tl) = behavior
+ 			.as_any_mut()
+ 			.and_then(|a| a.downcast_mut::<crate::track::TrackListBehavior>())
+diff --git a/crates/quercus-node/src/track.rs b/crates/quercus-node/src/track.rs
+index 8c62b4e2..0aafab5a 100644
+--- a/crates/quercus-node/src/track.rs
++++ b/crates/quercus-node/src/track.rs
+@@ -82,8 +82,11 @@ pub struct TrackBehavior {
+ 	/// Owning track list id (None when detached).
+ 	pub track_list: Option<NodeId>,
+ 	/// Ordered track-level audio effect chain (applied to the track's summed
+-	/// clips before mixing into the master bus).
++	/// clips before mixing into its assigned submix or the master bus).
+ 	pub audio_effects: Vec<crate::block::ClipAudioEffect>,
++	/// Optional single-layer audio submix bus id on the owning sequence
++	/// (`None` routes this audio track directly to the master bus).
++	pub audio_submix: Option<u32>,
+ }
+ 
+ /// Track list behavior (C++ `TrackList`): the per-type collection of
+@@ -147,6 +150,7 @@ impl TrackBehavior {
+ 			index: 0,
+ 			track_list: None,
+ 			audio_effects: Vec::new(),
++			audio_submix: None,
+ 			captions: (kind == TrackType::Subtitle)
+ 				.then(|| quercus_captions::Track::new("Subtitles", "und")),
+ 		}
+@@ -464,6 +468,9 @@ impl NodeBehavior for TrackBehavior {
+ 				.encode(),
+ 			);
+ 		}
++		if let Some(submix_id) = self.audio_submix.filter(|&id| id != 0) {
++			writer.text_element("audio_submix", &submix_id.to_string());
++		}
+ 		crate::block::save_audio_effects(writer, &self.audio_effects);
+ 	}
+ 
+@@ -530,6 +537,14 @@ impl NodeBehavior for TrackBehavior {
+ 					}
+ 					self.captions = doc.tracks.pop();
+ 				}
++				"audio_submix" => {
++					self.audio_submix = reader
++						.read_element_text()
++						.trim()
++						.parse::<u32>()
++						.ok()
++						.filter(|&id| id != 0);
++				}
+ 				"audio_effects" => {
+ 					crate::block::load_audio_effects(reader, &mut self.audio_effects)
+ 				}
+@@ -684,7 +699,18 @@ pub fn audible_tracks_with_history<'a>(
+ 	graph: &'a crate::graph::Graph,
+ 	lists: &[NodeId],
+ ) -> (Vec<(NodeId, &'a TrackBehavior)>, quercus_core::Rational) {
+-	let solo = any_audio_track_solo(graph, lists);
++	audible_tracks_with_submix_history(graph, lists, &[])
++}
++
++/// Audible tracks (with their node IDs) in mix order and their common DSP
++/// lookback, taking single-layer sequence audio submix mute/solo and enabled
++/// submix effects into account.
++pub fn audible_tracks_with_submix_history<'a>(
++	graph: &'a crate::graph::Graph,
++	lists: &[NodeId],
++	submixes: &[crate::sequence::AudioSubmixBus],
++) -> (Vec<(NodeId, &'a TrackBehavior)>, quercus_core::Rational) {
++	let any_solo = any_audio_track_solo(graph, lists) || submixes.iter().any(|submix| submix.solo);
+ 	let tracks: Vec<_> = lists
+ 		.iter()
+ 		.filter_map(|id| {
+@@ -704,12 +730,33 @@ pub fn audible_tracks_with_history<'a>(
+ 				.downcast_ref::<TrackBehavior>()?;
+ 			Some((*id, track))
+ 		})
+-		.filter(|(_, track)| is_audio_track_audible(track.muted, track.solo, solo))
++		.filter(|(_, track)| {
++			let submix = track
++				.audio_submix
++				.and_then(|submix_id| submixes.iter().find(|b| b.id == submix_id));
++			is_audio_track_audible_with_submix(
++				track.muted,
++				track.solo,
++				submix.is_some_and(|b| b.muted),
++				submix.is_some_and(|b| b.solo),
++				any_solo,
++			)
++		})
++		.collect();
++	let active_submix_ids: std::collections::HashSet<u32> = tracks
++		.iter()
++		.filter_map(|(_, track)| track.audio_submix)
+ 		.collect();
+ 	let history = crate::block::track_preroll(
+ 		tracks
+ 			.iter()
+ 			.flat_map(|(_, t)| &t.audio_effects)
++			.chain(
++				submixes
++					.iter()
++					.filter(|b| active_submix_ids.contains(&b.id))
++					.flat_map(|b| &b.audio_effects),
++			)
+ 			.filter(|e| e.enabled)
+ 			.map(|e| e.type_id.as_str()),
+ 	);
+@@ -728,9 +775,32 @@ pub fn is_audio_track_audible(muted: bool, solo: bool, any_solo: bool) -> bool {
+ 	!muted && (!any_solo || solo)
+ }
+ 
++/// Whether an audio track contributes to the mix when routed through an
++/// optional single-layer audio submix bus.
++///
++/// Precedence rules:
++/// - Track `muted` or submix `muted` always silences the track (`muted`
++///   overrides both track `solo` and submix `solo`).
++/// - When `any_solo` is true (any audio track or any audio submix in the
++///   sequence is soloed), the track contributes only when the track itself or
++///   its assigned submix is soloed.
++/// - When `any_solo` is false, every unmuted track whose submix is not muted
++///   contributes.
++pub fn is_audio_track_audible_with_submix(
++	track_muted: bool,
++	track_solo: bool,
++	submix_muted: bool,
++	submix_solo: bool,
++	any_solo: bool,
++) -> bool {
++	!track_muted && !submix_muted && (!any_solo || track_solo || submix_solo)
++}
++
+ #[cfg(test)]
+ mod tests {
+-	use super::{is_audio_track_audible, TrackBehavior, TrackType};
++	use super::{
++		is_audio_track_audible, is_audio_track_audible_with_submix, TrackBehavior, TrackType,
++	};
+ 	use crate::block::{
+ 		ClipAudioEffect, AUDIO_EFFECT_LIMITER_TYPE_ID, AUDIO_EFFECT_VOLUME_TYPE_ID,
+ 		AUDIO_LIMITER_CEILING_INPUT, AUDIO_VOLUME_INPUT,
+@@ -786,4 +856,64 @@ mod tests {
+ 			.expect("downcast TrackBehavior");
+ 		assert_eq!(dup.audio_effects, track.audio_effects);
+ 	}
++
++	#[test]
++	fn audio_track_audibility_with_submix_truth_table() {
++		// Submix mute always silences, even when track or submix is soloed.
++		assert!(!is_audio_track_audible_with_submix(
++			false, true, true, true, true
++		));
++		assert!(!is_audio_track_audible_with_submix(
++			false, false, true, false, false
++		));
++		// Track mute always silences, even when submix is soloed.
++		assert!(!is_audio_track_audible_with_submix(
++			true, false, false, true, true
++		));
++		// Submix solo makes unmuted member tracks audible when any_solo is true.
++		assert!(is_audio_track_audible_with_submix(
++			false, false, false, true, true
++		));
++		// Track solo makes an unmuted track in an unmuted, unsoloed submix audible.
++		assert!(is_audio_track_audible_with_submix(
++			false, true, false, false, true
++		));
++		// Unsoloed track in unsoloed submix is silenced when any_solo is true.
++		assert!(!is_audio_track_audible_with_submix(
++			false, false, false, false, true
++		));
++		// No solo anywhere: unmuted track in unmuted submix is audible.
++		assert!(is_audio_track_audible_with_submix(
++			false, false, false, false, false
++		));
++	}
++
++	#[test]
++	fn track_audio_submix_round_trips_and_duplicates() {
++		use crate::serializer::{XmlRead, XmlWrite};
++		let mut track = TrackBehavior::new(TrackType::Audio);
++		track.audio_submix = Some(3);
++
++		let dup_box = track
++			.duplicate(&NodeCore::empty())
++			.expect("duplicate track");
++		let dup = dup_box
++			.as_any()
++			.and_then(|a| a.downcast_ref::<TrackBehavior>())
++			.expect("downcast TrackBehavior");
++		assert_eq!(dup.audio_submix, Some(3));
++
++		let mut writer = crate::serializer::XmlWriterBridge::new().expect("XML writer");
++		writer.start_element("custom");
++		track.save_custom(&NodeCore::empty(), &mut writer);
++		writer.end_element();
++		let xml = writer.output();
++		assert!(xml.contains("<audio_submix>3</audio_submix>"), "xml: {xml}");
++
++		let mut reader = crate::serializer::XmlReaderBridge::new(&xml).expect("XML reader");
++		assert!(reader.next_start_element());
++		let mut loaded = TrackBehavior::new(TrackType::Audio);
++		assert!(loaded.load_custom(&mut NodeCore::empty(), &mut reader));
++		assert_eq!(loaded.audio_submix, Some(3));
++	}
+ }
+diff --git a/crates/quercus-render/src/eval/audio.rs b/crates/quercus-render/src/eval/audio.rs
+index ea515d1a..77bf706d 100644
+--- a/crates/quercus-render/src/eval/audio.rs
++++ b/crates/quercus-render/src/eval/audio.rs
+@@ -924,6 +924,28 @@ fn mix_audio_montage_explicit(
+ 	let mut explicit_sources_per_bus: Vec<Vec<usize>> = vec![Vec::new(); bus_count];
+ 	let mut remaining_consumers: Vec<usize> = vec![0; bus_count];
+ 
++	let submix_count = params.submix_buses.len();
++	let mut explicit_sources_per_submix: Vec<Vec<usize>> = vec![Vec::new(); submix_count];
++	for (si, submix) in params.submix_buses.iter().enumerate() {
++		let mut submix_srcs: BTreeSet<usize> = BTreeSet::new();
++		for effect in &submix.effects {
++			if !effect.enabled
++				|| effect.type_id != quercus_node::block::AUDIO_EFFECT_DUCKING_TYPE_ID
++			{
++				continue;
++			}
++			if let Some(crate::ticket::AudioSidechainSource::Track(src)) = effect.sidechain {
++				if src < bus_count {
++					submix_srcs.insert(src);
++				}
++			}
++		}
++		for &src in &submix_srcs {
++			remaining_consumers[src] += 1;
++		}
++		explicit_sources_per_submix[si] = submix_srcs.into_iter().collect();
++	}
++
+ 	for dst in 0..bus_count {
+ 		if bus_clips[dst].is_empty() {
+ 			continue;
+@@ -976,6 +998,7 @@ fn mix_audio_montage_explicit(
+ 	let order = detector_order(&adj);
+ 	let mut prefix = 0;
+ 	let mut detector_bufs: Vec<Option<Vec<f32>>> = vec![None; bus_count];
++	let mut submix_bufs: Vec<Option<Vec<f32>>> = vec![None; submix_count];
+ 	let mut evaluated = vec![false; bus_count];
+ 	let mut reusable_buf: Vec<f32> = Vec::new();
+ 
+@@ -1051,14 +1074,28 @@ fn mix_audio_montage_explicit(
+ 			}
+ 		}
+ 		evaluated[bus_idx] = true;
+-		// Legacy detectors see exactly the preceding tracks in timeline order.
+-		// Hold any later source until every intervening track has been mixed.
++		// Legacy detectors see exactly the preceding ungrouped tracks in
++		// timeline order; grouped tracks accumulate strictly into their single
++		// submix buffer (never into `acc` here) to guarantee zero double-mix.
+ 		while prefix < bus_count && evaluated[prefix] {
+ 			if let Some(buf) = &detector_bufs[prefix] {
+-				for (dst, src) in acc.iter_mut().zip(buf) {
+-					*dst = finite_f32_sample(
+-						f64::from(sanitize_f32(*dst)) + f64::from(sanitize_f32(*src)),
+-					);
++				if let Some(submix_idx) = params.track_buses[prefix]
++					.submix_bus
++					.filter(|&s| s < submix_count)
++				{
++					let dest =
++						submix_bufs[submix_idx].get_or_insert_with(|| vec![0.0f32; acc.len()]);
++					for (dst, src) in dest.iter_mut().zip(buf) {
++						*dst = finite_f32_sample(
++							f64::from(sanitize_f32(*dst)) + f64::from(sanitize_f32(*src)),
++						);
++					}
++				} else {
++					for (dst, src) in acc.iter_mut().zip(buf) {
++						*dst = finite_f32_sample(
++							f64::from(sanitize_f32(*dst)) + f64::from(sanitize_f32(*src)),
++						);
++					}
+ 				}
+ 			}
+ 			if remaining_consumers[prefix] == 0 {
+@@ -1110,6 +1147,104 @@ fn mix_audio_montage_explicit(
+ 		}
+ 	}
+ 
++	// Single-layer submix pass: each active submix applies gain/pan (matching
++	// clip stereo balance pan, preserving mono & ch 2.. for surround), runs its
++	// ordered effect chain (with optional explicit track sidechain), and mixes
++	// into the master accumulator once.
++	for (submix_idx, submix) in params.submix_buses.iter().enumerate() {
++		if let Some(mut submix_buf) = submix_bufs[submix_idx].take() {
++			let gain = if submix.gain.is_finite() {
++				f64::from(submix.gain).clamp(0.0, 4.0)
++			} else {
++				1.0
++			};
++			let pan = if submix.pan.is_finite() {
++				f64::from(submix.pan).clamp(-1.0, 1.0)
++			} else {
++				0.0
++			};
++			if gain != 1.0 || pan != 0.0 {
++				let (left_pan, right_pan) = if pan > 0.0 {
++					((pan * std::f64::consts::FRAC_PI_2).cos(), 1.0)
++				} else if pan < 0.0 {
++					(1.0, (-pan * std::f64::consts::FRAC_PI_2).cos())
++				} else {
++					(1.0, 1.0)
++				};
++				for frame in 0..total_frames {
++					let base = frame * ch;
++					if ch >= 2 {
++						submix_buf[base] = finite_f32_sample(
++							f64::from(sanitize_f32(submix_buf[base])) * (gain * left_pan),
++						);
++						submix_buf[base + 1] = finite_f32_sample(
++							f64::from(sanitize_f32(submix_buf[base + 1])) * (gain * right_pan),
++						);
++						for channel in 2..ch {
++							submix_buf[base + channel] = finite_f32_sample(
++								f64::from(sanitize_f32(submix_buf[base + channel])) * gain,
++							);
++						}
++					} else {
++						submix_buf[base] =
++							finite_f32_sample(f64::from(sanitize_f32(submix_buf[base])) * gain);
++					}
++				}
++			}
++			for effect in &submix.effects {
++				let sc = if effect.enabled
++					&& effect.type_id == quercus_node::block::AUDIO_EFFECT_DUCKING_TYPE_ID
++				{
++					match effect.sidechain {
++						None => None,
++						Some(crate::ticket::AudioSidechainSource::Silent) => Some(&[][..]),
++						Some(crate::ticket::AudioSidechainSource::Track(src)) => {
++							if src >= bus_count {
++								Some(&[][..])
++							} else {
++								Some(
++									detector_bufs
++										.get(src)
++										.and_then(|b| b.as_deref())
++										.unwrap_or(&[]),
++								)
++							}
++						}
++					}
++				} else {
++					None
++				};
++				apply_effect_with_output(
++					&mut submix_buf,
++					total_frames,
++					ch,
++					effect,
++					rate as f64,
++					sc,
++					|v| {
++						let sample = v as f32;
++						if sample.is_finite() {
++							sample
++						} else {
++							0.
++						}
++					},
++				);
++			}
++			for (dst, src) in acc.iter_mut().zip(submix_buf.iter()) {
++				*dst = finite_f32_sample(
++					f64::from(sanitize_f32(*dst)) + f64::from(sanitize_f32(*src)),
++				);
++			}
++		}
++		for &src in &explicit_sources_per_submix[submix_idx] {
++			remaining_consumers[src] = remaining_consumers[src].saturating_sub(1);
++			if remaining_consumers[src] == 0 {
++				detector_bufs[src].take();
++			}
++		}
++	}
++
+ 	Ok(())
+ }
+ 
+@@ -1130,6 +1265,7 @@ pub(crate) fn mix_audio_montage(
+ 			.iter()
+ 			.filter(|b| b.clip_start < b.clip_end.min(params.montage.len()))
+ 			.flat_map(|b| &b.effects)
++			.chain(params.submix_buses.iter().flat_map(|b| &b.effects))
+ 			.filter(|e| e.enabled)
+ 			.map(|e| e.type_id.as_str()),
+ 	);
+@@ -1160,7 +1296,7 @@ fn mix_audio_window(
+ 	let ch = channels.max(1) as usize;
+ 	let montage_len = params.montage.len();
+ 
+-	if params.has_explicit_sidechain() {
++	if params.has_explicit_sidechain() || params.has_submix_buses() {
+ 		mix_audio_montage_explicit(params, rate, ch, total_frames, acc)?;
+ 	} else if !params.has_active_track_buses() {
+ 		// Fast path: when no track bus has an active, in-range clip slice with
+diff --git a/crates/quercus-render/src/eval/tests.rs b/crates/quercus-render/src/eval/tests.rs
+index 2a373374..c68ff137 100644
+--- a/crates/quercus-render/src/eval/tests.rs
++++ b/crates/quercus-render/src/eval/tests.rs
+@@ -2950,6 +2950,7 @@ fn track_bus_limiter_processes_summed_track_without_affecting_other_tracks() {
+ 			clip_start: 0,
+ 			clip_end: 2,
+ 			effects: vec![limiter.clone()],
++			..Default::default()
+ 		}],
+ 		unclipped: true,
+ 		..Default::default()
+@@ -3002,6 +3003,7 @@ fn track_bus_three_stage_chain_ordering_clip_track_master() {
+ 					(quercus_node::block::AUDIO_LIMITER_RELEASE_INPUT, 50.0),
+ 				],
+ 			)],
++			..Default::default()
+ 		}],
+ 		bus_effects: vec![volume_effect(0.5)],
+ 		unclipped: true,
+@@ -3045,6 +3047,7 @@ fn track_bus_disabled_and_unknown_effects_are_bypassed() {
+ 			clip_start: 0,
+ 			clip_end: 1,
+ 			effects: vec![disabled_vol, unknown],
++			..Default::default()
+ 		}],
+ 		..Default::default()
+ 	};
+@@ -3090,6 +3093,7 @@ fn track_bus_ducking_uses_prior_tracks_in_acc_as_sidechain() {
+ 					(quercus_node::block::AUDIO_DUCKING_RELEASE_INPUT, 20.0),
+ 				],
+ 			)],
++			..Default::default()
+ 		}],
+ 		unclipped: true,
+ 		..Default::default()
+@@ -3149,23 +3153,27 @@ fn track_bus_defensive_bounds_out_of_bounds_and_overlapping() {
+ 				clip_start: 10,
+ 				clip_end: 20,
+ 				effects: vec![volume_effect(2.0)],
++				..Default::default()
+ 			},
+ 			// Inverted / empty
+ 			crate::ticket::AudioTrackBus {
+ 				clip_start: 2,
+ 				clip_end: 0,
+ 				effects: vec![volume_effect(2.0)],
++				..Default::default()
+ 			},
+ 			// Overlapping buses (0..2 and 1..5): clip 1 must never be mixed twice.
+ 			crate::ticket::AudioTrackBus {
+ 				clip_start: 1,
+ 				clip_end: 5,
+ 				effects: vec![volume_effect(0.5)],
++				..Default::default()
+ 			},
+ 			crate::ticket::AudioTrackBus {
+ 				clip_start: 0,
+ 				clip_end: 2,
+ 				effects: vec![volume_effect(0.5)],
++				..Default::default()
+ 			},
+ 		],
+ 		..Default::default()
+@@ -3214,11 +3222,13 @@ fn track_bus_dual_active_non_overlapping_reuses_buffer_without_bleed() {
+ 				clip_start: 0,
+ 				clip_end: 1,
+ 				effects: vec![volume_effect(0.5)],
++				..Default::default()
+ 			},
+ 			crate::ticket::AudioTrackBus {
+ 				clip_start: 1,
+ 				clip_end: 2,
+ 				effects: vec![volume_effect(0.5)],
++				..Default::default()
+ 			},
+ 		],
+ 		..Default::default()
+@@ -3262,6 +3272,7 @@ fn track_bus_clips_outside_range_produce_exact_silence() {
+ 			clip_start: 0,
+ 			clip_end: 1,
+ 			effects: vec![volume_effect(2.0)],
++			..Default::default()
+ 		}],
+ 		..Default::default()
+ 	};
+@@ -3292,6 +3303,7 @@ fn mix_audio_montage_sanitizes_non_finite_extreme_gain_and_overflow_in_both_mode
+ 				clip_start: 0,
+ 				clip_end: 1,
+ 				effects: vec![volume_effect(1e308)],
++				..Default::default()
+ 			}],
+ 			unclipped,
+ 			..Default::default()
+@@ -3321,11 +3333,13 @@ fn mix_audio_montage_sanitizes_non_finite_extreme_gain_and_overflow_in_both_mode
+ 					clip_start: 0,
+ 					clip_end: 2,
+ 					effects: vec![volume_effect(1.0)],
++					..Default::default()
+ 				},
+ 				crate::ticket::AudioTrackBus {
+ 					clip_start: 2,
+ 					clip_end: 4,
+ 					effects: vec![volume_effect(1.0)],
++					..Default::default()
+ 				},
+ 			],
+ 			unclipped,
+@@ -6744,6 +6758,7 @@ fn track_bus_eq_at_seek_matches_continuous_render() {
+ 			clip_start: 0,
+ 			clip_end: 1,
+ 			effects: vec![eq],
++			..Default::default()
+ 		}],
+ 		range,
+ 		..Default::default()
+@@ -6916,11 +6931,13 @@ fn explicit_sidechain_ducking_reversed_order_post_track_fx_and_clip_level() {
+ 					-12.0,
+ 					Some(AudioSidechainSource::Track(1)),
+ 				)],
++				..Default::default()
+ 			},
+ 			AudioTrackBus {
+ 				clip_start: 1,
+ 				clip_end: 2,
+ 				effects: vec![volume_effect(2.5)],
++				..Default::default()
+ 			},
+ 		],
+ 		..Default::default()
+@@ -6953,11 +6970,13 @@ fn explicit_sidechain_ducking_reversed_order_post_track_fx_and_clip_level() {
+ 					-12.0,
+ 					Some(AudioSidechainSource::Track(1)),
+ 				)],
++				..Default::default()
+ 			},
+ 			AudioTrackBus {
+ 				clip_start: 1,
+ 				clip_end: 2,
+ 				effects: vec![volume_effect(0.25)],
++				..Default::default()
+ 			},
+ 		],
+ 		..boosted.clone()
+@@ -6996,11 +7015,13 @@ fn explicit_sidechain_ducking_reversed_order_post_track_fx_and_clip_level() {
+ 				clip_start: 0,
+ 				clip_end: 1,
+ 				effects: Vec::new(),
++				..Default::default()
+ 			},
+ 			AudioTrackBus {
+ 				clip_start: 1,
+ 				clip_end: 2,
+ 				effects: vec![volume_effect(2.5)],
++				..Default::default()
+ 			},
+ 		],
+ 		..Default::default()
+@@ -7043,6 +7064,7 @@ fn explicit_sidechain_silent_never_falls_back_to_legacy_accumulator() {
+ 				clip_start: 0,
+ 				clip_end: 1,
+ 				effects: Vec::new(),
++				..Default::default()
+ 			},
+ 			AudioTrackBus {
+ 				clip_start: 1,
+@@ -7052,6 +7074,7 @@ fn explicit_sidechain_silent_never_falls_back_to_legacy_accumulator() {
+ 					-18.0,
+ 					Some(AudioSidechainSource::Silent),
+ 				)],
++				..Default::default()
+ 			},
+ 		],
+ 		..Default::default()
+@@ -7073,11 +7096,13 @@ fn explicit_sidechain_silent_never_falls_back_to_legacy_accumulator() {
+ 				clip_start: 0,
+ 				clip_end: 1,
+ 				effects: Vec::new(),
++				..Default::default()
+ 			},
+ 			AudioTrackBus {
+ 				clip_start: 1,
+ 				clip_end: 2,
+ 				effects: vec![ducking_effect(-20.0, -18.0, None)],
++				..Default::default()
+ 			},
+ 		],
+ 		..silent_params
+@@ -7122,6 +7147,7 @@ fn explicit_sidechain_self_ref_oob_and_cycles_are_deterministic_and_safe() {
+ 					-18.0,
+ 					Some(AudioSidechainSource::Track(0)),
+ 				)],
++				..Default::default()
+ 			},
+ 			AudioTrackBus {
+ 				clip_start: 1,
+@@ -7131,6 +7157,7 @@ fn explicit_sidechain_self_ref_oob_and_cycles_are_deterministic_and_safe() {
+ 					-18.0,
+ 					Some(AudioSidechainSource::Track(99)),
+ 				)],
++				..Default::default()
+ 			},
+ 		],
+ 		..Default::default()
+@@ -7154,6 +7181,7 @@ fn explicit_sidechain_self_ref_oob_and_cycles_are_deterministic_and_safe() {
+ 					-18.0,
+ 					Some(AudioSidechainSource::Track(1)),
+ 				)],
++				..Default::default()
+ 			},
+ 			AudioTrackBus {
+ 				clip_start: 1,
+@@ -7163,6 +7191,7 @@ fn explicit_sidechain_self_ref_oob_and_cycles_are_deterministic_and_safe() {
+ 					-18.0,
+ 					Some(AudioSidechainSource::Track(0)),
+ 				)],
++				..Default::default()
+ 			},
+ 		],
+ 		..self_and_oob.clone()
+@@ -7191,11 +7220,13 @@ fn explicit_sidechain_self_ref_oob_and_cycles_are_deterministic_and_safe() {
+ 					-18.0,
+ 					Some(AudioSidechainSource::Track(1)),
+ 				)],
++				..Default::default()
+ 			},
+ 			AudioTrackBus {
+ 				clip_start: 1,
+ 				clip_end: 2,
+ 				effects: vec![ducking_effect(-20.0, -18.0, None)],
++				..Default::default()
+ 			},
+ 		],
+ 		..self_and_oob
+@@ -7233,11 +7264,13 @@ fn explicit_sidechain_mixed_with_legacy_and_empty_source_track() {
+ 					-18.0,
+ 					Some(AudioSidechainSource::Track(1)),
+ 				)],
++				..Default::default()
+ 			},
+ 			AudioTrackBus {
+ 				clip_start: 1,
+ 				clip_end: 1,
+ 				effects: Vec::new(),
++				..Default::default()
+ 			},
+ 		],
+ 		..Default::default()
+@@ -7324,11 +7357,13 @@ fn explicit_sidechain_ducking_driven_by_keyframed_source_and_animated_target() {
+ 				clip_start: 0,
+ 				clip_end: 1,
+ 				effects: Vec::new(),
++				..Default::default()
+ 			},
+ 			AudioTrackBus {
+ 				clip_start: 1,
+ 				clip_end: 2,
+ 				effects: Vec::new(),
++				..Default::default()
+ 			},
+ 		],
+ 		..Default::default()
+@@ -7388,6 +7423,7 @@ fn explicit_sidechain_preserves_legacy_prefix_and_cycle_outputs() {
+ 		clip_start: i,
+ 		clip_end: i + 1,
+ 		effects,
++		..Default::default()
+ 	};
+ 	let duck = |source| ducking_effect(-20., -18., source);
+ 	let run = |p: &AudioTicketParams| {
+@@ -7419,3 +7455,136 @@ fn explicit_sidechain_preserves_legacy_prefix_and_cycle_outputs() {
+ 	];
+ 	assert!(run(&p) < 0.1);
+ }
++
++#[test]
++fn submix_buses_sum_without_double_mix_apply_gain_pan_fx_and_explicit_sidechain() {
++	use crate::ticket::{
++		AudioSidechainSource::Track, AudioSubmixBus, AudioTicketParams, AudioTrackBus,
++		MontageAudioEffect,
++	};
++	let rate = 48_000;
++	let frames = 2400;
++	let range = TimeRange::new(Rational::new(0, 1), Rational::new(1, 20));
++	let wav_a = TempWav::write_mono_f32("submix_a", rate, &vec![0.25; frames]);
++	let wav_b = TempWav::write_mono_f32("submix_b", rate, &vec![0.25; frames]);
++	let wav_c = TempWav::write_mono_f32("submix_c", rate, &vec![0.5; frames]);
++
++	let clip_a = wav_clip(&wav_a, range.in_(), range.out(), vec![]);
++	let clip_b = wav_clip(&wav_b, range.in_(), range.out(), vec![]);
++	let mut clip_c = wav_clip(&wav_c, range.in_(), range.out(), vec![]);
++	clip_c.pan = 1.0;
++
++	let upmix = std::f32::consts::FRAC_1_SQRT_2;
++	let params = AudioTicketParams {
++		viewer: 1,
++		range,
++		sample_rate: rate as i32,
++		channel_layout: 0x3,
++		montage: vec![clip_a.clone(), clip_b.clone(), clip_c.clone()],
++		track_buses: vec![
++			AudioTrackBus {
++				clip_start: 0,
++				clip_end: 1,
++				effects: vec![],
++				submix_bus: Some(0),
++			},
++			AudioTrackBus {
++				clip_start: 1,
++				clip_end: 2,
++				effects: vec![],
++				submix_bus: Some(0),
++			},
++			AudioTrackBus {
++				clip_start: 2,
++				clip_end: 3,
++				effects: vec![],
++				submix_bus: None,
++			},
++		],
++		submix_buses: vec![AudioSubmixBus {
++			gain: 0.5,
++			pan: -1.0,
++			effects: vec![],
++		}],
++		..Default::default()
++	};
++	assert!(params.has_submix_buses());
++
++	let mut acc = vec![0.0f32; frames * 2];
++	mix_audio_montage(&params, rate as i32, 2, frames, &mut acc).unwrap();
++	let mid = (frames / 2) * 2;
++	let expected_l = (0.25 + 0.25) * 0.5 * upmix;
++	let expected_r = 0.5 * upmix;
++	assert!(
++		(acc[mid] - expected_l).abs() < 1e-3,
++		"submix L mismatch (possible double-mix): got {}, want {expected_l}",
++		acc[mid]
++	);
++	assert!(
++		(acc[mid + 1] - expected_r).abs() < 1e-3,
++		"ungrouped R mismatch (possible double-mix): got {}, want {expected_r}",
++		acc[mid + 1]
++	);
++
++	// Explicit Ducking on Submix 0 keyed by ungrouped Track 2.
++	let mut ducked_params = params.clone();
++	ducked_params.submix_buses[0].effects = vec![ducking_effect(-20.0, -12.0, Some(Track(2)))];
++	assert!(ducked_params.has_explicit_sidechain());
++	let mut ducked_acc = vec![0.0f32; frames * 2];
++	mix_audio_montage(&ducked_params, rate as i32, 2, frames, &mut ducked_acc).unwrap();
++	let late = (frames * 3 / 4) * 2;
++	assert!(
++		ducked_acc[late] < expected_l * 0.4,
++		"submix L must duck against Track 2 sidechain: got {}, unducked={expected_l}",
++		ducked_acc[late]
++	);
++	assert!(
++		(ducked_acc[late + 1] - expected_r).abs() < 1e-3,
++		"sidechain Track 2 R must stay untouched: got {}, want {expected_r}",
++		ducked_acc[late + 1]
++	);
++
++	// 5.1 surround layout: submix pan=-1.0 attenuates ch 1 only, preserving ch 2..6 scaled by gain.
++	let surround_params = AudioTicketParams {
++		viewer: 1,
++		range,
++		sample_rate: rate as i32,
++		channel_layout: 0x3F,
++		montage: vec![clip_a],
++		track_buses: vec![AudioTrackBus {
++			clip_start: 0,
++			clip_end: 1,
++			effects: vec![],
++			submix_bus: Some(0),
++		}],
++		submix_buses: vec![AudioSubmixBus {
++			gain: 0.5,
++			pan: -1.0,
++			effects: vec![MontageAudioEffect {
++				type_id: quercus_node::block::AUDIO_EFFECT_VOLUME_TYPE_ID.into(),
++				enabled: true,
++				params: vec![(
++					quercus_node::block::AUDIO_VOLUME_INPUT.into(),
++					quercus_node::value::NodeValue::Float(1.0),
++				)],
++				..Default::default()
++			}],
++		}],
++		..Default::default()
++	};
++	let mut surround_acc = vec![0.0f32; frames * 6];
++	mix_audio_montage(&surround_params, rate as i32, 6, frames, &mut surround_acc).unwrap();
++	let s_mid = (frames / 2) * 6;
++	// Mono WAV upmixed to 5.1 (0x3F) lands on Center (ch 2): verify ch 2 is
++	// preserved and scaled by submix gain=0.5 despite hard-left pan=-1.0.
++	assert!(
++		(surround_acc[s_mid + 2] - 0.125).abs() < 1e-3,
++		"5.1 FC (ch 2) must be preserved at 0.25 * 0.5 = 0.125, got {}",
++		surround_acc[s_mid + 2]
++	);
++	assert!(
++		surround_acc[s_mid + 1].abs() < 1e-6,
++		"5.1 FR must remain silent under hard-left submix pan, got {}",
++		surround_acc[s_mid + 1]
++	);
++}
+diff --git a/crates/quercus-render/src/ipc.rs b/crates/quercus-render/src/ipc.rs
+index fe21729a..61a026b0 100644
+--- a/crates/quercus-render/src/ipc.rs
++++ b/crates/quercus-render/src/ipc.rs
+@@ -291,6 +291,11 @@ pub struct HelloCapsMsg {
+ 	/// `WireMontageAudioEffect::sidechain_track` (additive v2 cap).
+ 	#[serde(default)]
+ 	pub sidechain_ducking: bool,
++	/// Whether the worker honors single-layer audio submix buses via
++	/// `AudioTicketSpec::submix_buses` and `WireAudioTrackBus::submix_bus`
++	/// (additive v2 cap).
++	#[serde(default)]
++	pub audio_submix_buses: bool,
+ }
+ 
+ /// A node value on the wire (protocol v2, montage effect parameters).
+@@ -529,6 +534,10 @@ pub struct WireMontageAudioEffect {
+ 	pub sidechain_track: Option<i32>,
+ }
+ 
++fn default_submix_gain() -> f32 {
++	1.0
++}
++
+ /// One track-level audio effect bus on the wire (protocol v2 additive field
+ /// of [`AudioTicketSpec`]).
+ #[derive(Serialize, Deserialize, Default, Debug, Clone, PartialEq)]
+@@ -540,6 +549,34 @@ pub struct WireAudioTrackBus {
+ 	pub clip_end: usize,
+ 	/// Ordered track-level effect chain.
+ 	pub effects: Vec<WireMontageAudioEffect>,
++	/// Optional index into [`AudioTicketSpec::submix_buses`] (protocol v2
++	/// additive; `None` routes directly to the master bus).
++	#[serde(default, skip_serializing_if = "Option::is_none")]
++	pub submix_bus: Option<usize>,
++}
++
++/// One single-layer audio submix / group bus on the wire (protocol v2 additive
++/// field of [`AudioTicketSpec`]).
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
++#[serde(default)]
++pub struct WireAudioSubmixBus {
++	/// Linear bus gain (`0.0..=4.0`, defaults to `1.0`).
++	#[serde(default = "default_submix_gain")]
++	pub gain: f32,
++	/// Stereo balance pan (`-1.0..=1.0`, defaults to `0.0`).
++	pub pan: f32,
++	/// Ordered submix-level effect chain.
++	pub effects: Vec<WireMontageAudioEffect>,
++}
++
++impl Default for WireAudioSubmixBus {
++	fn default() -> Self {
++		Self {
++			gain: 1.0,
++			pan: 0.0,
++			effects: Vec::new(),
++		}
++	}
+ }
+ 
+ /// One montage clip on the wire (rationals flattened to num/den pairs).
+@@ -685,6 +722,7 @@ pub fn wire_audio_track_bus_from(bus: &crate::ticket::AudioTrackBus) -> WireAudi
+ 		clip_start: bus.clip_start,
+ 		clip_end: bus.clip_end,
+ 		effects: bus.effects.iter().map(wire_audio_effect_from).collect(),
++		submix_bus: bus.submix_bus,
+ 	}
+ }
+ 
+@@ -694,6 +732,25 @@ pub fn audio_track_bus_from(wire: &WireAudioTrackBus) -> crate::ticket::AudioTra
+ 		clip_start: wire.clip_start,
+ 		clip_end: wire.clip_end,
+ 		effects: wire.effects.iter().map(montage_audio_effect_from).collect(),
++		submix_bus: wire.submix_bus,
++	}
++}
++
++/// Map a ticket-side audio submix bus to its wire form.
++pub fn wire_audio_submix_bus_from(bus: &crate::ticket::AudioSubmixBus) -> WireAudioSubmixBus {
++	WireAudioSubmixBus {
++		gain: bus.gain,
++		pan: bus.pan,
++		effects: bus.effects.iter().map(wire_audio_effect_from).collect(),
++	}
++}
++
++/// Map a wire audio submix bus back to the ticket-side form (worker).
++pub fn audio_submix_bus_from(wire: &WireAudioSubmixBus) -> crate::ticket::AudioSubmixBus {
++	crate::ticket::AudioSubmixBus {
++		gain: wire.gain,
++		pan: wire.pan,
++		effects: wire.effects.iter().map(montage_audio_effect_from).collect(),
+ 	}
+ }
+ 
+@@ -962,6 +1019,10 @@ pub struct AudioTicketSpec {
+ 	/// the field and it defaults to no per-track processing).
+ 	#[serde(default)]
+ 	pub track_buses: Vec<WireAudioTrackBus>,
++	/// Single-layer audio submix / group buses (protocol v2 additive: older
++	/// peers omit the field and it defaults to no submix processing).
++	#[serde(default, skip_serializing_if = "Vec::is_empty")]
++	pub submix_buses: Vec<WireAudioSubmixBus>,
+ 	/// Sequence master-bus chain (protocol v2 additive: older peers omit
+ 	/// the field and it defaults to no bus processing).
+ 	pub bus_effects: Vec<WireMontageAudioEffect>,
+diff --git a/crates/quercus-render/src/ipc/tests.rs b/crates/quercus-render/src/ipc/tests.rs
+index ac227331..2a50bde6 100644
+--- a/crates/quercus-render/src/ipc/tests.rs
++++ b/crates/quercus-render/src/ipc/tests.rs
+@@ -656,6 +656,7 @@ fn audio_ticket_spec_track_buses_and_hello_caps_roundtrip_and_legacy_defaults()
+ 			)],
+ 			..Default::default()
+ 		}],
++		..Default::default()
+ 	};
+ 	let wire_bus = wire_audio_track_bus_from(&ticket_bus);
+ 	assert_eq!(audio_track_bus_from(&wire_bus), ticket_bus);
+@@ -1552,3 +1553,49 @@ fn ofx_job_msg_animation_snapshot_roundtrip() {
+ 	assert_eq!(restored.behavior.post, ExtrapolationMode::PingPong);
+ 	assert_eq!(round.instance_key, 7);
+ }
++
++#[test]
++fn audio_ticket_spec_submix_buses_and_hello_caps_roundtrip_and_legacy_defaults() {
++	let submix = crate::ticket::AudioSubmixBus {
++		gain: 0.65,
++		pan: -0.5,
++		effects: vec![crate::ticket::MontageAudioEffect {
++			type_id: "org.olivevideoeditor.Olive.ducking".into(),
++			enabled: true,
++			params: vec![(
++				"amount_db".into(),
++				quercus_node::value::NodeValue::Float(-12.0),
++			)],
++			sidechain: Some(crate::ticket::AudioSidechainSource::Track(2)),
++			..Default::default()
++		}],
++	};
++	let wire_submix = wire_audio_submix_bus_from(&submix);
++	assert_eq!(audio_submix_bus_from(&wire_submix), submix);
++
++	let track_bus = crate::ticket::AudioTrackBus {
++		clip_start: 0,
++		clip_end: 2,
++		effects: Vec::new(),
++		submix_bus: Some(0),
++	};
++	let wire_track = wire_audio_track_bus_from(&track_bus);
++	assert_eq!(audio_track_bus_from(&wire_track), track_bus);
++
++	// Legacy wire payloads without submix fields default safely (gain=1.0, empty submix_buses).
++	let partial_submix: WireAudioSubmixBus = serde_json::from_str("{}").unwrap();
++	assert_eq!(partial_submix.gain, 1.0);
++	assert_eq!(partial_submix.pan, 0.0);
++	assert!(partial_submix.effects.is_empty());
++
++	let legacy_caps: HelloCapsMsg =
++		serde_json::from_str(r#"{"protocol_version":1,"formats":[4],"max_slot_bytes":4096}"#)
++			.unwrap();
++	assert!(!legacy_caps.audio_submix_buses);
++
++	let new_caps: HelloCapsMsg = serde_json::from_str(
++		r#"{"protocol_version":1,"formats":[4],"max_slot_bytes":4096,"audio_submix_buses":true}"#,
++	)
++	.unwrap();
++	assert!(new_caps.audio_submix_buses);
++}
+diff --git a/crates/quercus-render/src/procpool.rs b/crates/quercus-render/src/procpool.rs
+index 9f41f46b..91b09657 100644
+--- a/crates/quercus-render/src/procpool.rs
++++ b/crates/quercus-render/src/procpool.rs
+@@ -2071,6 +2071,10 @@ impl ProcessDispatcher {
+ 						&& !caps.is_some_and(|c| c.sidechain_ducking)
+ 					{
+ 						Some("worker does not support explicit sidechain ducking")
++					} else if audio.has_submix_buses()
++						&& !caps.is_some_and(|c| c.audio_submix_buses)
++					{
++						Some("worker does not support audio submix buses")
+ 					} else {
+ 						None
+ 					}
+@@ -2510,6 +2514,11 @@ impl JobDispatch for ProcessDispatcher {
+ 				{
+ 					return false;
+ 				}
++				if audio.has_submix_buses()
++					&& !workers_support_cap(&inner.workers, |c| c.audio_submix_buses)
++				{
++					return false;
++				}
+ 			}
+ 			let id = inner.next_ticket;
+ 			inner.next_ticket += 1;
+@@ -2864,6 +2873,11 @@ fn build_audio_ticket_spec(ticket: i64, slot: u32, params: &AudioTicketParams) -
+ 		.iter()
+ 		.map(crate::ipc::wire_audio_track_bus_from)
+ 		.collect();
++	let submix_buses = params
++		.submix_buses
++		.iter()
++		.map(crate::ipc::wire_audio_submix_bus_from)
++		.collect();
+ 	let bus_effects = params
+ 		.bus_effects
+ 		.iter()
+@@ -2881,6 +2895,7 @@ fn build_audio_ticket_spec(ticket: i64, slot: u32, params: &AudioTicketParams) -
+ 		channels: params.channel_layout.count_ones().max(1) as i32,
+ 		montage,
+ 		track_buses,
++		submix_buses,
+ 		bus_effects,
+ 		unclipped: params.unclipped,
+ 	}
+diff --git a/crates/quercus-render/src/procpool/tests.rs b/crates/quercus-render/src/procpool/tests.rs
+index 55aea8cc..e5fc078e 100644
+--- a/crates/quercus-render/src/procpool/tests.rs
++++ b/crates/quercus-render/src/procpool/tests.rs
+@@ -1868,7 +1868,9 @@ fn build_audio_ticket_spec_carries_montage() {
+ 				)],
+ 				..Default::default()
+ 			}],
++			..Default::default()
+ 		}],
++		submix_buses: Vec::new(),
+ 		unclipped: true,
+ 	};
+ 	let spec = build_audio_ticket_spec(5, 2, &params);
+@@ -2019,6 +2021,7 @@ fn post_refuses_track_audio_effects_when_worker_lacks_cap() {
+ 					params: Vec::new(),
+ 					..Default::default()
+ 				}],
++				..Default::default()
+ 			}],
+ 			..Default::default()
+ 		})
+@@ -2097,6 +2100,7 @@ fn pump_fails_enqueued_track_audio_effect_ticket_when_worker_cap_downgrades() {
+ 				params: Vec::new(),
+ 				..Default::default()
+ 			}],
++			..Default::default()
+ 		}],
+ 		..Default::default()
+ 	});
+diff --git a/crates/quercus-render/src/ticket.rs b/crates/quercus-render/src/ticket.rs
+index 18f1dc85..90bd0718 100644
+--- a/crates/quercus-render/src/ticket.rs
++++ b/crates/quercus-render/src/ticket.rs
+@@ -326,6 +326,32 @@ pub struct AudioTrackBus {
+ 	pub clip_end: usize,
+ 	/// Ordered track-level audio effect chain.
+ 	pub effects: Vec<MontageAudioEffect>,
++	/// Optional index into [`AudioTicketParams::submix_buses`]. `None` routes
++	/// this track directly into the master accumulator.
++	pub submix_bus: Option<usize>,
++}
++
++/// One single-layer audio submix / group bus rendered after per-track
++/// effects and mixed once into the master accumulator.
++#[derive(Clone, Debug, PartialEq)]
++pub struct AudioSubmixBus {
++	/// Linear bus gain (`0.0..=4.0`, `1.0` = unity).
++	pub gain: f32,
++	/// Stereo balance pan (`-1.0..=1.0`, `0.0` = centre). Applied to the first
++	/// two channels; mono output and extra surround channels pass through.
++	pub pan: f32,
++	/// Ordered submix-level audio effect chain.
++	pub effects: Vec<MontageAudioEffect>,
++}
++
++impl Default for AudioSubmixBus {
++	fn default() -> Self {
++		Self {
++			gain: 1.0,
++			pan: 0.0,
++			effects: Vec::new(),
++		}
++	}
+ }
+ 
+ impl AudioTrackBus {
+@@ -353,27 +379,13 @@ impl AudioTrackBus {
+ 					sidechain: None,
+ 				})
+ 				.collect(),
++			submix_bus: None,
+ 		})
+ 	}
+ }
+ 
+ /// Resolve per-track audio buses and explicit `Ducking` sidechain routing for
+-/// a sequence audio montage.
+-///
+-/// `audible_tracks` lists `(track_id, clip_start, clip_end, track_effects)` in
+-/// track order for every audible audio track. `clip_sidechains` aligns 1:1
+-/// with `clips`, and each inner `Vec` aligns 1:1 with `clip.audio_effects`.
+-///
+-/// When no active clip or track `Ducking` effect carries an explicit
+-/// `sidechain_track`, this returns the sparse bus list (only audible tracks
+-/// with overlapping clips and at least one enabled track effect). Otherwise,
+-/// it emits one [`AudioTrackBus`] per audible audio track in track order and
+-/// resolves every enabled `Ducking` effect's `sidechain` field to
+-/// `Some(AudioSidechainSource::Track(bus_idx))` when the target is a different
+-/// audible audio track in the same sequence, or
+-/// `Some(AudioSidechainSource::Silent)` otherwise (muted, unsoloed, deleted,
+-/// foreign, or self-referencing — never falling back to the legacy
+-/// accumulator).
++/// a sequence audio montage (without submix buses).
+ pub fn resolve_audio_track_buses(
+ 	clips: &mut [MontageClip],
+ 	clip_sidechains: &[Vec<Option<quercus_node::id::NodeId>>],
+@@ -384,7 +396,84 @@ pub fn resolve_audio_track_buses(
+ 		&[block::ClipAudioEffect],
+ 	)],
+ ) -> Vec<AudioTrackBus> {
+-	let has_explicit = audible_tracks.iter().any(|&(_, start, end, effects)| {
++	let routed: Vec<_> = audible_tracks
++		.iter()
++		.map(|&(id, start, end, effects)| (id, start, end, effects, None))
++		.collect();
++	resolve_audio_buses(clips, clip_sidechains, &routed, &[]).0
++}
++
++/// Resolve per-track audio buses, single-layer audio submix buses, and
++/// explicit `Ducking` sidechain routing for a sequence audio montage.
++///
++/// `audible_tracks` lists `(track_id, clip_start, clip_end, track_effects,
++/// audio_submix)` in track order for every audible audio track.
++/// `clip_sidechains` aligns 1:1 with `clips`, and each inner `Vec` aligns 1:1
++/// with `clip.audio_effects`. `submixes` lists the sequence's persisted
++/// [`quercus_node::sequence::AudioSubmixBus`] entries.
++///
++/// A submix bus is emitted only when at least one audible track with clips
++/// routes into it and the submix performs non-identity processing (`gain != 1`,
++/// `pan != 0`, or at least one enabled effect). Tracks routed to an unknown or
++/// identity-passthrough submix route directly to the master accumulator,
++/// preserving the fast path and older worker compatibility when no submix
++/// processing is needed.
++pub fn resolve_audio_buses(
++	clips: &mut [MontageClip],
++	clip_sidechains: &[Vec<Option<quercus_node::id::NodeId>>],
++	audible_tracks: &[(
++		quercus_node::id::NodeId,
++		usize,
++		usize,
++		&[block::ClipAudioEffect],
++		Option<u32>,
++	)],
++	submixes: &[quercus_node::sequence::AudioSubmixBus],
++) -> (Vec<AudioTrackBus>, Vec<AudioSubmixBus>) {
++	let submix_by_id: HashMap<u32, &quercus_node::sequence::AudioSubmixBus> = submixes
++		.iter()
++		.filter(|bus| bus.id != 0)
++		.map(|bus| (bus.id, bus))
++		.collect();
++
++	// Collect submixes that have at least one audible track with clips and
++	// actually modify the summed signal (gain/pan or an enabled effect).
++	let mut active_submix_ids: Vec<u32> = Vec::new();
++	let mut active_submix_map: HashMap<u32, usize> = HashMap::new();
++	for &(_, start, end, _, submix_id) in audible_tracks {
++		let end_clamped = end.min(clips.len());
++		if start >= end_clamped {
++			continue;
++		}
++		let Some(id) = submix_id.filter(|&id| id != 0) else {
++			continue;
++		};
++		if active_submix_map.contains_key(&id) {
++			continue;
++		}
++		let Some(&submix) = submix_by_id.get(&id) else {
++			continue;
++		};
++		let gain = if submix.gain.is_finite() {
++			submix.gain.clamp(0.0, 4.0) as f32
++		} else {
++			1.0
++		};
++		let pan = if submix.pan.is_finite() {
++			submix.pan.clamp(-1.0, 1.0) as f32
++		} else {
++			0.0
++		};
++		let has_enabled_fx = submix.audio_effects.iter().any(|e| e.enabled);
++		if gain != 1.0 || pan != 0.0 || has_enabled_fx {
++			let idx = active_submix_ids.len();
++			active_submix_ids.push(id);
++			active_submix_map.insert(id, idx);
++		}
++	}
++
++	let has_active_submixes = !active_submix_ids.is_empty();
++	let has_explicit = audible_tracks.iter().any(|&(_, start, end, effects, _)| {
+ 		let end_clamped = end.min(clips.len());
+ 		let track_explicit = start < end_clamped
+ 			&& effects.iter().any(|e| {
+@@ -405,24 +494,31 @@ pub fn resolve_audio_track_buses(
+ 			})
+ 		});
+ 		track_explicit || clip_explicit
++	}) || active_submix_ids.iter().any(|id| {
++		submix_by_id[id].audio_effects.iter().any(|e| {
++			e.enabled
++				&& e.type_id == block::AUDIO_EFFECT_DUCKING_TYPE_ID
++				&& e.sidechain_track.is_some()
++		})
+ 	});
+ 
+-	if !has_explicit {
+-		return audible_tracks
++	if !has_explicit && !has_active_submixes {
++		let buses = audible_tracks
+ 			.iter()
+-			.filter_map(|&(_, start, end, effects)| {
++			.filter_map(|&(_, start, end, effects, _)| {
+ 				AudioTrackBus::from_track_effects(start, end, effects)
+ 			})
+ 			.collect();
++		return (buses, Vec::new());
+ 	}
+ 
+ 	let track_bus_map: HashMap<quercus_node::id::NodeId, usize> = audible_tracks
+ 		.iter()
+ 		.enumerate()
+-		.map(|(bus_idx, &(track_id, _, _, _))| (track_id, bus_idx))
++		.map(|(bus_idx, &(track_id, _, _, _, _))| (track_id, bus_idx))
+ 		.collect();
+ 
+-	let resolve_sidechain = |own_track: quercus_node::id::NodeId,
++	let resolve_sidechain = |own_track: Option<quercus_node::id::NodeId>,
+ 	                         enabled: bool,
+ 	                         type_id: &str,
+ 	                         sidechain_track: Option<quercus_node::id::NodeId>|
+@@ -431,7 +527,7 @@ pub fn resolve_audio_track_buses(
+ 			return None;
+ 		}
+ 		let target = sidechain_track?;
+-		if target == own_track {
++		if own_track == Some(target) {
+ 			return Some(AudioSidechainSource::Silent);
+ 		}
+ 		match track_bus_map.get(&target).copied() {
+@@ -441,7 +537,7 @@ pub fn resolve_audio_track_buses(
+ 	};
+ 
+ 	let mut buses = Vec::with_capacity(audible_tracks.len());
+-	for &(track_id, start, end, track_effects) in audible_tracks {
++	for &(track_id, start, end, track_effects, submix_id) in audible_tracks {
+ 		let start_clamped = start.min(clips.len());
+ 		let end_clamped = end.min(clips.len()).max(start_clamped);
+ 		for ci in start_clamped..end_clamped {
+@@ -451,7 +547,8 @@ pub fn resolve_audio_track_buses(
+ 					.and_then(|v| v.get(ei))
+ 					.copied()
+ 					.flatten();
+-				effect.sidechain = resolve_sidechain(track_id, effect.enabled, &effect.type_id, sc);
++				effect.sidechain =
++					resolve_sidechain(Some(track_id), effect.enabled, &effect.type_id, sc);
+ 			}
+ 		}
+ 		let effects = if start_clamped < end_clamped && track_effects.iter().any(|e| e.enabled) {
+@@ -463,7 +560,7 @@ pub fn resolve_audio_track_buses(
+ 					params: effect.params.clone(),
+ 					keyframes: effect.keyframes.clone(),
+ 					sidechain: resolve_sidechain(
+-						track_id,
++						Some(track_id),
+ 						effect.enabled,
+ 						&effect.type_id,
+ 						effect.sidechain_track,
+@@ -473,13 +570,54 @@ pub fn resolve_audio_track_buses(
+ 		} else {
+ 			Vec::new()
+ 		};
++		let submix_bus = submix_id.and_then(|id| active_submix_map.get(&id).copied());
+ 		buses.push(AudioTrackBus {
+ 			clip_start: start_clamped,
+ 			clip_end: end_clamped,
+ 			effects,
++			submix_bus,
+ 		});
+ 	}
+-	buses
++
++	let resolved_submixes = active_submix_ids
++		.into_iter()
++		.map(|id| {
++			let submix = submix_by_id[&id];
++			let gain = if submix.gain.is_finite() {
++				submix.gain.clamp(0.0, 4.0) as f32
++			} else {
++				1.0
++			};
++			let pan = if submix.pan.is_finite() {
++				submix.pan.clamp(-1.0, 1.0) as f32
++			} else {
++				0.0
++			};
++			let effects = if submix.audio_effects.iter().any(|e| e.enabled) {
++				submix
++					.audio_effects
++					.iter()
++					.map(|effect| MontageAudioEffect {
++						type_id: effect.type_id.clone(),
++						enabled: effect.enabled,
++						params: effect.params.clone(),
++						keyframes: effect.keyframes.clone(),
++						sidechain: resolve_sidechain(
++							None,
++							effect.enabled,
++							&effect.type_id,
++							effect.sidechain_track,
++						),
++					})
++					.collect()
++			} else {
++				Vec::new()
++			};
++			AudioSubmixBus { gain, pan, effects }
++		})
++		.collect();
++
++	(buses, resolved_submixes)
+ }
+ 
+ /// Audio ticket parameters (M12 P1): the output format plus the audio
+@@ -502,6 +640,9 @@ pub struct AudioTicketParams {
+ 	/// ranges in [`Self::montage`]. Empty means clips mix directly into
+ 	/// the master accumulator with no per-track pass.
+ 	pub track_buses: Vec<AudioTrackBus>,
++	/// Optional single-layer audio submix / group buses referenced by
++	/// [`AudioTrackBus::submix_bus`]. Empty means no submix processing.
++	pub submix_buses: Vec<AudioSubmixBus>,
+ 	/// Sequence master-bus effect chain, applied to the mixed accumulator
+ 	/// after every clip and before the final full-scale clamp. Additive
+ 	/// field: older callers leave it empty (no bus processing).
+@@ -530,8 +671,13 @@ impl AudioTicketParams {
+ 		self.montage.iter().any(MontageClip::has_audio_keyframes)
+ 	}
+ 
+-	/// True when any enabled `Ducking` effect on a montage clip or track bus
+-	/// carries an explicit sidechain routing (`sidechain.is_some()`).
++	/// True when at least one single-layer audio submix bus is present.
++	pub fn has_submix_buses(&self) -> bool {
++		!self.submix_buses.is_empty()
++	}
++
++	/// True when any enabled `Ducking` effect on a montage clip, track bus, or
++	/// submix bus carries an explicit sidechain routing (`sidechain.is_some()`).
+ 	pub fn has_explicit_sidechain(&self) -> bool {
+ 		self.montage.iter().any(|clip| {
+ 			clip.audio_effects
+@@ -541,6 +687,10 @@ impl AudioTicketParams {
+ 			bus.effects
+ 				.iter()
+ 				.any(MontageAudioEffect::is_explicit_sidechain_ducking)
++		}) || self.submix_buses.iter().any(|bus| {
++			bus.effects
++				.iter()
++				.any(MontageAudioEffect::is_explicit_sidechain_ducking)
+ 		})
+ 	}
+ }
+diff --git a/crates/quercus-task/src/render.rs b/crates/quercus-task/src/render.rs
+index fefd064c..e014f40f 100644
+--- a/crates/quercus-task/src/render.rs
++++ b/crates/quercus-task/src/render.rs
+@@ -74,8 +74,8 @@ use quercus_node::sequence::SequenceBehavior;
+ use quercus_node::track::{TrackBehavior, TrackListBehavior, TrackType};
+ use quercus_render::procpool::{bgra8_to_f32_rgba, ShmFrameRef};
+ use quercus_render::ticket::{
+-	resolve_audio_track_buses, ticket_kind, AudioTicketParams, AudioTrackBus, MontageAudio,
+-	MontageClip, MontageEffect, TicketArena, TicketId, TicketPayload, TicketResult,
++	resolve_audio_buses, ticket_kind, AudioSubmixBus, AudioTicketParams, AudioTrackBus,
++	MontageAudio, MontageClip, MontageEffect, TicketArena, TicketId, TicketPayload, TicketResult,
+ 	VideoTicketParams,
+ };
+ use quercus_render::worker::{InlineDispatcher, JobDispatch};
+@@ -684,20 +684,23 @@ impl RenderTask {
+ 		sequence: id::NodeId,
+ 		range_in: Rational,
+ 		range_out: Rational,
+-	) -> (Vec<MontageClip>, Vec<AudioTrackBus>) {
++	) -> (Vec<MontageClip>, Vec<AudioTrackBus>, Vec<AudioSubmixBus>) {
+ 		let guard = project.lock().unwrap_or_else(|e| e.into_inner());
+ 		let Some(entry) = guard.graph.get(sequence) else {
+-			return (Vec::new(), Vec::new());
++			return (Vec::new(), Vec::new(), Vec::new());
+ 		};
+ 		let Some(seq) = entry
+ 			.behavior
+ 			.as_any()
+ 			.and_then(|a| a.downcast_ref::<SequenceBehavior>())
+ 		else {
+-			return (Vec::new(), Vec::new());
++			return (Vec::new(), Vec::new(), Vec::new());
+ 		};
+-		let (tracks, history) =
+-			quercus_node::track::audible_tracks_with_history(&guard.graph, &seq.track_lists);
++		let (tracks, history) = quercus_node::track::audible_tracks_with_submix_history(
++			&guard.graph,
++			&seq.track_lists,
++			&seq.audio_submixes,
++		);
+ 		let decode_start = range_in - history;
+ 		let mut montage = Vec::new();
+ 		let mut clip_sidechains: Vec<Vec<Option<id::NodeId>>> = Vec::new();
+@@ -706,6 +709,7 @@ impl RenderTask {
+ 			usize,
+ 			usize,
+ 			&[quercus_node::block::ClipAudioEffect],
++			Option<u32>,
+ 		)> = Vec::new();
+ 		for (track_id, track) in tracks {
+ 			let clip_start = montage.len();
+@@ -757,11 +761,21 @@ impl RenderTask {
+ 				});
+ 			}
+ 			let clip_end = montage.len();
+-			audible_tracks.push((track_id, clip_start, clip_end, &track.audio_effects));
++			audible_tracks.push((
++				track_id,
++				clip_start,
++				clip_end,
++				&track.audio_effects,
++				track.audio_submix,
++			));
+ 		}
+-		let track_buses =
+-			resolve_audio_track_buses(&mut montage, &clip_sidechains, &audible_tracks);
+-		(montage, track_buses)
++		let (track_buses, submix_buses) = resolve_audio_buses(
++			&mut montage,
++			&clip_sidechains,
++			&audible_tracks,
++			&seq.audio_submixes,
++		);
++		(montage, track_buses, submix_buses)
+ 	}
+ 
+ 	/// Build the video ticket params for the frame at `time` (mirrors the
+@@ -868,7 +882,7 @@ impl RenderTask {
+ 		let (seq_rate, seq_layout) = crate::nodeops::sequence_audio_params(project, *viewer_id);
+ 		let sample_rate = self.audio_override.0.unwrap_or(seq_rate);
+ 		let channel_layout = self.audio_override.1.unwrap_or(seq_layout);
+-		let (montage, track_buses) =
++		let (montage, track_buses, submix_buses) =
+ 			Self::audio_montage_in(project, *viewer_id, range.in_(), range.out());
+ 		let bus_effects = {
+ 			let guard = project.lock().unwrap_or_else(|e| e.into_inner());
+@@ -881,6 +895,7 @@ impl RenderTask {
+ 			channel_layout,
+ 			montage,
+ 			track_buses,
++			submix_buses,
+ 			bus_effects,
+ 			..Default::default()
+ 		})
+diff --git a/crates/quercus-task/src/render/tests.rs b/crates/quercus-task/src/render/tests.rs
+index e6851388..06d1c9d7 100644
+--- a/crates/quercus-task/src/render/tests.rs
++++ b/crates/quercus-task/src/render/tests.rs
+@@ -519,7 +519,7 @@ fn audio_montage_in_includes_clips_overlapping_the_range() {
+ 		}
+ 	}
+ 
+-	let (montage, _) = RenderTask::audio_montage_in(
++	let (montage, _, _) = RenderTask::audio_montage_in(
+ 		&project,
+ 		sequence,
+ 		Rational::new(0, 1),
+@@ -1075,7 +1075,7 @@ fn audio_montage_in_resolves_explicit_sidechain_dense_and_silent() {
+ 		(sequence, track1, track2)
+ 	};
+ 
+-	let (clips, buses) =
++	let (clips, buses, _) =
+ 		RenderTask::audio_montage_in(&project, sequence, Rational::new(0, 1), Rational::new(2, 1));
+ 	assert_eq!(clips.len(), 2);
+ 	assert_eq!(buses.len(), 2);
+@@ -1099,7 +1099,7 @@ fn audio_montage_in_resolves_explicit_sidechain_dense_and_silent() {
+ 			.unwrap()
+ 			.muted = true;
+ 	}
+-	let (clips_muted, buses_muted) =
++	let (clips_muted, buses_muted, _) =
+ 		RenderTask::audio_montage_in(&project, sequence, Rational::new(0, 1), Rational::new(2, 1));
+ 	assert_eq!(clips_muted.len(), 1);
+ 	assert_eq!(buses_muted.len(), 1);
+diff --git a/docs/c-api/reference.md b/docs/c-api/reference.md
+index 6bfe54a2..77daf290 100644
+--- a/docs/c-api/reference.md
++++ b/docs/c-api/reference.md
+@@ -5,11 +5,11 @@
+ | Property | Value |
+ | --- | --- |
+ | Source header | `crates/quercus-engine/include/quercus_engine.h` |
+-| Header SHA-256 | `6d99707426a33bea6298a5a4471069fb222a25e0848717c6da6cce59022fc5b8` |
+-| Header lines | 1663 |
+-| Functions | 787 |
++| Header SHA-256 | `0ba5c4f76e7783ce54e0ef27e7bba0cc0117752c61d71ab392378b8fd1587f5a` |
++| Header lines | 1689 |
++| Functions | 803 |
+ | Modules | 26 |
+-| Named POD structs | 63 |
++| Named POD structs | 64 |
+ | Additional inline structs | 1 (`QuercusMat3`) |
+ | Enums | 16 |
+ | Callback typedefs | 13 |
+@@ -40,7 +40,7 @@ python3 tooling/gen_c_header.py --check     # verify the source header
+ | Module | Functions |
+ | --- | ---: |
+ | [`core`](#module-core) | 118 |
+-| [`editor`](#module-editor) | 118 |
++| [`editor`](#module-editor) | 134 |
+ | [`project`](#module-project) | 28 |
+ | [`footage`](#module-footage) | 13 |
+ | [`sequence`](#module-sequence) | 11 |
+@@ -65,7 +65,7 @@ python3 tooling/gen_c_header.py --check     # verify the source header
+ | [`generator`](#module-generator) | 1 |
+ | [`folder`](#module-folder) | 3 |
+ | [`video`](#module-video) | 5 |
+-| **Total** | **787** |
++| **Total** | **803** |
+ 
+ ## Enums (16)
+ 
+@@ -431,7 +431,7 @@ typedef enum VideoRateControl {
+ } VideoRateControl;
+ ```
+ 
+-## Structs (63 named POD structs)
++## Structs (64 named POD structs)
+ 
+ All structs are plain data (`#[repr(C)]` in Rust). Field declarations are reproduced verbatim from the header. The header also type-checks the layout of `Rational` (16 bytes), `TimeRange` (32 bytes), `NodeValue` (56 bytes), and `StorageProjectHandle` (32 bytes) with static assertions.
+ 
+@@ -736,6 +736,22 @@ struct ProxyParams {
+ };
+ ```
+ 
++### `QuercusAudioSubmixInfo`
++
++No Rust SDK doc comment is available for this pod struct.
++
++```c
++struct QuercusAudioSubmixInfo {
++    uint32_t id;
++    uint8_t name[128];
++    double gain;
++    double pan;
++    bool muted;
++    bool solo;
++    int32_t effect_count;
++};
++```
++
+ ### `QuercusClipAudioEffectInfo`
+ 
+ No Rust SDK doc comment is available for this pod struct.
+@@ -2030,12 +2046,16 @@ int32_t quercus_core_videoparams_effective_width(const VideoParams* params);
+ bool quercus_core_videoparams_is_valid(const VideoParams* params);
+ ```
+ <a id="module-editor"></a>
+-## Module: `editor` (118 functions)
++## Module: `editor` (134 functions)
+ 
+ ### `quercus_editor_add_audio_bus_effect` — Appends an effect to the current sequence's master-bus chain at `index` (clamped to the chain length) as one undo entry.
+ ```c
+ bool quercus_editor_add_audio_bus_effect(const void* session, const uint8_t* type_id, size_t type_id_len, int32_t index);
+ ```
++### `quercus_editor_add_audio_submix_effect` — Appends an audio effect to a submix bus at `index` (clamped to the chain length) as one undo entry.
++```c
++bool quercus_editor_add_audio_submix_effect(const void* session, uint32_t submix_id, const uint8_t* type_id, size_t type_id_len, int32_t index);
++```
+ ### `quercus_editor_add_clip_audio_effect` — Attaches an audio effect to a clip's chain at `index` (clamped to the chain length) as one undo entry. Returns false for an empty type id.
+ ```c
+ bool quercus_editor_add_clip_audio_effect(const void* session, uint64_t clip, const uint8_t* type_id, size_t type_id_len, int32_t index);
+@@ -2064,6 +2084,26 @@ bool quercus_editor_audio_bus_effect_info(const void* session, int32_t index, Qu
+ ```c
+ bool quercus_editor_audio_bus_effect_param(const void* session, int32_t index, const uint8_t* input, size_t input_len, double* out);
+ ```
++### `quercus_editor_audio_submix_count` — Read all single-layer audio submix / group buses on the current sequence.
++```c
++int32_t quercus_editor_audio_submix_count(const void* session);
++```
++### `quercus_editor_audio_submix_effect_info` — Read all single-layer audio submix / group buses on the current sequence.
++```c
++bool quercus_editor_audio_submix_effect_info(const void* session, uint32_t submix_id, int32_t index, QuercusClipAudioEffectInfo* out);
++```
++### `quercus_editor_audio_submix_effect_param` — Read all single-layer audio submix / group buses on the current sequence.
++```c
++bool quercus_editor_audio_submix_effect_param(const void* session, uint32_t submix_id, int32_t index, const uint8_t* input_id, size_t input_id_len, double* out_value);
++```
++### `quercus_editor_audio_submix_effect_sidechain_track` — Reads the explicit sidechain source track id of one audio submix effect entry, or `None` when none is configured.
++```c
++bool quercus_editor_audio_submix_effect_sidechain_track(const void* session, uint32_t submix_id, int32_t index, uint64_t* out_track);
++```
++### `quercus_editor_audio_submix_info` — Read all single-layer audio submix / group buses on the current sequence.
++```c
++bool quercus_editor_audio_submix_info(const void* session, int32_t index, QuercusAudioSubmixInfo* out);
++```
+ ### `quercus_editor_bind_project_to_library` — Registers this exact project for write-through persistence in the default library. Later successful undo-path edits can be written back automatically.
+ ```c
+ bool quercus_editor_bind_project_to_library(void* session);
+@@ -2108,6 +2148,10 @@ bool quercus_editor_clip_sync_info(const void* session, uint64_t clip, ClipSyncI
+ ```c
+ bool quercus_editor_convert_text_v1(const void* session, uint64_t sequence, const uint8_t* old, size_t old_len, const uint8_t* new_doc, size_t new_len, const uint8_t* selection, size_t selection_len);
+ ```
++### `quercus_editor_create_audio_submix` — Creates a new named single-layer audio submix bus on the current sequence as one undo entry, returning its stable non-zero id.
++```c
++bool quercus_editor_create_audio_submix(const void* session, const uint8_t* name, size_t name_len, uint32_t* out_id);
++```
+ ### `quercus_editor_create_library` — Creates a blank row in the default library without reloading it.
+ ```c
+ void* quercus_editor_create_library(const uint8_t* name, size_t name_len, int32_t* error);
+@@ -2388,6 +2432,14 @@ void quercus_editor_release(const void* session);
+ ```c
+ bool quercus_editor_remove_audio_bus_effect(const void* session, int32_t index);
+ ```
++### `quercus_editor_remove_audio_submix` — Removes an audio submix bus and unassigns all audio tracks routed to it as one atomic undo entry.
++```c
++bool quercus_editor_remove_audio_submix(const void* session, uint32_t submix_id);
++```
++### `quercus_editor_remove_audio_submix_effect` — Removes one entry of an audio submix bus's effect chain as one undo entry.
++```c
++bool quercus_editor_remove_audio_submix_effect(const void* session, uint32_t submix_id, int32_t index);
++```
+ ### `quercus_editor_remove_clip_audio_effect` — Removes one entry of a clip's audio effect chain.
+ ```c
+ bool quercus_editor_remove_clip_audio_effect(const void* session, uint64_t clip, int32_t index);
+@@ -2400,6 +2452,10 @@ bool quercus_editor_remove_clip_audio_keyframe(const void* session, uint64_t cli
+ ```c
+ bool quercus_editor_remove_track_audio_effect(const void* session, uint64_t track, int32_t index);
+ ```
++### `quercus_editor_rename_audio_submix` — Renames an audio submix bus on the current sequence as one undo entry.
++```c
++bool quercus_editor_rename_audio_submix(const void* session, uint32_t submix_id, const uint8_t* name, size_t name_len);
++```
+ ### `quercus_editor_replace_captions_v1` — Commit a complete, validated transaction. A stale snapshot fails instead of overwriting another edit.
+ ```c
+ bool quercus_editor_replace_captions_v1(const void* session, uint64_t sequence, const uint8_t* old, size_t old_len, const uint8_t* new_doc, size_t new_len);
+@@ -2416,6 +2472,22 @@ bool quercus_editor_set_audio_bus_effect_enabled(const void* session, int32_t in
+ ```c
+ bool quercus_editor_set_audio_bus_effect_param(const void* session, int32_t index, const uint8_t* input_id, size_t input_id_len, double value);
+ ```
++### `quercus_editor_set_audio_submix_effect_enabled` — Enables or disables one entry of an audio submix bus's effect chain as one undo entry.
++```c
++bool quercus_editor_set_audio_submix_effect_enabled(const void* session, uint32_t submix_id, int32_t index, bool enabled);
++```
++### `quercus_editor_set_audio_submix_effect_param` — Sets one static scalar parameter of an audio submix bus effect entry as one undo entry.
++```c
++bool quercus_editor_set_audio_submix_effect_param(const void* session, uint32_t submix_id, int32_t index, const uint8_t* input_id, size_t input_id_len, double value);
++```
++### `quercus_editor_set_audio_submix_effect_sidechain_track` — Sets or clears the explicit sidechain source track of one audio submix effect entry as one undo entry.
++```c
++bool quercus_editor_set_audio_submix_effect_sidechain_track(const void* session, uint32_t submix_id, int32_t index, uint64_t sidechain_track);
++```
++### `quercus_editor_set_audio_submix_state` — Sets an audio submix bus's gain (`0.0..=4.0`), pan (`-1.0..=1.0`), muted, and solo flags as one undo entry.
++```c
++bool quercus_editor_set_audio_submix_state(const void* session, uint32_t submix_id, double gain, double pan, bool muted, bool solo);
++```
+ ### `quercus_editor_set_clip_audio_effect_enabled` — Enables or disables one entry of a clip's audio effect chain.
+ ```c
+ bool quercus_editor_set_clip_audio_effect_enabled(const void* session, uint64_t clip, int32_t index, bool enabled);
+@@ -2460,6 +2532,10 @@ bool quercus_editor_set_track_audio_effect_param(const void* session, uint64_t t
+ ```c
+ bool quercus_editor_set_track_audio_effect_sidechain_track(const void* session, uint64_t track, int32_t index, uint64_t sidechain_track);
+ ```
++### `quercus_editor_set_track_audio_submix` — Assigns or clears an audio track's single-layer submix bus routing as one undo entry. Passing `None` routes directly to the master bus.
++```c
++bool quercus_editor_set_track_audio_submix(const void* session, uint64_t track, uint32_t submix_id);
++```
+ ### `quercus_editor_storage_bound` — Queries whether the project currently has an active write-through binding.
+ ```c
+ bool quercus_editor_storage_bound(const void* session);
+@@ -2492,6 +2568,10 @@ bool quercus_editor_track_audio_effect_param(const void* session, uint64_t track
+ ```c
+ bool quercus_editor_track_audio_effect_sidechain_track(const void* session, uint64_t track, int32_t index, uint64_t* out_track);
+ ```
++### `quercus_editor_track_audio_submix` — Reads an audio track's assigned submix bus id (`None` = direct to master).
++```c
++bool quercus_editor_track_audio_submix(const void* session, uint64_t track, uint32_t* out_submix_id);
++```
+ ### `quercus_editor_unbind` — Explicitly flushes pending writes and removes the library binding.
+ ```c
+ bool quercus_editor_unbind(void* session);
+@@ -4786,6 +4866,6 @@ Summaries are harvested from contiguous `///` blocks in the Rust SDK by matching
+ 
+ | Item | Documented | Total |
+ | --- | ---: | ---: |
+-| Functions (Rust SDK summary) | 718 | 787 |
+-| Functions (neutral fallback) | 69 | 787 |
+-| Types and callbacks (Rust SDK summary) | 70 | 93 |
++| Functions (Rust SDK summary) | 734 | 803 |
++| Functions (neutral fallback) | 69 | 803 |
++| Types and callbacks (Rust SDK summary) | 70 | 94 |
+diff --git a/tooling/gen_c_api_docs.py b/tooling/gen_c_api_docs.py
+index e9dc118d..a9265dc3 100644
+--- a/tooling/gen_c_api_docs.py
++++ b/tooling/gen_c_api_docs.py
+@@ -39,8 +39,8 @@
+ # Counts asserted by the header's own provenance line and by the task that
+ # introduced this reference. Any drift means either the header or this parser
+ # is wrong; fail loudly instead of publishing an incomplete reference.
+-EXPECTED_FUNCTIONS = 787
+-EXPECTED_NAMED_STRUCTS = 63
++EXPECTED_FUNCTIONS = 803
++EXPECTED_NAMED_STRUCTS = 64
+ EXPECTED_ENUMS = 16
+ EXPECTED_CALLBACKS = 13
+ EXPECTED_ALIASES = 3

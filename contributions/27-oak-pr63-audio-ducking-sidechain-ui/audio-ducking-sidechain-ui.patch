@@ -1,0 +1,2085 @@
+From 8d29e32d28b84751e90d395f185a68999884971c Mon Sep 17 00:00:00 2001
+From: liangshengsheng12333
+ <337343742+liangshengsheng12333@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 16:15:14 +0800
+Subject: [PATCH 1/2] feat(audio): add explicit sidechain track routing UI for
+ ducking
+
+Signed-off-by: liangshengsheng12333 <337343742+liangshengsheng12333@users.noreply.github.com>
+---
+ assets/i18n/de.yaml                    |   3 +
+ assets/i18n/en-US.yaml                 |   3 +
+ assets/i18n/es.yaml                    |   3 +
+ assets/i18n/fr.yaml                    |   3 +
+ assets/i18n/ja.yaml                    |   3 +
+ assets/i18n/pt.yaml                    |   3 +
+ assets/i18n/ru.yaml                    |   3 +
+ assets/i18n/zh-CN.yaml                 |   3 +
+ crates/oak-app/src/app/dialogs.rs      |  18 +-
+ crates/oak-app/src/app/modal.rs        |  13 +-
+ crates/oak-app/src/app/shell.rs        |   1 +
+ crates/oak-app/src/app/tests.rs        | 230 ++++++++++++++++
+ crates/oak-app/src/dialogs/audio.rs    | 174 ++++++++++++-
+ crates/oak-app/src/dialogs/tests.rs    | 235 ++++++++++++++++-
+ crates/oak-app/src/oakui/engine.rs     |  54 ++++
+ crates/oak-app/src/oakui/mock.rs       | 347 ++++++++++++++++++++++++-
+ crates/oak-app/src/oakui/mock/tests.rs | 107 ++++++++
+ crates/oak-app/src/oakui/real.rs       | 315 +++++++++++++++++++++-
+ 18 files changed, 1490 insertions(+), 28 deletions(-)
+
+diff --git a/assets/i18n/de.yaml b/assets/i18n/de.yaml
+index 4e0e30692..f6e8335fb 100644
+--- a/assets/i18n/de.yaml
++++ b/assets/i18n/de.yaml
+@@ -144,6 +144,9 @@
+ "audio.props.duck_amount": "Duck amount (dB)"
+ "audio.props.duck_attack": "Duck attack (ms)"
+ "audio.props.duck_release": "Duck release (ms)"
++"audio.props.duck_sidechain": "Sidechain-Quellspur"
++"audio.props.duck_sidechain_auto": "Automatisch (Klassischer Mix)"
++"audio.props.duck_sidechain_unavailable": "Nicht verfügbare Spur"
+ "audio.props.measure": "Measure LUFS"
+ "audio.props.bus_limiter": "Master bus limiter"
+ "audio.props.bus_limiter_ceiling": "Bus ceiling (dB)"
+diff --git a/assets/i18n/en-US.yaml b/assets/i18n/en-US.yaml
+index 2d61b982b..831bf4608 100644
+--- a/assets/i18n/en-US.yaml
++++ b/assets/i18n/en-US.yaml
+@@ -137,6 +137,9 @@
+ "audio.props.duck_amount": "Duck amount (dB)"
+ "audio.props.duck_attack": "Duck attack (ms)"
+ "audio.props.duck_release": "Duck release (ms)"
++"audio.props.duck_sidechain": "Sidechain source track"
++"audio.props.duck_sidechain_auto": "Auto (Legacy Mix)"
++"audio.props.duck_sidechain_unavailable": "Unavailable track"
+ "audio.props.measure": "Measure LUFS"
+ "audio.props.bus_limiter": "Master bus limiter"
+ "audio.props.bus_limiter_ceiling": "Bus ceiling (dB)"
+diff --git a/assets/i18n/es.yaml b/assets/i18n/es.yaml
+index ec10c1482..40abf5342 100644
+--- a/assets/i18n/es.yaml
++++ b/assets/i18n/es.yaml
+@@ -144,6 +144,9 @@
+ "audio.props.duck_amount": "Duck amount (dB)"
+ "audio.props.duck_attack": "Duck attack (ms)"
+ "audio.props.duck_release": "Duck release (ms)"
++"audio.props.duck_sidechain": "Pista fuente de sidechain"
++"audio.props.duck_sidechain_auto": "Automático (Mezcla clásica)"
++"audio.props.duck_sidechain_unavailable": "Pista no disponible"
+ "audio.props.measure": "Measure LUFS"
+ "audio.props.bus_limiter": "Master bus limiter"
+ "audio.props.bus_limiter_ceiling": "Bus ceiling (dB)"
+diff --git a/assets/i18n/fr.yaml b/assets/i18n/fr.yaml
+index a111c366f..7af175b6d 100644
+--- a/assets/i18n/fr.yaml
++++ b/assets/i18n/fr.yaml
+@@ -144,6 +144,9 @@
+ "audio.props.duck_amount": "Duck amount (dB)"
+ "audio.props.duck_attack": "Duck attack (ms)"
+ "audio.props.duck_release": "Duck release (ms)"
++"audio.props.duck_sidechain": "Piste source sidechain"
++"audio.props.duck_sidechain_auto": "Automatique (Mixage classique)"
++"audio.props.duck_sidechain_unavailable": "Piste indisponible"
+ "audio.props.measure": "Measure LUFS"
+ "audio.props.bus_limiter": "Master bus limiter"
+ "audio.props.bus_limiter_ceiling": "Bus ceiling (dB)"
+diff --git a/assets/i18n/ja.yaml b/assets/i18n/ja.yaml
+index c8c4a36e4..4f2ba12c7 100644
+--- a/assets/i18n/ja.yaml
++++ b/assets/i18n/ja.yaml
+@@ -144,6 +144,9 @@
+ "audio.props.duck_amount": "Duck amount (dB)"
+ "audio.props.duck_attack": "Duck attack (ms)"
+ "audio.props.duck_release": "Duck release (ms)"
++"audio.props.duck_sidechain": "サイドチェーンソース音声トラック"
++"audio.props.duck_sidechain_auto": "自動（従来のミックス）"
++"audio.props.duck_sidechain_unavailable": "利用不可トラック"
+ "audio.props.measure": "Measure LUFS"
+ "audio.props.bus_limiter": "Master bus limiter"
+ "audio.props.bus_limiter_ceiling": "Bus ceiling (dB)"
+diff --git a/assets/i18n/pt.yaml b/assets/i18n/pt.yaml
+index 6d7f50864..b2299cad0 100644
+--- a/assets/i18n/pt.yaml
++++ b/assets/i18n/pt.yaml
+@@ -144,6 +144,9 @@
+ "audio.props.duck_amount": "Duck amount (dB)"
+ "audio.props.duck_attack": "Duck attack (ms)"
+ "audio.props.duck_release": "Duck release (ms)"
++"audio.props.duck_sidechain": "Faixa de origem sidechain"
++"audio.props.duck_sidechain_auto": "Automático (Mixagem clássica)"
++"audio.props.duck_sidechain_unavailable": "Faixa indisponível"
+ "audio.props.measure": "Measure LUFS"
+ "audio.props.bus_limiter": "Master bus limiter"
+ "audio.props.bus_limiter_ceiling": "Bus ceiling (dB)"
+diff --git a/assets/i18n/ru.yaml b/assets/i18n/ru.yaml
+index 763fc18ca..f4ac2b05b 100644
+--- a/assets/i18n/ru.yaml
++++ b/assets/i18n/ru.yaml
+@@ -144,6 +144,9 @@
+ "audio.props.duck_amount": "Duck amount (dB)"
+ "audio.props.duck_attack": "Duck attack (ms)"
+ "audio.props.duck_release": "Duck release (ms)"
++"audio.props.duck_sidechain": "Источник сайдчейна (дорожка)"
++"audio.props.duck_sidechain_auto": "Авто (классический микс)"
++"audio.props.duck_sidechain_unavailable": "Недоступная дорожка"
+ "audio.props.measure": "Measure LUFS"
+ "audio.props.bus_limiter": "Master bus limiter"
+ "audio.props.bus_limiter_ceiling": "Bus ceiling (dB)"
+diff --git a/assets/i18n/zh-CN.yaml b/assets/i18n/zh-CN.yaml
+index 8e3d288fc..8fcd287f0 100644
+--- a/assets/i18n/zh-CN.yaml
++++ b/assets/i18n/zh-CN.yaml
+@@ -137,6 +137,9 @@
+ "audio.props.duck_amount": "闪避量（dB）"
+ "audio.props.duck_attack": "闪避启动（ms）"
+ "audio.props.duck_release": "闪避释放（ms）"
++"audio.props.duck_sidechain": "侧链源音轨"
++"audio.props.duck_sidechain_auto": "自动（传统混音）"
++"audio.props.duck_sidechain_unavailable": "不可用音轨"
+ "audio.props.measure": "测量响度"
+ "audio.props.bus_limiter": "主总线限制器"
+ "audio.props.bus_limiter_ceiling": "总线限制上限（dB）"
+diff --git a/crates/oak-app/src/app/dialogs.rs b/crates/oak-app/src/app/dialogs.rs
+index abd9aa423..7dcb547b0 100644
+--- a/crates/oak-app/src/app/dialogs.rs
++++ b/crates/oak-app/src/app/dialogs.rs
+@@ -584,9 +584,17 @@ impl<E: AppEngine> OakApp<E> {
+ 		};
+ 		let audio = self.engine.read(cx).clip_audio(clip).unwrap_or_default();
+ 		let bus = self.engine.read(cx).audio_bus_effects();
++		let sidechain_tracks = self.engine.read(cx).clip_sidechain_track_options(clip);
+ 		self.spawn_modal(cx, move |window, app| {
+-			let content =
+-				app.new(|cx| crate::dialogs::AudioPropertiesContent::new(&audio, &bus, window, cx));
++			let content = app.new(|cx| {
++				crate::dialogs::AudioPropertiesContent::new(
++					&audio,
++					&bus,
++					&sidechain_tracks,
++					window,
++					cx,
++				)
++			});
+ 			let modal = app.new(|cx| {
+ 				Modal::new(
+ 					modal_ids::AUDIO_PROPERTIES,
+@@ -605,7 +613,11 @@ impl<E: AppEngine> OakApp<E> {
+ 				)
+ 				.with_content(content.clone())
+ 			});
+-			ModalState::AudioProperties { modal, content }
++			ModalState::AudioProperties {
++				modal,
++				content,
++				clip,
++			}
+ 		});
+ 	}
+ 
+diff --git a/crates/oak-app/src/app/modal.rs b/crates/oak-app/src/app/modal.rs
+index c108a015c..d15ae4fcb 100644
+--- a/crates/oak-app/src/app/modal.rs
++++ b/crates/oak-app/src/app/modal.rs
+@@ -569,24 +569,15 @@ impl<E: AppEngine> OakApp<E> {
+ 					}
+ 				}
+ 				modal_ids::AUDIO_PROPERTIES => {
+-					if let ModalState::AudioProperties { content, .. } = &self.modal {
++					if let ModalState::AudioProperties { content, clip, .. } = &self.modal {
+ 						let content = content.clone();
++						let clip = *clip;
+ 						if *button == 1 {
+ 							let loudness = self
+ 								.engine
+ 								.update(cx, |engine, _cx| engine.measure_loudness());
+ 							content.update(cx, |dialog, cx| dialog.set_loudness(loudness, cx));
+ 						} else if *button == 0 {
+-							let Some(clip) = self
+-								.timeline
+-								.read(cx)
+-								.selection()
+-								.iter()
+-								.next()
+-								.map(|clip| clip.0)
+-							else {
+-								return;
+-							};
+ 							let clip_commit = content.read(cx).clip_audio_commit(clip, cx);
+ 							let bus_edits = content.read(cx).bus_effect_edits(cx);
+ 							let result = self.engine.update(cx, |engine, cx| {
+diff --git a/crates/oak-app/src/app/shell.rs b/crates/oak-app/src/app/shell.rs
+index e3923f0de..49fe2bd03 100644
+--- a/crates/oak-app/src/app/shell.rs
++++ b/crates/oak-app/src/app/shell.rs
+@@ -199,6 +199,7 @@ pub(crate) enum ModalState<E: AppEngine> {
+ 	AudioProperties {
+ 		modal: Entity<Modal>,
+ 		content: Entity<crate::dialogs::AudioPropertiesContent>,
++		clip: u64,
+ 	},
+ 	/// The project-explorer rename dialog (right-click → 重命名): the
+ 	/// content's field is prefilled with the entry's current name.
+diff --git a/crates/oak-app/src/app/tests.rs b/crates/oak-app/src/app/tests.rs
+index fa28b4a78..54f9dc71b 100644
+--- a/crates/oak-app/src/app/tests.rs
++++ b/crates/oak-app/src/app/tests.rs
+@@ -375,6 +375,236 @@ async fn audio_properties_gain_only_preserves_duplicate_and_bypassed_clip_effect
+ 	});
+ }
+ 
++#[gpui_kit::test]
++async fn audio_properties_ducking_sidechain_ui_round_trips_multi_select_and_clear(
++	cx: &mut TestAppContext,
++) {
++	use crate::oakui::component::ComboBoxEvent;
++	use crate::widgets::project_explorer::ProjectDataSource;
++	use crate::widgets::timeline::TrackKind;
++
++	struct UndoClearGuard;
++	impl Drop for UndoClearGuard {
++		fn drop(&mut self) {
++			quercus_engine_rs::node::undo_clear();
++		}
++	}
++
++	let _lock = crate::oakui::graphops::test_lock();
++	let _undo_guard = UndoClearGuard;
++	let dir = tempfile::tempdir().unwrap();
++	let wav = dir.path().join("duck_ui.wav");
++	{
++		const RATE: u32 = 48_000;
++		const FRAMES: u32 = 4_800;
++		let mut pcm = Vec::with_capacity(FRAMES as usize * 4);
++		for i in 0..FRAMES {
++			let s = ((i as f32 * 440.0 * std::f32::consts::TAU / RATE as f32).sin()
++				* 0.4 * i16::MAX as f32) as i16;
++			pcm.extend_from_slice(&s.to_le_bytes());
++			pcm.extend_from_slice(&s.to_le_bytes());
++		}
++		let mut data = Vec::new();
++		data.extend_from_slice(b"RIFF");
++		data.extend_from_slice(&(36 + pcm.len() as u32).to_le_bytes());
++		data.extend_from_slice(b"WAVEfmt ");
++		data.extend_from_slice(&16u32.to_le_bytes());
++		data.extend_from_slice(&1u16.to_le_bytes());
++		data.extend_from_slice(&2u16.to_le_bytes());
++		data.extend_from_slice(&RATE.to_le_bytes());
++		data.extend_from_slice(&(RATE * 4).to_le_bytes());
++		data.extend_from_slice(&4u16.to_le_bytes());
++		data.extend_from_slice(&16u16.to_le_bytes());
++		data.extend_from_slice(b"data");
++		data.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
++		data.extend_from_slice(&pcm);
++		std::fs::write(&wav, data).unwrap();
++	}
++
++	cx.update(|cx| {
++		gpui_kit::init(cx);
++		cx.init_colors();
++	});
++	let window = cx.open_window(size(px(1000.0), px(4000.0)), |window, cx| {
++		OakApp::<RealEngine>::new(window, None, cx)
++	});
++	let root = window.root(cx).unwrap();
++	let engine = cx.read(|cx| root.read(cx).engine.clone());
++
++	let (clip_a1, clip_a2, a2_track_id, a3_track_id, initial_clip_a2, initial_history) =
++		cx.update(|cx| {
++			engine.update(cx, |engine, cx| {
++				engine.new_project(cx);
++				engine.add_track(TrackKind::Audio, cx);
++				let audio_displays: Vec<usize> = (0..engine.track_count())
++					.filter(|&i| engine.track(i).unwrap().kind() == TrackKind::Audio)
++					.collect();
++				assert_eq!(audio_displays.len(), 3);
++				let a1_display = audio_displays[0];
++				let a2_display = audio_displays[1];
++				let a3_display = audio_displays[2];
++				let a2_track_id = engine.track_key(a2_display).1;
++				let a3_track_id = engine.track_key(a3_display).1;
++
++				engine.import_footage(wav.clone(), cx).unwrap();
++				let footage_id = engine
++					.roots()
++					.into_iter()
++					.find(|item| item.name.as_ref() == "duck_ui.wav")
++					.unwrap()
++					.id;
++				engine.drop_footage(footage_id, TrackKind::Audio, a1_display, Frame::ZERO, cx);
++				engine.drop_footage(footage_id, TrackKind::Audio, a2_display, Frame::ZERO, cx);
++				let clip_a1 = engine.track(a1_display).unwrap().clips()[0].id();
++				let clip_a2 = engine.track(a2_display).unwrap().clips()[0].id();
++				let initial_clip_a2 = engine.clip_audio(clip_a2.0).unwrap();
++				(
++					clip_a1,
++					clip_a2,
++					a2_track_id,
++					a3_track_id,
++					initial_clip_a2,
++					engine.history_index(),
++				)
++			})
++		});
++	assert!(
++		clip_a1 < clip_a2,
++		"first selected clip in BTreeSet should be clip_a1"
++	);
++
++	// 1. Multi-select clip_a1 and clip_a2, open Audio Properties, verify options
++	//    exclude A1 and list A2 & A3, enable Ducking + choose A2, click OK.
++	cx.update(|cx| {
++		root.update(cx, |app, cx| {
++			app.timeline.update(cx, |timeline, cx| {
++				timeline.state.select(clip_a1);
++				timeline.state.toggle(clip_a2);
++				cx.notify();
++			});
++			app.dispatch_action_id(ActionId::AudioProperties, cx);
++		})
++	});
++	let mut visual = VisualTestContext::from_window(window.into(), cx);
++	let dialog_content = visual.read(|cx| match &root.read(cx).modal {
++		ModalState::AudioProperties { content, clip, .. } => {
++			assert_eq!(*clip, clip_a1.0);
++			content.clone()
++		}
++		_ => panic!("expected AudioProperties modal"),
++	});
++	assert_eq!(
++		visual.read(|cx| dialog_content.read(cx).ducking_sidechain_track(cx)),
++		None
++	);
++	let opts = visual.read(|cx| dialog_content.read(cx).ducking_sidechain_options(cx));
++	assert_eq!(
++		opts.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
++		vec![None, Some(a2_track_id), Some(a3_track_id)]
++	);
++	visual.update(|_window, cx| {
++		let combo = dialog_content
++			.read(cx)
++			.ducking_sidechain_combo()
++			.unwrap()
++			.clone();
++		combo.update(cx, |_combo, cx| {
++			cx.emit(ComboBoxEvent::Selected { value: 1 });
++		});
++	});
++	assert_eq!(
++		visual.read(|cx| dialog_content.read(cx).ducking_sidechain_track(cx)),
++		Some(a2_track_id)
++	);
++	for (selector, checkbox) in [
++		("clip-effect-enable-ducking", true),
++		("dialog-button-0", false),
++	] {
++		visual.update(|window, cx| window.draw(cx).clear(cx));
++		let bounds = visual
++			.debug_bounds(selector)
++			.unwrap_or_else(|| panic!("Missing {selector}"));
++		let mut point = bounds.center();
++		if checkbox {
++			point.x = bounds.origin.x + px(8.0);
++		}
++		visual.simulate_click(point, gpui_kit::Modifiers::none());
++	}
++	assert!(visual.read(|cx| root.read(cx).modal.modal_entity().is_none()));
++
++	cx.update(|cx| {
++		let e = engine.read(cx);
++		let state_a1 = e.clip_audio(clip_a1.0).unwrap();
++		assert_eq!(state_a1.effects.len(), 1);
++		assert_eq!(
++			state_a1.effects[0].type_id,
++			"org.olivevideoeditor.Olive.ducking"
++		);
++		assert_eq!(
++			state_a1.effects[0].sidechain_track,
++			Some(quercus_engine_rs::node::NodeId::from_raw(a2_track_id))
++		);
++		assert_eq!(
++			e.clip_audio(clip_a2.0),
++			Some(initial_clip_a2.clone()),
++			"other multi-selected clip must stay untouched"
++		);
++		assert_eq!(e.history_index(), initial_history + 1);
++	});
++
++	// 2. Reopen Audio Properties -> verify A2 is pre-selected, clear back to Auto
++	//    (None), click OK, and verify undo/redo.
++	cx.update(|cx| {
++		root.update(cx, |app, cx| {
++			app.dispatch_action_id(ActionId::AudioProperties, cx);
++		})
++	});
++	let dialog_content = visual.read(|cx| match &root.read(cx).modal {
++		ModalState::AudioProperties { content, .. } => content.clone(),
++		_ => panic!("expected AudioProperties modal"),
++	});
++	assert_eq!(
++		visual.read(|cx| dialog_content.read(cx).ducking_sidechain_track(cx)),
++		Some(a2_track_id)
++	);
++	visual.update(|_window, cx| {
++		let combo = dialog_content
++			.read(cx)
++			.ducking_sidechain_combo()
++			.unwrap()
++			.clone();
++		combo.update(cx, |_combo, cx| {
++			cx.emit(ComboBoxEvent::Selected { value: 0 });
++		});
++	});
++	visual.update(|window, cx| window.draw(cx).clear(cx));
++	let ok = visual.debug_bounds("dialog-button-0").unwrap();
++	visual.simulate_click(ok.center(), gpui_kit::Modifiers::none());
++	assert!(visual.read(|cx| root.read(cx).modal.modal_entity().is_none()));
++
++	cx.update(|cx| {
++		engine.update(cx, |engine, cx| {
++			assert_eq!(
++				engine.clip_audio(clip_a1.0).unwrap().effects[0].sidechain_track,
++				None
++			);
++			assert_eq!(engine.history_index(), initial_history + 2);
++
++			engine.undo(cx);
++			assert_eq!(
++				engine.clip_audio(clip_a1.0).unwrap().effects[0].sidechain_track,
++				Some(quercus_engine_rs::node::NodeId::from_raw(a2_track_id))
++			);
++			engine.redo(cx);
++			assert_eq!(
++				engine.clip_audio(clip_a1.0).unwrap().effects[0].sidechain_track,
++				None
++			);
++			engine.close_project(cx);
++		})
++	});
++}
++
+ /// The 视图/View menu carries a 语言/Language submenu whose items are
+ /// labeled in their own language and whose checkmark follows the active
+ /// language — and the whole menu bar flips language with `i18n`.
+diff --git a/crates/oak-app/src/dialogs/audio.rs b/crates/oak-app/src/dialogs/audio.rs
+index 03d9876b9..006e33d06 100644
+--- a/crates/oak-app/src/dialogs/audio.rs
++++ b/crates/oak-app/src/dialogs/audio.rs
+@@ -2,7 +2,7 @@
+ //! sequence's master-bus effect chain form.
+ 
+ use super::*;
+-use crate::oakui::engine::{AudioBusEdit, ClipAudioCommit};
++use crate::oakui::engine::{AudioBusEdit, ClipAudioCommit, SidechainTrackOption};
+ use quercus_engine_rs::editor::{
+ 	AudioBusEffect, ClipAudioEffect, ClipAudioState, LoudnessMeasurement,
+ };
+@@ -535,6 +535,9 @@ pub(crate) const CLIP_EFFECTS: &[ClipEffectSpec] = &[
+ 	},
+ ];
+ 
++const DUCKING_EFFECT_TYPE_ID: &str = "org.olivevideoeditor.Olive.ducking";
++const DUCKING_SIDECHAIN_CONTROL: usize = 123;
++
+ struct ClipParamField {
+ 	input: &'static str,
+ 	label: &'static str,
+@@ -542,18 +545,93 @@ struct ClipParamField {
+ 	field: Entity<SpinBox>,
+ }
+ 
++struct ClipSidechainField {
++	initial: Option<u64>,
++	values: Vec<Option<u64>>,
++	combo: Entity<ComboBox>,
++}
++
++impl ClipSidechainField {
++	fn new(
++		initial: Option<u64>,
++		tracks: &[SidechainTrackOption],
++		window: &mut Window,
++		cx: &mut Context<AudioPropertiesContent>,
++	) -> Self {
++		let initial = initial.filter(|&id| id != 0);
++		let mut values = vec![None];
++		let mut options = vec![ComboBoxOption::new(
++			0,
++			i18n::tr("audio.props.duck_sidechain_auto"),
++		)];
++		for track in tracks {
++			if track.track_id == 0 || values.contains(&Some(track.track_id)) {
++				continue;
++			}
++			let index = values.len();
++			values.push(Some(track.track_id));
++			options.push(ComboBoxOption::new(index, track.label.clone()));
++		}
++		let selected = match initial {
++			None => 0,
++			Some(id) => match values.iter().position(|&v| v == Some(id)) {
++				Some(index) => index,
++				None => {
++					let index = values.len();
++					values.push(Some(id));
++					options.push(ComboBoxOption::new(
++						index,
++						format!(
++							"{} (#{id})",
++							i18n::tr("audio.props.duck_sidechain_unavailable")
++						),
++					));
++					index
++				}
++			},
++		};
++		let combo = cx.new(|cx| ComboBox::new(DUCKING_SIDECHAIN_CONTROL, options, window, cx));
++		combo.update(cx, |combo, cx| combo.set_selected(Some(selected), cx));
++		let option_count = values.len();
++		cx.subscribe(&combo, move |_this, combo, event: &ComboBoxEvent, cx| {
++			let ComboBoxEvent::Selected { value } = *event;
++			if value < option_count {
++				combo.update(cx, |combo, cx| {
++					if combo.selected() != Some(value) {
++						combo.set_selected(Some(value), cx);
++					}
++				});
++			}
++			cx.notify();
++		})
++		.detach();
++		Self {
++			initial,
++			values,
++			combo,
++		}
++	}
++
++	fn selected_track(&self, cx: &App) -> Option<u64> {
++		let index = self.combo.read(cx).selected()?;
++		self.values.get(index).copied().flatten()
++	}
++}
++
+ struct ClipEffectSection {
+ 	type_id: &'static str,
+ 	initial_index: Option<usize>,
+ 	initial_checked: bool,
+ 	enabled: Entity<CheckBox>,
+ 	params: Vec<ClipParamField>,
++	sidechain: Option<ClipSidechainField>,
+ }
+ 
+ impl ClipEffectSection {
+ 	fn new(
+ 		spec: &ClipEffectSpec,
+ 		effects: &[ClipAudioEffect],
++		sidechain_tracks: &[SidechainTrackOption],
+ 		window: &mut Window,
+ 		cx: &mut Context<AudioPropertiesContent>,
+ 	) -> Self {
+@@ -612,12 +690,19 @@ impl ClipEffectSection {
+ 				}
+ 			})
+ 			.collect();
++		let sidechain = (spec.id == DUCKING_EFFECT_TYPE_ID).then(|| {
++			let initial_track = initial
++				.and_then(|effect| effect.sidechain_track)
++				.map(|id| id.raw());
++			ClipSidechainField::new(initial_track, sidechain_tracks, window, cx)
++		});
+ 		Self {
+ 			type_id: spec.id,
+ 			initial_index,
+ 			initial_checked,
+ 			enabled,
+ 			params,
++			sidechain,
+ 		}
+ 	}
+ }
+@@ -642,12 +727,15 @@ impl AudioPropertiesContent {
+ 	/// `50.0`/release `300.0`).
+ 	///
+ 	/// `bus` seeds the ordered master-bus controls with their stored enabled
+-	/// states and parameters. All edits stay in the dialog until confirmation,
+-	/// and untouched clip effects (including bypassed or duplicate instances)
+-	/// remain intact on commit.
++	/// states and parameters, and `sidechain_tracks` lists the sequence's
++	/// selectable audio tracks for explicit Clip Ducking sidechain routing
++	/// (excluding the clip's own track). All edits stay in the dialog until
++	/// confirmation, and untouched clip effects (including bypassed or duplicate
++	/// instances) remain intact on commit.
+ 	pub fn new(
+ 		audio: &ClipAudioState,
+ 		bus: &[AudioBusEffect],
++		sidechain_tracks: &[SidechainTrackOption],
+ 		window: &mut Window,
+ 		cx: &mut Context<Self>,
+ 	) -> Self {
+@@ -717,7 +805,7 @@ impl AudioPropertiesContent {
+ 		});
+ 		let clip_effects = CLIP_EFFECTS
+ 			.iter()
+-			.map(|spec| ClipEffectSection::new(spec, &audio.effects, window, cx))
++			.map(|spec| ClipEffectSection::new(spec, &audio.effects, sidechain_tracks, window, cx))
+ 			.collect();
+ 		let bus_effects = bus
+ 			.iter()
+@@ -787,9 +875,11 @@ impl AudioPropertiesContent {
+ 			.then_some((fade_in, fade_out));
+ 
+ 		let mut updates = Vec::new();
++		let mut sidechain_updates = Vec::new();
+ 		let mut enable_indices = Vec::new();
+ 		let mut removals = Vec::new();
+ 		let mut additions = Vec::new();
++		let mut addition_sidechains = Vec::new();
+ 
+ 		for section in &self.clip_effects {
+ 			let checked = section.enabled.read(cx).state() == CheckState::Checked;
+@@ -801,6 +891,10 @@ impl AudioPropertiesContent {
+ 					(value != param.initial).then(|| (param.input.to_string(), value))
+ 				})
+ 				.collect();
++			let sidechain_change = section.sidechain.as_ref().and_then(|sidechain| {
++				let current = sidechain.selected_track(cx);
++				(current != sidechain.initial).then_some(current)
++			});
+ 			match (section.initial_index, section.initial_checked, checked) {
+ 				(Some(index), true, false) => {
+ 					removals.push(index);
+@@ -810,11 +904,17 @@ impl AudioPropertiesContent {
+ 					if !changed_params.is_empty() {
+ 						updates.push((index, changed_params));
+ 					}
++					if let Some(track) = sidechain_change {
++						sidechain_updates.push((index, track));
++					}
+ 				}
+ 				(Some(index), _, _) => {
+ 					if !changed_params.is_empty() {
+ 						updates.push((index, changed_params));
+ 					}
++					if let Some(track) = sidechain_change {
++						sidechain_updates.push((index, track));
++					}
+ 				}
+ 				(None, _, true) => {
+ 					let params = section
+@@ -827,7 +927,15 @@ impl AudioPropertiesContent {
+ 							)
+ 						})
+ 						.collect();
++					let addition_offset = additions.len();
+ 					additions.push((section.type_id.to_string(), params));
++					if let Some(track_id) = section
++						.sidechain
++						.as_ref()
++						.and_then(|sidechain| sidechain.selected_track(cx))
++					{
++						addition_sidechains.push((addition_offset, track_id));
++					}
+ 				}
+ 				(None, _, false) => {}
+ 			}
+@@ -842,14 +950,59 @@ impl AudioPropertiesContent {
+ 			pan,
+ 			fade,
+ 			updates,
++			sidechain_updates,
+ 			enable_indices,
+ 			removals,
+ 			final_len,
+ 			additions,
++			addition_sidechains,
+ 		};
+ 		(!commit.is_empty()).then_some(commit)
+ 	}
+ 
++	/// Returns the currently selected Clip Ducking sidechain source track id
++	/// (`None` means `Auto (Legacy Mix)`).
++	pub fn ducking_sidechain_track(&self, cx: &App) -> Option<u64> {
++		self.clip_effects
++			.iter()
++			.find_map(|section| section.sidechain.as_ref())
++			.and_then(|sidechain| sidechain.selected_track(cx))
++	}
++
++	/// Returns the Clip Ducking sidechain picker's `(track_id, label)` entries
++	/// in display order (for tests).
++	#[cfg(test)]
++	pub(crate) fn ducking_sidechain_options(&self, cx: &App) -> Vec<(Option<u64>, String)> {
++		let Some(sidechain) = self
++			.clip_effects
++			.iter()
++			.find_map(|section| section.sidechain.as_ref())
++		else {
++			return Vec::new();
++		};
++		let combo = sidechain.combo.read(cx);
++		sidechain
++			.values
++			.iter()
++			.enumerate()
++			.map(|(index, &track)| {
++				(
++					track,
++					combo.option_label(index).unwrap_or_default().to_string(),
++				)
++			})
++			.collect()
++	}
++
++	/// Returns the Clip Ducking sidechain combo box entity (for tests).
++	#[cfg(test)]
++	pub(crate) fn ducking_sidechain_combo(&self) -> Option<&Entity<ComboBox>> {
++		self.clip_effects
++			.iter()
++			.find_map(|section| section.sidechain.as_ref())
++			.map(|sidechain| &sidechain.combo)
++	}
++
+ 	/// Collects the currently checked clip audio effect sections.
+ 	///
+ 	/// Returns one `(effect_type_id, params)` pair per checked effect section,
+@@ -1066,6 +1219,17 @@ impl Render for AudioPropertiesContent {
+ 							.debug_selector(move || format!("clip-effect-enable-{short_name}"))
+ 							.child(section.enabled.clone()),
+ 					)
++					.when_some(section.sidechain.as_ref(), |col, sidechain| {
++						col.child(form_row(
++							&colors,
++							i18n::tr("audio.props.duck_sidechain").into(),
++							div()
++								.debug_selector(move || {
++									format!("clip-effect-sidechain-{short_name}")
++								})
++								.child(sidechain.combo.clone()),
++						))
++					})
+ 					.children(section.params.iter().map(|param| {
+ 						let input = param.input;
+ 						form_row(
+diff --git a/crates/oak-app/src/dialogs/tests.rs b/crates/oak-app/src/dialogs/tests.rs
+index c073f6181..0461d1fac 100644
+--- a/crates/oak-app/src/dialogs/tests.rs
++++ b/crates/oak-app/src/dialogs/tests.rs
+@@ -2891,7 +2891,7 @@ async fn master_bus_controls_stage_chain_edits(cx: &mut gpui_kit::TestAppContext
+ 		},
+ 	];
+ 	let window = cx.open_window(gpui_kit::size(px(640.0), px(800.0)), |window, cx| {
+-		AudioPropertiesContent::new(&Default::default(), &before, window, cx)
++		AudioPropertiesContent::new(&Default::default(), &before, &[], window, cx)
+ 	});
+ 	let content = window.root(cx).unwrap();
+ 	let mut visual = gpui_kit::VisualTestContext::from_window(window.into(), cx);
+@@ -3056,7 +3056,7 @@ async fn clip_audio_controls_preserve_untouched_effects_and_stage_only_edits(
+ 		..Default::default()
+ 	};
+ 	let window = cx.open_window(gpui_kit::size(px(640.0), px(4000.0)), |window, cx| {
+-		AudioPropertiesContent::new(&all_bypassed, &[], window, cx)
++		AudioPropertiesContent::new(&all_bypassed, &[], &[], window, cx)
+ 	});
+ 	let content = window.root(cx).unwrap();
+ 	let mut visual = gpui_kit::VisualTestContext::from_window(window.into(), cx);
+@@ -3120,7 +3120,7 @@ async fn clip_audio_controls_preserve_untouched_effects_and_stage_only_edits(
+ 		..Default::default()
+ 	};
+ 	let window = cx.open_window(gpui_kit::size(px(640.0), px(4000.0)), |window, cx| {
+-		AudioPropertiesContent::new(&mixed_chain, &[], window, cx)
++		AudioPropertiesContent::new(&mixed_chain, &[], &[], window, cx)
+ 	});
+ 	let content = window.root(cx).unwrap();
+ 	let mut visual = gpui_kit::VisualTestContext::from_window(window.into(), cx);
+@@ -3171,7 +3171,7 @@ async fn clip_audio_controls_preserve_untouched_effects_and_stage_only_edits(
+ 		..Default::default()
+ 	};
+ 	let window = cx.open_window(gpui_kit::size(px(640.0), px(4000.0)), |window, cx| {
+-		AudioPropertiesContent::new(&two_bypassed, &[], window, cx)
++		AudioPropertiesContent::new(&two_bypassed, &[], &[], window, cx)
+ 	});
+ 	let content = window.root(cx).unwrap();
+ 	let mut visual = gpui_kit::VisualTestContext::from_window(window.into(), cx);
+@@ -3186,3 +3186,230 @@ async fn clip_audio_controls_preserve_untouched_effects_and_stage_only_edits(
+ 		})
+ 	);
+ }
++
++#[gpui_kit::test]
++async fn clip_ducking_sidechain_picker_stages_routing_clears_and_handles_stale_tracks(
++	cx: &mut gpui_kit::TestAppContext,
++) {
++	use crate::oakui::engine::{ClipAudioCommit, SidechainTrackOption};
++	use quercus_engine_rs::editor::{ClipAudioEffect, ClipAudioState};
++	use quercus_engine_rs::node::NodeId;
++
++	cx.update(|cx| {
++		gpui_kit::init(cx);
++		cx.init_colors();
++	});
++
++	let tracks = vec![
++		SidechainTrackOption {
++			track_id: 201,
++			label: "A2 · Dialogue".into(),
++		},
++		SidechainTrackOption {
++			track_id: 202,
++			label: "A3".into(),
++		},
++	];
++
++	let click_checkbox = |visual: &mut gpui_kit::VisualTestContext, selector| {
++		visual.update(|window, cx| window.draw(cx).clear(cx));
++		let bounds = visual
++			.debug_bounds(selector)
++			.unwrap_or_else(|| panic!("Missing {selector}"));
++		let mut point = bounds.center();
++		point.x = bounds.origin.x + px(8.0);
++		visual.simulate_click(point, gpui_kit::Modifiers::none());
++	};
++
++	// 1. Fresh clip (no Ducking): defaults to Auto (None), lists selectable tracks,
++	//    and enabling Ducking + picking A2 stages both addition and addition_sidechains.
++	let window = cx.open_window(gpui_kit::size(px(640.0), px(4000.0)), |window, cx| {
++		AudioPropertiesContent::new(&ClipAudioState::default(), &[], &tracks, window, cx)
++	});
++	let content = window.root(cx).unwrap();
++	let mut visual = gpui_kit::VisualTestContext::from_window(window.into(), cx);
++	assert_eq!(
++		visual.read(|cx| content.read(cx).ducking_sidechain_track(cx)),
++		None
++	);
++	let options = visual.read(|cx| content.read(cx).ducking_sidechain_options(cx));
++	assert_eq!(options.len(), 3);
++	assert_eq!(options[0].0, None);
++	assert_eq!(options[1], (Some(201), "A2 · Dialogue".into()));
++	assert_eq!(options[2], (Some(202), "A3".into()));
++
++	// Picking a sidechain track while Ducking stays unchecked does not stage an edit.
++	visual.update(|_window, cx| {
++		let combo = content.read(cx).ducking_sidechain_combo().unwrap().clone();
++		combo.update(cx, |_combo, cx| {
++			cx.emit(ComboBoxEvent::Selected { value: 1 });
++		});
++	});
++	assert_eq!(
++		visual.read(|cx| content.read(cx).ducking_sidechain_track(cx)),
++		Some(201)
++	);
++	assert_eq!(
++		visual.read(|cx| content.read(cx).clip_audio_commit(10, cx)),
++		None
++	);
++
++	// Checking Ducking now stages the new Ducking effect with sidechain track 201.
++	click_checkbox(&mut visual, "clip-effect-enable-ducking");
++	assert_eq!(
++		visual.read(|cx| content.read(cx).clip_audio_commit(10, cx)),
++		Some(ClipAudioCommit {
++			clip: 10,
++			final_len: 0,
++			additions: vec![(
++				"org.olivevideoeditor.Olive.ducking".into(),
++				vec![
++					("threshold_db".into(), -30.0),
++					("amount_db".into(), -12.0),
++					("attack_ms".into(), 50.0),
++					("release_ms".into(), 300.0),
++				],
++			)],
++			addition_sidechains: vec![(0, 201)],
++			..Default::default()
++		})
++	);
++
++	// 2. Existing enabled Ducking with explicit sidechain 201 pre-selects A2,
++	//    allows switching to A3 (202), and clearing back to Auto (None).
++	let existing_duck = ClipAudioState {
++		gain: 1.0,
++		effects: vec![
++			ClipAudioEffect {
++				type_id: "org.olivevideoeditor.Olive.volume".into(),
++				enabled: false,
++				volume: Some(0.5),
++				pan: None,
++				params: vec![("volume_in".into(), 0.5)],
++				sidechain_track: None,
++			},
++			ClipAudioEffect {
++				type_id: "org.olivevideoeditor.Olive.ducking".into(),
++				enabled: true,
++				volume: None,
++				pan: None,
++				params: vec![("amount_db".into(), -15.0)],
++				sidechain_track: Some(NodeId::from_raw(201)),
++			},
++		],
++		..Default::default()
++	};
++	let window = cx.open_window(gpui_kit::size(px(640.0), px(4000.0)), |window, cx| {
++		AudioPropertiesContent::new(&existing_duck, &[], &tracks, window, cx)
++	});
++	let content = window.root(cx).unwrap();
++	let mut visual = gpui_kit::VisualTestContext::from_window(window.into(), cx);
++	assert_eq!(
++		visual.read(|cx| content.read(cx).ducking_sidechain_track(cx)),
++		Some(201)
++	);
++	assert_eq!(
++		visual.read(|cx| content.read(cx).clip_audio_commit(12, cx)),
++		None
++	);
++
++	// Switch to A3 (index 2 -> track 202).
++	visual.update(|_window, cx| {
++		let combo = content.read(cx).ducking_sidechain_combo().unwrap().clone();
++		combo.update(cx, |_combo, cx| {
++			cx.emit(ComboBoxEvent::Selected { value: 2 });
++		});
++	});
++	assert_eq!(
++		visual.read(|cx| content.read(cx).clip_audio_commit(12, cx)),
++		Some(ClipAudioCommit {
++			clip: 12,
++			sidechain_updates: vec![(1, Some(202))],
++			final_len: 2,
++			..Default::default()
++		})
++	);
++
++	// Clear back to Auto (Legacy Mix) (index 0 -> None).
++	visual.update(|_window, cx| {
++		let combo = content.read(cx).ducking_sidechain_combo().unwrap().clone();
++		combo.update(cx, |_combo, cx| {
++			cx.emit(ComboBoxEvent::Selected { value: 0 });
++		});
++	});
++	assert_eq!(
++		visual.read(|cx| content.read(cx).ducking_sidechain_track(cx)),
++		None
++	);
++	assert_eq!(
++		visual.read(|cx| content.read(cx).clip_audio_commit(12, cx)),
++		Some(ClipAudioCommit {
++			clip: 12,
++			sidechain_updates: vec![(1, None)],
++			final_len: 2,
++			..Default::default()
++		})
++	);
++
++	// 3. Stale/unavailable historical sidechain track (999) is safely shown,
++	//    does not emit spurious edits on unrelated gain changes, and can be
++	//    cleared back to Auto or re-routed to a valid track without panicking.
++	let stale_duck = ClipAudioState {
++		gain: 1.0,
++		effects: vec![
++			ClipAudioEffect {
++				type_id: "org.olivevideoeditor.Olive.ducking".into(),
++				enabled: false,
++				volume: None,
++				pan: None,
++				params: vec![("amount_db".into(), -9.0)],
++				sidechain_track: Some(NodeId::from_raw(999)),
++			},
++			ClipAudioEffect {
++				type_id: "org.olivevideoeditor.Olive.ducking".into(),
++				enabled: false,
++				volume: None,
++				pan: None,
++				params: vec![("amount_db".into(), -6.0)],
++				sidechain_track: None,
++			},
++		],
++		..Default::default()
++	};
++	let window = cx.open_window(gpui_kit::size(px(640.0), px(4000.0)), |window, cx| {
++		AudioPropertiesContent::new(&stale_duck, &[], &tracks, window, cx)
++	});
++	let content = window.root(cx).unwrap();
++	let mut visual = gpui_kit::VisualTestContext::from_window(window.into(), cx);
++	let stale_options = visual.read(|cx| content.read(cx).ducking_sidechain_options(cx));
++	assert_eq!(stale_options.len(), 4);
++	assert_eq!(stale_options[3].0, Some(999));
++	assert!(stale_options[3].1.contains("#999"));
++	assert_eq!(
++		visual.read(|cx| content.read(cx).ducking_sidechain_track(cx)),
++		Some(999)
++	);
++	assert_eq!(
++		visual.read(|cx| content.read(cx).clip_audio_commit(15, cx)),
++		None
++	);
++
++	// Re-enabling bypassed Ducking + clearing stale track to Auto targets index 0 only.
++	click_checkbox(&mut visual, "clip-effect-enable-ducking");
++	visual.update(|_window, cx| {
++		let combo = content.read(cx).ducking_sidechain_combo().unwrap().clone();
++		combo.update(cx, |_combo, cx| {
++			cx.emit(ComboBoxEvent::Selected { value: 0 });
++		});
++	});
++	assert_eq!(
++		visual.read(|cx| content.read(cx).clip_audio_commit(15, cx)),
++		Some(ClipAudioCommit {
++			clip: 15,
++			sidechain_updates: vec![(0, None)],
++			enable_indices: vec![0],
++			final_len: 2,
++			..Default::default()
++		})
++	);
++}
+diff --git a/crates/oak-app/src/oakui/engine.rs b/crates/oak-app/src/oakui/engine.rs
+index 58019c50d..30a53fb27 100644
+--- a/crates/oak-app/src/oakui/engine.rs
++++ b/crates/oak-app/src/oakui/engine.rs
+@@ -505,6 +505,15 @@ pub enum AudioBusEdit {
+ 	SetParam(usize, &'static str, f64),
+ }
+ 
++/// One sequence audio track available as an explicit Ducking sidechain source.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct SidechainTrackOption {
++	/// Engine track node identity (non-zero).
++	pub track_id: u64,
++	/// Human-readable label shown in the picker (e.g. `"A1"` or `"A1 · Dialogue"`).
++	pub label: String,
++}
++
+ /// Staged per-clip edits from the Audio Properties dialog.
+ #[derive(Debug, Clone, Default, PartialEq)]
+ pub struct ClipAudioCommit {
+@@ -518,6 +527,9 @@ pub struct ClipAudioCommit {
+ 	pub fade: Option<(f64, f64)>,
+ 	/// `(index, params)` parameter updates for existing effects.
+ 	pub updates: Vec<(usize, Vec<(String, f64)>)>,
++	/// `(index, sidechain_track)` routing updates for existing effects (`None`
++	/// clears routing back to the legacy sequence-accumulator fallback).
++	pub sidechain_updates: Vec<(usize, Option<u64>)>,
+ 	/// Existing effect indices to re-enable.
+ 	pub enable_indices: Vec<usize>,
+ 	/// Existing effect indices to remove (ascending; applied in reverse).
+@@ -526,6 +538,9 @@ pub struct ClipAudioCommit {
+ 	pub final_len: usize,
+ 	/// `(type_id, params)` effects to append.
+ 	pub additions: Vec<(String, Vec<(String, f64)>)>,
++	/// `(addition_offset, sidechain_track)` routing to set on newly appended
++	/// effects (lands at chain index `final_len + addition_offset`).
++	pub addition_sidechains: Vec<(usize, u64)>,
+ }
+ 
+ impl ClipAudioCommit {
+@@ -535,9 +550,11 @@ impl ClipAudioCommit {
+ 			&& self.pan.is_none()
+ 			&& self.fade.is_none()
+ 			&& self.updates.is_empty()
++			&& self.sidechain_updates.is_empty()
+ 			&& self.enable_indices.is_empty()
+ 			&& self.removals.is_empty()
+ 			&& self.additions.is_empty()
++			&& self.addition_sidechains.is_empty()
+ 	}
+ }
+ 
+@@ -1449,6 +1466,9 @@ pub trait AppEngine:
+ 					self.set_clip_audio_effect_param(clip.clip, *index, input, *value, cx)?;
+ 				}
+ 			}
++			for &(index, sidechain_track) in &clip.sidechain_updates {
++				self.set_clip_audio_effect_sidechain_track(clip.clip, index, sidechain_track, cx)?;
++			}
+ 			for index in &clip.enable_indices {
+ 				self.set_clip_audio_effect_enabled(clip.clip, *index, true, cx)?;
+ 			}
+@@ -1467,6 +1487,17 @@ pub trait AppEngine:
+ 					)?;
+ 				}
+ 			}
++			for &(offset, sidechain_track) in &clip.addition_sidechains {
++				if offset >= clip.additions.len() {
++					return Err("invalid sidechain effect index".into());
++				}
++				self.set_clip_audio_effect_sidechain_track(
++					clip.clip,
++					clip.final_len + offset,
++					Some(sidechain_track),
++					cx,
++				)?;
++			}
+ 		}
+ 		if !bus_edits.is_empty() {
+ 			self.edit_audio_bus_effects(bus_edits, cx)?;
+@@ -1496,6 +1527,13 @@ pub trait AppEngine:
+ 		None
+ 	}
+ 
++	/// Lists sequence audio tracks that are valid explicit Ducking sidechain
++	/// sources for `clip` (excluding `clip`'s own track, which the engine
++	/// rejects as self-sidechain).
++	fn clip_sidechain_track_options(&self, _clip: u64) -> Vec<SidechainTrackOption> {
++		Vec::new()
++	}
++
+ 	/// Applies a subtitle style to one Text clip.
+ 	///
+ 	/// `clip` is the timeline clip id and `style` the style to write —
+@@ -1622,6 +1660,22 @@ pub trait AppEngine:
+ 		Err("clip audio is not supported".into())
+ 	}
+ 
++	/// Sets or clears the explicit sidechain source audio track of one entry in
++	/// a clip's audio effect chain.
++	///
++	/// `None` clears the routing back to the legacy sequence-accumulator
++	/// fallback. `Some(track_id)` requires the effect to be `Ducking` and
++	/// `track_id` to name a different audio track in the same sequence.
++	fn set_clip_audio_effect_sidechain_track(
++		&mut self,
++		_clip: u64,
++		_index: usize,
++		_sidechain_track: Option<u64>,
++		_cx: &mut Context<Self>,
++	) -> Result<(), String> {
++		Err("clip audio is not supported".into())
++	}
++
+ 	/// Imports a media file into the project and lists it in the project
+ 	/// explorer as footage.
+ 	///
+diff --git a/crates/oak-app/src/oakui/mock.rs b/crates/oak-app/src/oakui/mock.rs
+index c8b4258eb..ead26631b 100644
+--- a/crates/oak-app/src/oakui/mock.rs
++++ b/crates/oak-app/src/oakui/mock.rs
+@@ -63,9 +63,10 @@ use gpui_kit::{
+ 
+ use super::engine::input_flags::{ARRAY, HIDDEN};
+ use super::engine::{
+-	AppEngine, EffectEntry, EffectValue as NodeValue, EffectValueType as ValueType, EngineGateway,
+-	ExportEvent, ExportSession, LibraryProject, Monitor, MulticamState, NodeLibraryEntry, Project,
+-	ScopeData, Sequence, VideoFormat, WizardFootage, WizardSyncOffset,
++	AppEngine, AudioBusEdit, ClipAudioCommit, EffectEntry, EffectValue as NodeValue,
++	EffectValueType as ValueType, EngineGateway, ExportEvent, ExportSession, LibraryProject,
++	Monitor, MulticamState, NodeLibraryEntry, Project, ScopeData, Sequence, SidechainTrackOption,
++	VideoFormat, WizardFootage, WizardSyncOffset,
+ };
+ use super::nodegraph::GraphEndpoint;
+ use super::transport::TransportState;
+@@ -264,6 +265,7 @@ impl ClipData for MockClip {
+ /// A track on the demo timeline (snapshot handed to the timeline widget).
+ #[derive(Debug, Clone)]
+ pub struct MockTrack {
++	track_id: u64,
+ 	kind: TrackKind,
+ 	name: SharedString,
+ 	height: Pixels,
+@@ -495,6 +497,10 @@ pub struct MockEngine {
+ 	pub program_clock: Entity<MockClock>,
+ 	/// The timeline tracks.
+ 	tracks: Vec<MockTrack>,
++	/// Id allocator for mock tracks (always non-zero).
++	next_track_id: u64,
++	/// Per-clip audio mix state and effect chain in demo/test mode.
++	clip_audio_states: HashMap<u64, quercus_engine_rs::editor::ClipAudioState>,
+ 	selected_clips: Vec<ClipId>,
+ 	/// The effect stack cards.
+ 	effects: Vec<MockEffect>,
+@@ -896,8 +902,11 @@ impl MockEngine {
+ 			source_clock: cx.new(|_cx| MockClock::new(rate)),
+ 			program_clock: cx.new(|_cx| MockClock::new(rate)),
+ 			selected_clips: vec![],
++			next_track_id: 5,
++			clip_audio_states: HashMap::new(),
+ 			tracks: vec![
+ 				MockTrack {
++					track_id: 1,
+ 					kind: TrackKind::Video,
+ 					name: "V2 视频轨道1".into(),
+ 					height: px(64.0),
+@@ -908,6 +917,7 @@ impl MockEngine {
+ 					clips: vec![clip(10, 120, 300, 0, "标题.mov", video(0.55))],
+ 				},
+ 				MockTrack {
++					track_id: 2,
+ 					kind: TrackKind::Video,
+ 					name: "V1 视频轨道0".into(),
+ 					height: px(64.0),
+@@ -921,6 +931,7 @@ impl MockEngine {
+ 					],
+ 				},
+ 				MockTrack {
++					track_id: 3,
+ 					kind: TrackKind::Audio,
+ 					name: "A1 音频轨道0".into(),
+ 					height: px(48.0),
+@@ -931,6 +942,7 @@ impl MockEngine {
+ 					clips: vec![clip(13, 0, 600, 0, "对白.wav", audio(0.05))],
+ 				},
+ 				MockTrack {
++					track_id: 4,
+ 					kind: TrackKind::Audio,
+ 					name: "A2 音频轨道1".into(),
+ 					height: px(48.0),
+@@ -1346,7 +1358,10 @@ impl MockEngine {
+ 			TrackKind::Audio => (format!("A{} 音频轨道{}", index / 2 + 1, index), px(48.0)),
+ 			TrackKind::Subtitle => (format!("S{} 字幕轨道", index + 1), px(32.0)),
+ 		};
++		let track_id = self.next_track_id;
++		self.next_track_id += 1;
+ 		self.tracks.push(MockTrack {
++			track_id,
+ 			kind,
+ 			name: name.into(),
+ 			height,
+@@ -1359,6 +1374,40 @@ impl MockEngine {
+ 		cx.notify();
+ 	}
+ 
++	/// Stable mock track id at display `index`, if present.
++	#[cfg(test)]
++	pub(crate) fn mock_track_id(&self, index: usize) -> Option<u64> {
++		self.tracks.get(index).map(|track| track.track_id)
++	}
++
++	fn clip_track_info(&self, clip: u64) -> Option<(u64, bool)> {
++		self.tracks.iter().find_map(|track| {
++			track
++				.clips
++				.iter()
++				.any(|c| c.id.0 == clip)
++				.then_some((track.track_id, track.locked))
++		})
++	}
++
++	fn ensure_clip_audio_mut(
++		&mut self,
++		clip: u64,
++	) -> Result<&mut quercus_engine_rs::editor::ClipAudioState, String> {
++		let Some((_, locked)) = self.clip_track_info(clip) else {
++			return Err("Missing or locked audio clip".into());
++		};
++		if locked {
++			return Err("Missing or locked audio clip".into());
++		}
++		Ok(self.clip_audio_states.entry(clip).or_insert_with(|| {
++			quercus_engine_rs::editor::ClipAudioState {
++				gain: 1.0,
++				..Default::default()
++			}
++		}))
++	}
++
+ 	/// Position of `clip` in the display list as `(track_index, clip_index)`,
+ 	/// or `None` when the clip is on no track.
+ 	///
+@@ -3558,6 +3607,298 @@ impl AppEngine for MockEngine {
+ 		Ok(1)
+ 	}
+ 
++	fn clip_audio(&self, clip: u64) -> Option<quercus_engine_rs::editor::ClipAudioState> {
++		self.clip_track_info(clip)?;
++		Some(
++			self.clip_audio_states
++				.get(&clip)
++				.cloned()
++				.unwrap_or_else(|| quercus_engine_rs::editor::ClipAudioState {
++					gain: 1.0,
++					..Default::default()
++				}),
++		)
++	}
++
++	fn clip_sidechain_track_options(&self, clip: u64) -> Vec<SidechainTrackOption> {
++		let Some((own_track_id, _)) = self.clip_track_info(clip) else {
++			return Vec::new();
++		};
++		self.tracks
++			.iter()
++			.filter(|t| t.kind == TrackKind::Audio && t.track_id != own_track_id)
++			.map(|t| SidechainTrackOption {
++				track_id: t.track_id,
++				label: t.name.to_string(),
++			})
++			.collect()
++	}
++
++	fn set_clip_audio_gain(
++		&mut self,
++		clips: &[u64],
++		gain: f64,
++		cx: &mut Context<Self>,
++	) -> Result<(), String> {
++		if !gain.is_finite() {
++			return Err("invalid clip gain".into());
++		}
++		for &clip in clips {
++			self.ensure_clip_audio_mut(clip)?.gain = gain;
++		}
++		cx.notify();
++		Ok(())
++	}
++
++	fn set_clip_audio_pan(
++		&mut self,
++		clips: &[u64],
++		pan: f64,
++		cx: &mut Context<Self>,
++	) -> Result<(), String> {
++		if !pan.is_finite() {
++			return Err("invalid clip pan".into());
++		}
++		for &clip in clips {
++			self.ensure_clip_audio_mut(clip)?.pan = pan;
++		}
++		cx.notify();
++		Ok(())
++	}
++
++	fn set_clip_audio_fade(
++		&mut self,
++		clips: &[u64],
++		fade_in: (i64, i64),
++		fade_out: (i64, i64),
++		cx: &mut Context<Self>,
++	) -> Result<(), String> {
++		if fade_in.1 <= 0 || fade_out.1 <= 0 {
++			return Err("invalid fade duration".into());
++		}
++		for &clip in clips {
++			let state = self.ensure_clip_audio_mut(clip)?;
++			state.fade_in = quercus_engine_rs::types::Rational::new(fade_in.0, fade_in.1);
++			state.fade_out = quercus_engine_rs::types::Rational::new(fade_out.0, fade_out.1);
++		}
++		cx.notify();
++		Ok(())
++	}
++
++	fn add_clip_audio_effect(
++		&mut self,
++		clips: &[u64],
++		type_id: &str,
++		cx: &mut Context<Self>,
++	) -> Result<(), String> {
++		let trimmed = type_id.trim();
++		if trimmed.is_empty() {
++			return Err("effect type id must not be empty".into());
++		}
++		for &clip in clips {
++			self.ensure_clip_audio_mut(clip)?.effects.push(
++				quercus_engine_rs::editor::ClipAudioEffect {
++					type_id: trimmed.to_string(),
++					enabled: true,
++					volume: None,
++					pan: None,
++					params: Vec::new(),
++					sidechain_track: None,
++				},
++			);
++		}
++		cx.notify();
++		Ok(())
++	}
++
++	fn remove_clip_audio_effect(
++		&mut self,
++		clip: u64,
++		index: usize,
++		cx: &mut Context<Self>,
++	) -> Result<(), String> {
++		let state = self.ensure_clip_audio_mut(clip)?;
++		if index >= state.effects.len() {
++			return Err("audio effect index out of range".into());
++		}
++		state.effects.remove(index);
++		cx.notify();
++		Ok(())
++	}
++
++	fn set_clip_audio_effect_enabled(
++		&mut self,
++		clip: u64,
++		index: usize,
++		enabled: bool,
++		cx: &mut Context<Self>,
++	) -> Result<(), String> {
++		let state = self.ensure_clip_audio_mut(clip)?;
++		let effect = state
++			.effects
++			.get_mut(index)
++			.ok_or_else(|| "audio effect index out of range".to_string())?;
++		effect.enabled = enabled;
++		cx.notify();
++		Ok(())
++	}
++
++	fn set_clip_audio_effect_param(
++		&mut self,
++		clip: u64,
++		index: usize,
++		input: &str,
++		value: f64,
++		cx: &mut Context<Self>,
++	) -> Result<(), String> {
++		if input.trim().is_empty() || !value.is_finite() {
++			return Err("invalid audio effect parameter".into());
++		}
++		let state = self.ensure_clip_audio_mut(clip)?;
++		let effect = state
++			.effects
++			.get_mut(index)
++			.ok_or_else(|| "audio effect index out of range".to_string())?;
++		if let Some((_, existing)) = effect.params.iter_mut().find(|(id, _)| id == input) {
++			*existing = value;
++		} else {
++			effect.params.push((input.to_string(), value));
++		}
++		match input {
++			"volume_in" => effect.volume = Some(value),
++			"panning_in" => effect.pan = Some(value),
++			_ => {}
++		}
++		cx.notify();
++		Ok(())
++	}
++
++	fn set_clip_audio_effect_sidechain_track(
++		&mut self,
++		clip: u64,
++		index: usize,
++		sidechain_track: Option<u64>,
++		cx: &mut Context<Self>,
++	) -> Result<(), String> {
++		let Some((own_track_id, locked)) = self.clip_track_info(clip) else {
++			return Err("Missing or locked audio clip".into());
++		};
++		if locked {
++			return Err("Missing or locked audio clip".into());
++		}
++		let validated = match sidechain_track {
++			None => None,
++			Some(0) => return Err("sidechain target is invalid".into()),
++			Some(target) => {
++				if target == own_track_id {
++					return Err("sidechain track cannot reference its own track".into());
++				}
++				let target_track = self
++					.tracks
++					.iter()
++					.find(|t| t.track_id == target)
++					.ok_or_else(|| "sidechain target is not a track".to_string())?;
++				if target_track.kind != TrackKind::Audio {
++					return Err("sidechain target must be an audio track".into());
++				}
++				Some(quercus_engine_rs::node::NodeId::from_raw(target))
++			}
++		};
++		let state = self.ensure_clip_audio_mut(clip)?;
++		let effect = state
++			.effects
++			.get_mut(index)
++			.ok_or_else(|| "audio effect index out of range".to_string())?;
++		if validated.is_some() && effect.type_id != "org.olivevideoeditor.Olive.ducking" {
++			return Err("explicit sidechain routing is only supported on Ducking effects".into());
++		}
++		effect.sidechain_track = validated;
++		cx.notify();
++		Ok(())
++	}
++
++	fn commit_audio_properties(
++		&mut self,
++		clip_edits: Option<&ClipAudioCommit>,
++		bus_edits: &[AudioBusEdit],
++		cx: &mut Context<Self>,
++	) -> Result<(), String> {
++		let clip_edits = clip_edits.filter(|clip| !clip.is_empty());
++		if clip_edits.is_none() && bus_edits.is_empty() {
++			return Ok(());
++		}
++		let snapshot = self.clip_audio_states.clone();
++		let outcome = (|| -> Result<(), String> {
++			if let Some(clip) = clip_edits {
++				if let Some(gain) = clip.gain {
++					self.set_clip_audio_gain(&[clip.clip], gain, cx)?;
++				}
++				if let Some(pan) = clip.pan {
++					self.set_clip_audio_pan(&[clip.clip], pan, cx)?;
++				}
++				if let Some((fade_in, fade_out)) = clip.fade {
++					self.set_clip_audio_fade(
++						&[clip.clip],
++						((fade_in * 1000.0) as i64, 1000),
++						((fade_out * 1000.0) as i64, 1000),
++						cx,
++					)?;
++				}
++				for (index, params) in &clip.updates {
++					for (input, value) in params {
++						self.set_clip_audio_effect_param(clip.clip, *index, input, *value, cx)?;
++					}
++				}
++				for &(index, sidechain_track) in &clip.sidechain_updates {
++					self.set_clip_audio_effect_sidechain_track(
++						clip.clip,
++						index,
++						sidechain_track,
++						cx,
++					)?;
++				}
++				for index in &clip.enable_indices {
++					self.set_clip_audio_effect_enabled(clip.clip, *index, true, cx)?;
++				}
++				for index in clip.removals.iter().rev() {
++					self.remove_clip_audio_effect(clip.clip, *index, cx)?;
++				}
++				for (offset, (type_id, params)) in clip.additions.iter().enumerate() {
++					self.add_clip_audio_effect(&[clip.clip], type_id, cx)?;
++					for (input, value) in params {
++						self.set_clip_audio_effect_param(
++							clip.clip,
++							clip.final_len + offset,
++							input,
++							*value,
++							cx,
++						)?;
++					}
++				}
++				for &(offset, sidechain_track) in &clip.addition_sidechains {
++					if offset >= clip.additions.len() {
++						return Err("invalid sidechain effect index".into());
++					}
++					self.set_clip_audio_effect_sidechain_track(
++						clip.clip,
++						clip.final_len + offset,
++						Some(sidechain_track),
++						cx,
++					)?;
++				}
++			}
++			if !bus_edits.is_empty() {
++				self.edit_audio_bus_effects(bus_edits, cx)?;
++			}
++			Ok(())
++		})();
++		if outcome.is_err() {
++			self.clip_audio_states = snapshot;
++			cx.notify();
++		}
++		outcome
++	}
++
+ 	fn backend_name(&self) -> &'static str {
+ 		"mock"
+ 	}
+diff --git a/crates/oak-app/src/oakui/mock/tests.rs b/crates/oak-app/src/oakui/mock/tests.rs
+index 719846cd9..75e45cd63 100644
+--- a/crates/oak-app/src/oakui/mock/tests.rs
++++ b/crates/oak-app/src/oakui/mock/tests.rs
+@@ -1497,3 +1497,110 @@ async fn drop_add_and_legacy_export_paths(cx: &mut TestAppContext) {
+ 		});
+ 	});
+ }
++
++#[gpui_kit::test]
++async fn mock_engine_ducking_sidechain_options_commit_and_validation(cx: &mut TestAppContext) {
++	use crate::oakui::engine::ClipAudioCommit;
++	use quercus_engine_rs::node::NodeId as EngineNodeId;
++
++	cx.update(|app| {
++		let engine = demo_engine(app);
++		engine.update(app, |e, cx| {
++			// Demo tracks: 0=V2 (id 1), 1=V1 (id 2), 2=A1 (id 3, clip 13), 3=A2 (id 4, clip 14).
++			let v1_id = e.mock_track_id(1).unwrap();
++			let a1_id = e.mock_track_id(2).unwrap();
++			let a2_id = e.mock_track_id(3).unwrap();
++
++			// Clip 13 lives on A1 -> only A2 is offered (excludes V1, V2, and self A1).
++			let options_a1 = e.clip_sidechain_track_options(13);
++			assert_eq!(options_a1.len(), 1);
++			assert_eq!(options_a1[0].track_id, a2_id);
++
++			// Add a third audio track A3 -> A1 clip now sees A2 and A3.
++			e.add_track(TrackKind::Audio, cx);
++			let a3_id = e.mock_track_id(4).unwrap();
++			let options_a1 = e.clip_sidechain_track_options(13);
++			assert_eq!(
++				options_a1.iter().map(|o| o.track_id).collect::<Vec<_>>(),
++				vec![a2_id, a3_id]
++			);
++
++			// Commit adding Ducking with sidechain A2.
++			let add_commit = ClipAudioCommit {
++				clip: 13,
++				gain: Some(1.25),
++				final_len: 0,
++				additions: vec![(
++					"org.olivevideoeditor.Olive.ducking".into(),
++					vec![("amount_db".into(), -15.0)],
++				)],
++				addition_sidechains: vec![(0, a2_id)],
++				..Default::default()
++			};
++			e.commit_audio_properties(Some(&add_commit), &[], cx)
++				.unwrap();
++			let state = e.clip_audio(13).unwrap();
++			assert_eq!(state.gain, 1.25);
++			assert_eq!(state.effects.len(), 1);
++			assert_eq!(
++				state.effects[0].sidechain_track,
++				Some(EngineNodeId::from_raw(a2_id))
++			);
++
++			// Switch sidechain to A3, then clear back to None.
++			let switch_commit = ClipAudioCommit {
++				clip: 13,
++				sidechain_updates: vec![(0, Some(a3_id))],
++				final_len: 1,
++				..Default::default()
++			};
++			e.commit_audio_properties(Some(&switch_commit), &[], cx)
++				.unwrap();
++			assert_eq!(
++				e.clip_audio(13).unwrap().effects[0].sidechain_track,
++				Some(EngineNodeId::from_raw(a3_id))
++			);
++
++			let clear_commit = ClipAudioCommit {
++				clip: 13,
++				sidechain_updates: vec![(0, None)],
++				final_len: 1,
++				..Default::default()
++			};
++			e.commit_audio_properties(Some(&clear_commit), &[], cx)
++				.unwrap();
++			assert_eq!(e.clip_audio(13).unwrap().effects[0].sidechain_track, None);
++
++			// Invalid targets (self track A1, video track V1, unknown track 99999)
++			// must fail and roll back concurrent gain changes atomically.
++			let before = e.clip_audio(13).unwrap();
++			for bad_target in [a1_id, v1_id, 99_999, 0] {
++				let bad_commit = ClipAudioCommit {
++					clip: 13,
++					gain: Some(2.5),
++					sidechain_updates: vec![(0, Some(bad_target))],
++					final_len: 1,
++					..Default::default()
++				};
++				assert!(
++					e.commit_audio_properties(Some(&bad_commit), &[], cx)
++						.is_err(),
++					"bad sidechain target {bad_target} must be rejected"
++				);
++				assert_eq!(
++					e.clip_audio(13).unwrap(),
++					before,
++					"failed commit for {bad_target} must roll back gain"
++				);
++			}
++
++			// Setting explicit sidechain on a non-Ducking effect is rejected.
++			e.add_clip_audio_effect(&[13], "org.olivevideoeditor.Olive.volume", cx)
++				.unwrap();
++			assert!(
++				e.set_clip_audio_effect_sidechain_track(13, 1, Some(a2_id), cx)
++					.is_err()
++			);
++		});
++	});
++}
+diff --git a/crates/oak-app/src/oakui/real.rs b/crates/oak-app/src/oakui/real.rs
+index 2fe4a5480..7e4c3d760 100644
+--- a/crates/oak-app/src/oakui/real.rs
++++ b/crates/oak-app/src/oakui/real.rs
+@@ -82,8 +82,8 @@ use quercus_engine_rs::types::{Rational, TimeRange};
+ 
+ use super::engine::{
+ 	AppEngine, AudioBusEdit, ClipAudioCommit, EngineGateway, ExportSession, LibraryProject,
+-	Monitor, MulticamState, Project, ScopeData, Sequence, SequenceParameters, VideoFormat,
+-	WizardFootage, WizardSyncOffset,
++	Monitor, MulticamState, Project, ScopeData, Sequence, SequenceParameters, SidechainTrackOption,
++	VideoFormat, WizardFootage, WizardSyncOffset,
+ };
+ use super::frames::{f32_rgba_to_bgra_image, synthetic_frame_samples};
+ use super::graphops::{self, ProjectRef};
+@@ -6558,6 +6558,37 @@ impl AppEngine for RealEngine {
+ 		session.clip_audio(quercus_engine_rs::node::NodeId::from_raw(clip))
+ 	}
+ 
++	fn clip_sidechain_track_options(&self, clip: u64) -> Vec<SidechainTrackOption> {
++		let Some(own_track) = self
++			.tracks
++			.iter()
++			.find_map(|t| t.clips.iter().any(|c| c.id.0 == clip).then_some(t.track))
++		else {
++			return Vec::new();
++		};
++		self.tracks
++			.iter()
++			.filter(|t| t.kind == TrackKind::Audio && t.track != own_track)
++			.map(|t| {
++				let custom = self
++					.project
++					.as_ref()
++					.map(|p| p.node_label(t.track))
++					.unwrap_or_default();
++				let custom = custom.trim();
++				let label = if custom.is_empty() || custom == t.name.as_ref() {
++					t.name.to_string()
++				} else {
++					format!("{} · {}", t.name, custom)
++				};
++				SidechainTrackOption {
++					track_id: t.track.raw(),
++					label,
++				}
++			})
++			.collect()
++	}
++
+ 	fn measure_loudness(&mut self) -> Option<quercus_engine_rs::editor::LoudnessMeasurement> {
+ 		let session = self.editor_session()?;
+ 		let frames = self.sequence_length().0 as f64;
+@@ -6710,6 +6741,34 @@ impl AppEngine for RealEngine {
+ 		Ok(())
+ 	}
+ 
++	fn set_clip_audio_effect_sidechain_track(
++		&mut self,
++		clip: u64,
++		index: usize,
++		sidechain_track: Option<u64>,
++		cx: &mut Context<Self>,
++	) -> Result<(), String> {
++		let clips = &[clip];
++		if clips.iter().any(|&id| {
++			self.clip_block(ClipId(id))
++				.is_none_or(|node| self.clip_track_locked(node))
++		}) {
++			return Err("Missing or locked audio clip".into());
++		}
++		let Some(session) = self.editor_session() else {
++			return Err("no project open".into());
++		};
++		if !session.set_clip_audio_effect_sidechain_track(
++			NodeId::from_raw(clip),
++			index,
++			sidechain_track.map(NodeId::from_raw),
++		) {
++			return Err("failed to set audio effect sidechain track".into());
++		}
++		self.apply_edit(Ok(()), "clip audio effect sidechain", cx);
++		Ok(())
++	}
++
+ 	fn import_footage(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Result<(), String> {
+ 		let Some(project) = self.project.clone() else {
+ 			return Err("no project open".into());
+@@ -8985,6 +9044,15 @@ fn apply_clip_audio_commit(session: &EditorSession, clip: &ClipAudioCommit) -> R
+ 			}
+ 		}
+ 	}
++	for &(index, sidechain_track) in &clip.sidechain_updates {
++		if !session.set_clip_audio_effect_sidechain_track(
++			id,
++			index,
++			sidechain_track.map(NodeId::from_raw),
++		) {
++			return Err("failed to set audio effect sidechain track".into());
++		}
++	}
+ 	for index in &clip.enable_indices {
+ 		if !session.set_clip_audio_effect_enabled(id, *index, true) {
+ 			return Err("failed to set audio effect enabled".into());
+@@ -9005,6 +9073,18 @@ fn apply_clip_audio_commit(session: &EditorSession, clip: &ClipAudioCommit) -> R
+ 			}
+ 		}
+ 	}
++	for &(offset, sidechain_track) in &clip.addition_sidechains {
++		if offset >= clip.additions.len() {
++			return Err("invalid sidechain effect index".into());
++		}
++		if !session.set_clip_audio_effect_sidechain_track(
++			id,
++			clip.final_len + offset,
++			Some(NodeId::from_raw(sidechain_track)),
++		) {
++			return Err("failed to set audio effect sidechain track".into());
++		}
++	}
+ 	Ok(())
+ }
+ 
+@@ -9483,6 +9563,7 @@ mod session_smoke_tests {
+ 					removals: Vec::new(),
+ 					final_len: 1,
+ 					additions: Vec::new(),
++					..Default::default()
+ 				};
+ 				let bus_edits = [
+ 					AudioBusEdit::SetEnabled(0, false),
+@@ -9616,6 +9697,236 @@ mod session_smoke_tests {
+ 		});
+ 	}
+ 
++	#[gpui_kit::test]
++	async fn ducking_sidechain_track_commit_undo_redo_and_rejection_rollback(
++		cx: &mut TestAppContext,
++	) {
++		struct UndoClearGuard;
++		impl Drop for UndoClearGuard {
++			fn drop(&mut self) {
++				quercus_engine_rs::node::undo_clear();
++			}
++		}
++
++		let _lock = crate::oakui::graphops::test_lock();
++		let _undo_guard = UndoClearGuard;
++		let dir = tempfile::tempdir().unwrap();
++		let wav = dir.path().join("sidechain_tone.wav");
++		write_tone_wav(&wav);
++		let engine = cx.update(|cx| {
++			gpui_kit::init(cx);
++			cx.init_colors();
++			cx.new(RealEngine::create)
++		});
++		cx.update(|cx| {
++			engine.update(cx, |engine, cx| {
++				engine.new_project(cx);
++				engine.audio_monitor = Some(Monitor::Program);
++				engine.add_track(TrackKind::Audio, cx);
++
++				let audio_tracks: Vec<(usize, NodeId)> = engine
++					.tracks
++					.iter()
++					.enumerate()
++					.filter(|(_, t)| t.kind == TrackKind::Audio)
++					.map(|(idx, t)| (idx, t.track))
++					.collect();
++				assert_eq!(audio_tracks.len(), 3, "expected 3 audio tracks (A1..A3)");
++				let (a1_display, a1_id) = audio_tracks[0];
++				let (a2_display, a2_id) = audio_tracks[1];
++				let (_a3_display, a3_id) = audio_tracks[2];
++				let v1_id = engine
++					.tracks
++					.iter()
++					.find(|t| t.kind == TrackKind::Video)
++					.expect("video track V1")
++					.track;
++
++				// Give A2 a custom label to verify `"A2 · Dialogue"` formatting.
++				let project = engine.project.clone().unwrap();
++				assert!(project.node_set_label(a2_id, "Dialogue"));
++
++				engine.import_footage(wav.clone(), cx).unwrap();
++				let footage_id = engine
++					.roots()
++					.into_iter()
++					.find(|item| item.name.as_ref() == "sidechain_tone.wav")
++					.expect("imported wav")
++					.id;
++				engine.drop_footage(footage_id, TrackKind::Audio, a1_display, Frame::ZERO, cx);
++				engine.drop_footage(footage_id, TrackKind::Audio, a2_display, Frame::ZERO, cx);
++
++				let clip_a1 = engine.track(a1_display).unwrap().clips()[0].id().0;
++				let clip_a2 = engine.track(a2_display).unwrap().clips()[0].id().0;
++				let initial_clip_a2 = engine.clip_audio(clip_a2).unwrap();
++
++				// Options for clip_a1 exclude V1 and self (A1), preserving A2/A3 order and label.
++				let options = engine.clip_sidechain_track_options(clip_a1);
++				assert_eq!(
++					options,
++					vec![
++						SidechainTrackOption {
++							track_id: a2_id.raw(),
++							label: "A2 · Dialogue".into(),
++						},
++						SidechainTrackOption {
++							track_id: a3_id.raw(),
++							label: "A3".into(),
++						},
++					]
++				);
++
++				// Seed an untouched bypassed Volume effect before adding Ducking.
++				engine
++					.add_clip_audio_effect(&[clip_a1], "org.olivevideoeditor.Olive.volume", cx)
++					.unwrap();
++				engine
++					.set_clip_audio_effect_param(clip_a1, 0, "volume_in", 0.5, cx)
++					.unwrap();
++				engine
++					.set_clip_audio_effect_enabled(clip_a1, 0, false, cx)
++					.unwrap();
++
++				let before_add = engine.clip_audio(clip_a1).unwrap();
++				let history_before_add = engine.history_index();
++
++				// 1. Add Ducking + params + explicit sidechain A2 atomically.
++				let add_duck = ClipAudioCommit {
++					clip: clip_a1,
++					gain: Some(1.5),
++					final_len: 1,
++					additions: vec![(
++						"org.olivevideoeditor.Olive.ducking".into(),
++						vec![
++							("threshold_db".into(), -28.0),
++							("amount_db".into(), -14.0),
++							("attack_ms".into(), 25.0),
++							("release_ms".into(), 250.0),
++						],
++					)],
++					addition_sidechains: vec![(0, a2_id.raw())],
++					..Default::default()
++				};
++				engine
++					.commit_audio_properties(Some(&add_duck), &[], cx)
++					.unwrap();
++				let after_add = engine.clip_audio(clip_a1).unwrap();
++				assert_eq!(after_add.gain, 1.5);
++				assert_eq!(after_add.effects.len(), 2);
++				assert!(!after_add.effects[0].enabled);
++				assert_eq!(after_add.effects[0].volume, Some(0.5));
++				assert_eq!(
++					after_add.effects[1].type_id,
++					"org.olivevideoeditor.Olive.ducking"
++				);
++				assert_eq!(after_add.effects[1].sidechain_track, Some(a2_id));
++				assert_eq!(engine.clip_audio(clip_a2), Some(initial_clip_a2.clone()));
++				assert_eq!(engine.history_index(), history_before_add + 1);
++
++				engine.undo(cx);
++				assert_eq!(engine.clip_audio(clip_a1), Some(before_add));
++				assert_eq!(engine.history_index(), history_before_add);
++
++				engine.redo(cx);
++				assert_eq!(engine.clip_audio(clip_a1), Some(after_add.clone()));
++				assert_eq!(engine.history_index(), history_before_add + 1);
++
++				// 2. Switch explicit sidechain from A2 to A3, then clear back to None (Auto).
++				let switch_commit = ClipAudioCommit {
++					clip: clip_a1,
++					sidechain_updates: vec![(1, Some(a3_id.raw()))],
++					final_len: 2,
++					..Default::default()
++				};
++				engine
++					.commit_audio_properties(Some(&switch_commit), &[], cx)
++					.unwrap();
++				let after_switch = engine.clip_audio(clip_a1).unwrap();
++				assert_eq!(after_switch.effects[1].sidechain_track, Some(a3_id));
++
++				let history_before_clear = engine.history_index();
++				let clear_commit = ClipAudioCommit {
++					clip: clip_a1,
++					sidechain_updates: vec![(1, None)],
++					final_len: 2,
++					..Default::default()
++				};
++				engine
++					.commit_audio_properties(Some(&clear_commit), &[], cx)
++					.unwrap();
++				let after_clear = engine.clip_audio(clip_a1).unwrap();
++				assert_eq!(after_clear.effects[1].sidechain_track, None);
++				assert_eq!(engine.history_index(), history_before_clear + 1);
++
++				engine.undo(cx);
++				assert_eq!(
++					engine.clip_audio(clip_a1).unwrap().effects[1].sidechain_track,
++					Some(a3_id)
++				);
++				engine.redo(cx);
++				assert_eq!(
++					engine.clip_audio(clip_a1).unwrap().effects[1].sidechain_track,
++					None
++				);
++
++				// 3. Invalid targets (self A1, video track V1, unknown track, 0, non-Ducking index 0)
++				//    must fail, roll back concurrent gain + bus edits, keep history intact, and
++				//    discard queued in-flight playback audio.
++				let stable_clip = engine.clip_audio(clip_a1).unwrap();
++				let stable_history = engine.history_index();
++				let sample = |value: f32| super::super::renderops::RenderedAudio {
++					data: vec![value; 16],
++					sample_rate: 48_000,
++					channel_count: 2,
++				};
++				for (index, bad_target, label) in [
++					(1, a1_id.raw(), "self-sidechain A1"),
++					(1, v1_id.raw(), "video track V1"),
++					(1, 999_999, "nonexistent track"),
++					(1, 0, "zero track id"),
++					(0, a2_id.raw(), "non-ducking Volume effect"),
++				] {
++					let stale_tx = engine.audio_tx.lock().unwrap().clone();
++					stale_tx.send((10, sample(0.5))).unwrap();
++					let bad_commit = ClipAudioCommit {
++						clip: clip_a1,
++						gain: Some(2.25),
++						sidechain_updates: vec![(index, Some(bad_target))],
++						final_len: 2,
++						..Default::default()
++					};
++					let res = engine.commit_audio_properties(
++						Some(&bad_commit),
++						&[AudioBusEdit::Add("org.olivevideoeditor.Olive.volume")],
++						cx,
++					);
++					assert!(res.is_err(), "{label} must be rejected");
++					assert_eq!(
++						engine.clip_audio(clip_a1),
++						Some(stable_clip.clone()),
++						"{label} must roll back clip gain"
++					);
++					assert!(
++						engine.audio_bus_effects().is_empty(),
++						"{label} must roll back master bus edits"
++					);
++					assert_eq!(engine.history_index(), stable_history);
++					assert!(
++						engine.audio_rx.lock().unwrap().try_recv().is_err(),
++						"{label} must discard queued in-flight audio"
++					);
++					assert!(
++						stale_tx.send((11, sample(0.25))).is_err(),
++						"{label} must detach old audio worker sender"
++					);
++				}
++
++				assert_eq!(engine.clip_audio(clip_a2), Some(initial_clip_a2));
++				engine.close_project(cx);
++			});
++		});
++	}
++
+ 	#[gpui_kit::test]
+ 	async fn ofx_animation_controls_and_copy(cx: &mut TestAppContext) {
+ 		use crate::oakui::ofx::tests::{HOST_LOCK, scan_interact_plugin};
+
+From e6db8d57e25dab7fce3aaa590f188239cde537fe Mon Sep 17 00:00:00 2001
+From: liangshengsheng12333
+ <337343742+liangshengsheng12333@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 16:38:33 +0800
+Subject: [PATCH 2/2] style(tests): simplify sine sample expression for stable
+ rustfmt
+
+Signed-off-by: liangshengsheng12333 <337343742+liangshengsheng12333@users.noreply.github.com>
+---
+ crates/oak-app/src/app/tests.rs | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/crates/oak-app/src/app/tests.rs b/crates/oak-app/src/app/tests.rs
+index 54f9dc71b..5ac6f6964 100644
+--- a/crates/oak-app/src/app/tests.rs
++++ b/crates/oak-app/src/app/tests.rs
+@@ -399,8 +399,8 @@ async fn audio_properties_ducking_sidechain_ui_round_trips_multi_select_and_clea
+ 		const FRAMES: u32 = 4_800;
+ 		let mut pcm = Vec::with_capacity(FRAMES as usize * 4);
+ 		for i in 0..FRAMES {
+-			let s = ((i as f32 * 440.0 * std::f32::consts::TAU / RATE as f32).sin()
+-				* 0.4 * i16::MAX as f32) as i16;
++			let sample = (i as f32 * 440.0 * std::f32::consts::TAU / RATE as f32).sin();
++			let s = (sample * 0.4 * i16::MAX as f32) as i16;
+ 			pcm.extend_from_slice(&s.to_le_bytes());
+ 			pcm.extend_from_slice(&s.to_le_bytes());
+ 		}
