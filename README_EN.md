@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./assets/readme/hero-en.svg" width="100%" alt="Oak Video Editor, Quercus Engine, and Oak Website Open-Source Contributions Archive: 35 PRs (27 merged, 8 open), 10 audio roadmap issues, and 14 community code reviews (33 formal reviews)">
+  <img src="./assets/readme/hero-en.svg" width="100%" alt="Oak Video Editor, Quercus Engine, and Oak Website Open-Source Contributions Archive: 35 PRs (28 merged, 7 open), 10 audio roadmap issues, and 14 community code reviews (33 formal reviews)">
 </p>
 
 <p align="center">
@@ -42,13 +42,13 @@ A personal engineering archive documenting my contributions as an **`OakVideoEdi
 - **OpenFX Keyframes & Engine Hardening (`quercus#28` / `#59` ⇄ `oak#98`)** — Fixed `OfxParameterSuiteV1` C ABI signatures and C shim, bridged ordinary parameters to `NodeCore::KeyframeTrack` and cross-process render IPC snapshots, delivered a `+4,129` LOC Effects panel `Hold/Linear/Bezier` curve drawer with `.ove` persistence tests, and fixed signed FFmpeg PTS diff overflow + `OfxMessageSuite` v1 pointer dispatch (`#59`).
 - **Pro Audio Pipeline, Multichannel/Submix Architecture & AI Audio Levels (Merged: `oak#102` / `editor#3` / `#4` / `#29` / `quercus#52` / `#53` / `#60` / `#61` / `#64` / `#68` / `#72` / `#73`; Open: `editor#63` / `#64` / `#65` / `quercus#74` / `#75` / `#76` / `#77`)** — Built deterministic E2E audio regression tests that surfaced and fixed 3 export/resampling bugs; unified `audio_dsp` kernels and registered EQ/Compressor/Limiter/Gate/Ducking built-in nodes (`68 → 73`); shipped target-LUFS normalization with true-peak guard (`#61`), track-level audio effect chains (`#64`), clip gain & Volume/Pan keyframe automation (`#68`), explicit sidechain Ducking with Kahn topological mixing (`#72`), BWF large `time_reference` tests (`#73`), timeline Solo UI (`editor#3`), atomic master-bus editor (`editor#4`), and streaming `render.get_audio_levels` (`editor#29`); followed up with UIs for Ducking sidechain routing, LUFS normalization, and track effect chains (`editor#63/#64/#65`) plus engine read-only keyframe snapshots, 5.1 surround & BS.1770-4 loudness weighting, `AV_DISPOSITION_ATTACHED_PIC` probe/stream-index fixes, and single-layer submix group buses (`quercus#74/#75/#76/#77`).
 - **Cross-Repo CI Governance & Hardened AI PR Review (`quercus#56/#57/#58` ⇄ `editor#5/#6/#25`)** — Shipped paired lightweight `pr-preflight` workflows (C ABI drift, C11/C++17 syntax, SDK boundary guard, baseline-aware incremental `rustfmt`, submodule check) and security-hardened Kimi AI PR review workflows with two-stage auth, `main`-only protected environments, zero `pwn-request` surface, SSE streaming timeout protection, and billing audit summaries.
-- **Official Website & Release Service Hardening + UX (`oak-website#1` Merged / `#2` Ready)** — Preserved all desktop-hardcoded contracts (`/download`, `/bug-report`, `/api/v1/update/latest`); `#1` fixed DB-first release startup preserving UUIDs/R2 keys, R2 cache invalidation, soft-removal preserving `download_logs`, legacy `varchar(255)` validation, and `/admin` token safety; `#2` added the real 0.5 desktop screenshot showcase, architecture/format badges with strict 64-bit OS highlighting, download stats, 4 verified community channels, and bilingual `canonical`/`hreflang`/OpenGraph SEO (green Postgres 16 + `-race` CI).
+- **Official Website & Release Service Hardening + UX (`oak-website#1` & `#2` Merged)** — Preserved all desktop-hardcoded contracts (`/download`, `/bug-report`, `/api/v1/update/latest`); `#1` fixed DB-first release startup preserving UUIDs/R2 keys, R2 cache invalidation, soft-removal preserving `download_logs`, legacy `varchar(255)` validation, and `/admin` token safety; `#2` added the real 0.5 desktop screenshot showcase, architecture/format badges with strict 64-bit OS highlighting, download stats, 4 verified community channels, and bilingual `canonical`/`hreflang`/OpenGraph SEO (green Postgres 16 + `-race` CI).
 
 ---
 
 ## Contribution Tracker
 
-**35 PRs total** (**27 Merged** / **8 Open**), **`+48,531 / -3,694`** lines changed (**`+37,221 / -3,416`** merged across 27 PRs; **`+11,310 / -278`** open across 8 PRs). Click any index for the technical write-up and standalone patch.
+**35 PRs total** (**28 Merged** / **7 Open**), **`+48,531 / -3,694`** lines changed (**`+37,802 / -3,460`** merged across 28 PRs; **`+10,729 / -234`** open across 7 PRs). Click any index for the technical write-up and standalone patch.
 
 | # | Repo | Issue | PR | Summary | Diff | Status |
 | :---: | :--- | :--- | :--- | :--- | :---: | :---: |
@@ -86,7 +86,7 @@ A personal engineering archive documenting my contributions as an **`OakVideoEdi
 | **[32](contributions/32-quercus-pr76-attached-pic-stream-index/README.md)** | `quercus` | — | [#76](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/76) | Skip `AV_DISPOSITION_ATTACHED_PIC` cover-art streams in probe & propagate video stream index in render | `+337 / -4` | 🟡 Open |
 | **[33](contributions/33-quercus-pr77-audio-submix-group-buses/README.md)** | `quercus` | [#51](https://github.com/OakVideoEditorCommunity/quercus-engine/issues/51) | [#77](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/77) | Single-layer submix group buses: `.ove`, zero double-mix render, Worker IPC v2, 16 C ABI exports & E2E | `+3,458 / -83` | 🟡 Open |
 | **[34](contributions/34-website-pr1-reliability-and-repo-links/README.md)** | `oak-website` | — | [#1](https://github.com/OakVideoEditorCommunity/oak-website/pull/1) | DB-first release persistence, R2 cache invalidation, soft-removal, `varchar(255)` validation & repo links | `+607 / -67` | ✅ `2026-12-22` |
-| **[35](contributions/35-website-pr2-showcase-download-ux-seo/README.md)** | `oak-website` | — | [#2](https://github.com/OakVideoEditorCommunity/oak-website/pull/2) | Homepage 0.5 screenshot showcase, download badges/strict 64-bit hints/stats, community links & SEO | `+581 / -44` | 🟡 Open |
+| **[35](contributions/35-website-pr2-showcase-download-ux-seo/README.md)** | `oak-website` | — | [#2](https://github.com/OakVideoEditorCommunity/oak-website/pull/2) | Homepage 0.5 screenshot showcase, download badges/strict 64-bit hints/stats, community links & SEO | `+581 / -44` | ✅ `2026-12-23` |
 
 ---
 

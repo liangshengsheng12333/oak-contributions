@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./assets/readme/hero-zh.svg" width="100%" alt="Oak Video Editor、Quercus Engine 与 Oak Website 开源贡献与工程补丁归档：35 项有效 PR（27 项已合入、8 项在审）、10 项音频路线图提案与 14 个 PR / 33 次社区 Code Review">
+  <img src="./assets/readme/hero-zh.svg" width="100%" alt="Oak Video Editor、Quercus Engine 与 Oak Website 开源贡献与工程补丁归档：35 项有效 PR（28 项已合入、7 项在审）、10 项音频路线图提案与 14 个 PR / 33 次社区 Code Review">
 </p>
 
 <p align="center">
@@ -42,13 +42,13 @@
 - **OpenFX 关键帧与底层健壮性：跨进程求值、曲线抽屉与 ABI 修复（`quercus#28` / `#59` ⇄ `oak#98`）** — 修复 `OfxParameterSuiteV1` C ABI 与 C shim，将普通参数桥接至 `NodeCore::KeyframeTrack` 与跨进程 IPC 渲染快照；在 Effects 面板交付 `+4,129` 行内联 `Hold/Linear/Bezier` 曲线抽屉与 `.ove` 持久化验证；并在 `#59` 修复 FFmpeg PTS 差值有符号溢出与 `OfxMessageSuite` v1 版本指针误分派。
 - **专业音频管线、多声道/子总线架构与 AI 电平分析（已合入 `oak#102` / `editor#3` / `#4` / `#29` / `quercus#52` / `#53` / `#60` / `#61` / `#64` / `#68` / `#72` / `#73`；在审 `editor#63` / `#64` / `#65` / `quercus#74` / `#75` / `#76` / `#77`）** — 构建确定性音频 E2E 回归测试并根治 3 个隐藏导出/重采样 Bug；抽离统一 `audio_dsp` 内核并将 EQ/Compressor/Limiter/Gate/Ducking 注册为内置节点（`68 → 73`）；全栈落地目标 LUFS + 真峰值保护归一化（`#61`）、音轨级效果链与逐轨子混音（`#64`）、片段增益与 Volume/Pan 关键帧自动化（`#68`）、显式侧链音轨路由 Ducking 与后置效果 Kahn 拓扑混音（`#72`）、BWF 大 `time_reference` 边界测试（`#73`），以及应用层时间轴 Solo、主总线原子事务编辑器与 10s 有界分块流式 AI 电平工具（`editor#3/#4/#29`）；后续继续推进应用层 Ducking 侧链/LUFS 归一化/音轨效果链三大 UI（`editor#63/#64/#65`）与引擎侧音频关键帧只读快照、5.1 环绕声与 BS.1770-4 加权响度、封面流 `AV_DISPOSITION_ATTACHED_PIC` 探测修复及单层子混音总线（`quercus#74/#75/#76/#77`）。
 - **跨仓 CI 工程治理与 AI PR Review 安全基建（`quercus#56/#57/#58` ⇄ `editor#5/#6/#25`）** — 在引擎与应用双仓同步落地轻量 `pr-preflight`（C ABI 漂移/C11&C++17 语法/SDK 边界/基线感知增量 `rustfmt`/submodule 探测）与两阶段鉴权、`main`-only 受保护环境、防 `pwn-request`、SSE 流式防超时及 Token 计费审计的 Kimi AI PR Review 工作流。
-- **官网与发布分发服务加固及双语体验升级（`oak-website#1` 已合入 / `#2` Ready）** — 保持 `/download`、`/bug-report`、`/api/v1/update/latest` 桌面端硬编码契约零破坏；PR #1 完成 DB 优先启动保留 UUID/R2 键、R2 缓存自动失效、撤回资产软下架、旧表 `varchar(255)` 校验与 `/admin` 表单安全加固；PR #2 交付首页 0.5 实机桌面展区、下载页架构/格式标签与严格 64 位客户端推荐、4 社区渠道与双语 `canonical`/`hreflang`/OpenGraph SEO（全套 Postgres 16 + `-race` CI 全绿）。
+- **官网与发布分发服务加固及双语体验升级（`oak-website#1` / `#2` 均已合入）** — 保持 `/download`、`/bug-report`、`/api/v1/update/latest` 桌面端硬编码契约零破坏；PR #1 完成 DB 优先启动保留 UUID/R2 键、R2 缓存自动失效、撤回资产软下架、旧表 `varchar(255)` 校验与 `/admin` 表单安全加固；PR #2 交付首页 0.5 实机桌面展区、下载页架构/格式标签与严格 64 位客户端推荐、4 社区渠道与双语 `canonical`/`hreflang`/OpenGraph SEO（全套 Postgres 16 + `-race` CI 全绿）。
 
 ---
 
 ## 代码贡献追踪表
 
-共 **35 项有效 PR**（**27 项已合入** / **8 项在审**），累计 **`+48,531 / -3,694`** 行代码变更（其中已合入 27 项 **`+37,221 / -3,416`** 行，在审 8 项 **`+11,310 / -278`** 行）。点击序号进入完整技术复盘与独立补丁。
+共 **35 项有效 PR**（**28 项已合入** / **7 项在审**），累计 **`+48,531 / -3,694`** 行代码变更（其中已合入 28 项 **`+37,802 / -3,460`** 行，在审 7 项 **`+10,729 / -234`** 行）。点击序号进入完整技术复盘与独立补丁。
 
 | 序号 | 仓库 | Issue | PR | 核心改动 | 规模 | 状态 |
 | :---: | :--- | :--- | :--- | :--- | :---: | :---: |
@@ -86,7 +86,7 @@
 | **[32](contributions/32-quercus-pr76-attached-pic-stream-index/README.md)** | `quercus` | — | [#76](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/76) | FFmpeg 探测跳过 `AV_DISPOSITION_ATTACHED_PIC` 封面流并在渲染任务传播真实视频流索引 | `+337 / -4` | 🟡 Open |
 | **[33](contributions/33-quercus-pr77-audio-submix-group-buses/README.md)** | `quercus` | [#51](https://github.com/OakVideoEditorCommunity/quercus-engine/issues/51) | [#77](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/77) | 单层子混音编组总线：`.ove`、零双重混音渲染、Worker IPC v2 降级、16 项 C ABI 与 E2E | `+3,458 / -83` | 🟡 Open |
 | **[34](contributions/34-website-pr1-reliability-and-repo-links/README.md)** | `oak-website` | — | [#1](https://github.com/OakVideoEditorCommunity/oak-website/pull/1) | 官网发布同步 DB 优先持久化、R2 缓存失效、软下架、`varchar(255)` 校验、`/admin` 安全与仓库分流 | `+607 / -67` | ✅ `2026-12-22` |
-| **[35](contributions/35-website-pr2-showcase-download-ux-seo/README.md)** | `oak-website` | — | [#2](https://github.com/OakVideoEditorCommunity/oak-website/pull/2) | 官网首页 0.5 实机截图展区、下载页标签/严格 64 位客户端推荐/下载统计、4 社区渠道与双语 SEO | `+581 / -44` | 🟡 Open |
+| **[35](contributions/35-website-pr2-showcase-download-ux-seo/README.md)** | `oak-website` | — | [#2](https://github.com/OakVideoEditorCommunity/oak-website/pull/2) | 官网首页 0.5 实机截图展区、下载页标签/严格 64 位客户端推荐/下载统计、4 社区渠道与双语 SEO | `+581 / -44` | ✅ `2026-12-23` |
 
 ---
 

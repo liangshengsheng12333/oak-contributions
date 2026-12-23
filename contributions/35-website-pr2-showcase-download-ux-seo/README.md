@@ -2,7 +2,7 @@
 
 - **所属仓库**：[OakVideoEditorCommunity/oak-website](https://github.com/OakVideoEditorCommunity/oak-website)
 - **前置 PR**：[oak-website PR #1](https://github.com/OakVideoEditorCommunity/oak-website/pull/1)（已合并，本分支已干净 rebase 至 `main` `3a2248a`）
-- **提交 PR**：[oak-website PR #2](https://github.com/OakVideoEditorCommunity/oak-website/pull/2)（🟡 Ready for review，创建于 `2026-12-22`）
+- **提交 PR**：[oak-website PR #2](https://github.com/OakVideoEditorCommunity/oak-website/pull/2)（✅ 已合并于 `2026-12-23` UTC / 北京时间 `2026-12-23 15:15`，merge commit `4896ba9`）
 - **改动规模**：`10 files changed, +581 / -44`
 - **提交 Commit**：
   - `ded44d1` `Add homepage screenshot showcase, download UX, community links, and bilingual SEO`

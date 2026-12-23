@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1162" viewBox="0 0 1200 1162" role="img" aria-labelledby="arch-title arch-desc">
   <title id="arch-title">Cross-Repo Engineering Contribution Map</title>
-  <desc id="arch-desc">Architecture map showing all 35 PRs (27 merged, 8 open) across six tracks connecting Oak Video Editor GPUI panels, AI tools, CI workflows, Oak Website Go service, and Quercus Engine Rust SDK, C ABI, FFmpeg, OpenFX, and audio DSP.</desc>
+  <desc id="arch-desc">Architecture map showing all 35 PRs (28 merged, 7 open) across six tracks connecting Oak Video Editor GPUI panels, AI tools, CI workflows, Oak Website Go service, and Quercus Engine Rust SDK, C ABI, FFmpeg, OpenFX, and audio DSP.</desc>
 
   <!-- Canvas -->
   <rect x="0" y="0" width="1200" height="1162" rx="24" fill="#0E1210"/>
@@ -13,9 +13,9 @@
 
     <!-- Legend -->
     <circle cx="808" cy="17" r="5.5" fill="#6FA868"/>
-    <text x="820" y="23" fill="#C4D1C8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15.5">27 Merged</text>
+    <text x="820" y="23" fill="#C4D1C8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15.5">28 Merged</text>
     <circle cx="934" cy="17" r="5.5" fill="#E5A93B"/>
-    <text x="946" y="23" fill="#C4D1C8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15.5">8 Open</text>
+    <text x="946" y="23" fill="#C4D1C8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15.5">7 Open</text>
 
     <rect x="1022" y="4" width="90" height="26" rx="13" fill="#15221B" stroke="#2E4D3C" stroke-width="1.2"/>
     <text x="1067" y="21.5" text-anchor="middle" fill="#8CE0B9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="700">35 PRs</text>
@@ -314,10 +314,10 @@
       <text x="28" y="51" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5">DB 优先保 UUID · 软下架 · varchar(255) 校验 · /admin 加固 · +304 行 PG 回归测试</text>
     </g>
 
-    <!-- Right: website#2 (Open / Ready) -->
+    <!-- Right: website#2 (Merged) -->
     <g transform="translate(564 36)">
       <rect x="0" y="0" width="532" height="66" rx="10" fill="#0B0F0D" stroke="#24352C" stroke-width="1.2"/>
-      <circle cx="16" cy="23" r="4.5" fill="#E5A93B"/>
+      <circle cx="16" cy="23" r="4.5" fill="#6FA868"/>
       <text x="28" y="28" fill="#EEF3EF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">website#2</text>
       <text x="114" y="28" fill="#EEF3EF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="600">0.5 实机截图展区、下载体验与双语 SEO</text>
       <text x="28" y="51" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5">严格 64 位客户端推荐 · 架构/格式标签 · 4 社区渠道 · canonical/hreflang/OG</text>

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="420" viewBox="0 0 1200 420" role="img" aria-labelledby="hero-zh-title hero-zh-desc">
   <title id="hero-zh-title">Oak Video Editor 与 Quercus Engine 开源贡献与工程补丁归档</title>
-  <desc id="hero-zh-desc">展示参与 Oak Video Editor 应用层、Quercus Engine 底层引擎与 Oak Website 官网服务的 35 项跨仓工程 PR（27 项已合入、8 项在审）、+48,531 / -3,694 代码变更、10 项音频路线图提案与 14 个 PR / 33 次社区 Code Review，右侧呈现项目原生示波器波形、dBFS 电平表、OFX 关键帧曲线、音轨 Solo 时间轴与 LUFS / CI 遥测条。</desc>
+  <desc id="hero-zh-desc">展示参与 Oak Video Editor 应用层、Quercus Engine 底层引擎与 Oak Website 官网服务的 35 项跨仓工程 PR（28 项已合入、7 项在审）、+48,531 / -3,694 代码变更、10 项音频路线图提案与 14 个 PR / 33 次社区 Code Review，右侧呈现项目原生示波器波形、dBFS 电平表、OFX 关键帧曲线、音轨 Solo 时间轴与 LUFS / CI 遥测条。</desc>
 
   <defs>
     <linearGradient id="scope-fill" x1="0" y1="0" x2="0" y2="1">
@@ -76,12 +76,12 @@
       <rect x="0" y="0" width="294" height="60" rx="10" fill="#151C18" stroke="#26332B" stroke-width="1.2"/>
       <text x="14" y="27" fill="#6FA868" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="22" font-weight="700">35</text>
       <text x="52" y="26" fill="#EEF3EF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="15" font-weight="600">项有效 PR</text>
-      <text x="14" y="48" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5">27 项已合入 · 8 项在审</text>
+      <text x="14" y="48" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5">28 项已合入 · 7 项在审</text>
 
       <!-- Card 2: Lines Changed -->
       <rect x="306" y="0" width="318" height="60" rx="10" fill="#151C18" stroke="#26332B" stroke-width="1.2"/>
       <text x="320" y="27" fill="#3EC9A7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="19.5" font-weight="700">+48,531 / -3,694</text>
-      <text x="320" y="48" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5">已合入 +37,221 · 在审 +11,310</text>
+      <text x="320" y="48" fill="#8FA195" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5">已合入 +37,802 · 在审 +10,729</text>
 
       <!-- Card 3: Audio Roadmap Issues -->
       <rect x="0" y="70" width="294" height="60" rx="10" fill="#151C18" stroke="#26332B" stroke-width="1.2"/>
