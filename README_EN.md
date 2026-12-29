@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./assets/readme/hero-en.svg" width="100%" alt="Oak Video Editor, Quercus Engine, and Oak Website Open-Source Contributions Archive: 35 PRs (28 merged, 7 open), 10 audio roadmap issues, and 14 community code reviews (33 formal reviews)">
+  <img src="./assets/readme/hero-en.svg" width="100%" alt="Oak Video Editor, Quercus Engine, and Oak Website Open-Source Contributions Archive: 38 PRs (36 merged, 2 open), 10 audio roadmap issues, and 21 community code reviews (40 formal reviews)">
 </p>
 
 <p align="center">
@@ -14,14 +14,14 @@
 <p align="center">
   <a href="#cross-repo-contribution-map">Architecture Map</a> ·
   <a href="#engineering-highlights">Highlights</a> ·
-  <a href="#contribution-tracker">35 PR Archives</a> ·
+  <a href="#contribution-tracker">38 PR Archives</a> ·
   <a href="#audio-architecture--roadmap-issues">10 Audio Issues</a> ·
-  <a href="#community-code-reviews">14 Code Reviews</a> ·
+  <a href="#community-code-reviews">21 Code Reviews</a> ·
   <a href="#companion-org-repositories">Companion Repos</a> ·
   <a href="#using-archived-patches">Apply Patches</a>
 </p>
 
-A personal engineering archive documenting my contributions as an **`OakVideoEditorCommunity` Member** across **[Oak Video Editor](https://github.com/OakVideoEditorCommunity/oak-editor)**, **[Quercus Engine](https://github.com/OakVideoEditorCommunity/quercus-engine)**, and **[Oak Website](https://github.com/OakVideoEditorCommunity/oak-website)** (openKylin SIG 163) — complete with standalone `.patch` files, technical write-ups, roadmap proposals, companion repositories, and code reviews (updated `2026-12-23`).
+A personal engineering archive documenting my contributions as an **`OakVideoEditorCommunity` Member** across **[Oak Video Editor](https://github.com/OakVideoEditorCommunity/oak-editor)**, **[Quercus Engine](https://github.com/OakVideoEditorCommunity/quercus-engine)**, and **[Oak Website](https://github.com/OakVideoEditorCommunity/oak-website)** (openKylin SIG 163) — complete with standalone `.patch` files, technical write-ups, roadmap proposals, companion repositories, and code reviews (updated `2026-12-29`).
 
 > In `2026-12`, the upstream application repository moved from [`OakVideoEditorCommunity/oak`](https://github.com/OakVideoEditorCommunity/oak) to [`OakVideoEditorCommunity/oak-editor`](https://github.com/OakVideoEditorCommunity/oak-editor). Merged PRs retain their original links; open PRs `#103` and `#104` were migrated to `oak-editor` as `#3` and `#4`, and audio issues `#99` / `#100` / `#101` correspond to `oak-editor` `#9` / `#8` / `#7`.
 
@@ -30,7 +30,7 @@ A personal engineering archive documenting my contributions as an **`OakVideoEdi
 ## Cross-Repo Contribution Map
 
 <p align="center">
-  <img src="./assets/readme/architecture-map.svg" width="100%" alt="Cross-repo contribution architecture map connecting 26 merged PRs across Oak Editor GPUI UI, AI tools, CI governance, and Quercus Engine Rust/C ABI/FFmpeg/OpenFX layers along five tracks: Video Scopes, Export Quality, OFX Keyframes, Pro Audio, and CI Governance">
+  <img src="./assets/readme/architecture-map.svg" width="100%" alt="Cross-repo contribution architecture map connecting 38 PRs (36 merged, 2 open) across Oak Editor UI, AI tools, CI & release engineering, Oak Website Go service, and Quercus Engine Rust/C ABI/FFmpeg/OpenFX layers along six engineering tracks">
 </p>
 
 ---
@@ -40,7 +40,8 @@ A personal engineering archive documenting my contributions as an **`OakVideoEdi
 - **Video Scopes: Math Safety & Zero-Copy Pipeline (`oak#89` / `#93` / `#95`)** — Guarded 5 scope math routines against IEEE 754 `NaN` `.clamp()` bypass and `+Inf` peak lockup; rewrote waveform aggregation from 1D row slices to overflow-safe `u128` 2D X-column envelopes; removed full-frame 4K draw clones via borrowed slices and shared `Arc`.
 - **Video Export Quality Control: Engine-to-UI (`quercus#26` ⇄ `oak#96`)** — Extended `EncodingParams` C ABI / XML backward-compatibly with CRF/CQP rate control across 8 FFmpeg software and hardware encoders (x264, x265, SVT-AV1, aom, NVENC, QSV, AMF, VideoToolbox), paired with codec-aware export dialog bounds and 8-locale i18n.
 - **OpenFX Keyframes & Engine Hardening (`quercus#28` / `#59` ⇄ `oak#98`)** — Fixed `OfxParameterSuiteV1` C ABI signatures and C shim, bridged ordinary parameters to `NodeCore::KeyframeTrack` and cross-process render IPC snapshots, delivered a `+4,129` LOC Effects panel `Hold/Linear/Bezier` curve drawer with `.ove` persistence tests, and fixed signed FFmpeg PTS diff overflow + `OfxMessageSuite` v1 pointer dispatch (`#59`).
-- **Pro Audio Pipeline, Multichannel/Submix Architecture & AI Audio Levels (Merged: `oak#102` / `editor#3` / `#4` / `#29` / `quercus#52` / `#53` / `#60` / `#61` / `#64` / `#68` / `#72` / `#73`; Open: `editor#63` / `#64` / `#65` / `quercus#74` / `#75` / `#76` / `#77`)** — Built deterministic E2E audio regression tests that surfaced and fixed 3 export/resampling bugs; unified `audio_dsp` kernels and registered EQ/Compressor/Limiter/Gate/Ducking built-in nodes (`68 → 73`); shipped target-LUFS normalization with true-peak guard (`#61`), track-level audio effect chains (`#64`), clip gain & Volume/Pan keyframe automation (`#68`), explicit sidechain Ducking with Kahn topological mixing (`#72`), BWF large `time_reference` tests (`#73`), timeline Solo UI (`editor#3`), atomic master-bus editor (`editor#4`), and streaming `render.get_audio_levels` (`editor#29`); followed up with UIs for Ducking sidechain routing, LUFS normalization, and track effect chains (`editor#63/#64/#65`) plus engine read-only keyframe snapshots, 5.1 surround & BS.1770-4 loudness weighting, `AV_DISPOSITION_ATTACHED_PIC` probe/stream-index fixes, and single-layer submix group buses (`quercus#74/#75/#76/#77`).
+- **Pro Audio Pipeline, Multichannel/Submix Architecture & AI Audio Levels (Merged: `oak#102` / `editor#3` / `#4` / `#29` / `#63` / `#64` / `#65` / `quercus#52` / `#53` / `#60` / `#61` / `#64` / `#68` / `#72` / `#73` / `#74` / `#76`; Open: `quercus#75` / `#77`)** — Built deterministic E2E audio regression tests that surfaced and fixed 3 export/resampling bugs; unified `audio_dsp` kernels and registered EQ/Compressor/Limiter/Gate/Ducking built-in nodes (`68 → 73`); shipped full-stack target-LUFS normalization with true-peak guard (`#61` ⇄ `editor#64`), track-level audio effect chains (`#64` ⇄ `editor#65`), clip gain & Volume/Pan keyframe automation plus read-only snapshot C ABI/SDK (`#68` / `#74`), explicit sidechain Ducking with Kahn topological mixing (`#72` ⇄ `editor#63`), BWF large `time_reference` tests (`#73`), `AV_DISPOSITION_ATTACHED_PIC` probe/stream-index fixes (`#76`), timeline Solo UI (`editor#3`), atomic master-bus editor (`editor#4`), and streaming `render.get_audio_levels` (`editor#29`); actively advancing 5.1 surround & BS.1770-4 loudness weighting and single-layer submix group buses (`quercus#75/#77`).
+- **Timeline Editing Hardening & `0.6.2` Release Blockers (`quercus#78` / `#82` ⇄ `editor#90` Merged)** — Decoupled multicam AFV auto-mute from user audio disable via runtime-only `afv_muted`, preserved exact `Rational` clipboard bounds with atomic cross-FPS collapse rejection, switched retimed/reversed roll, slide, and ripple trim to `media_in_for_range` with lossless undo snapshots (`#78`), and preserved relative lane offsets with upfront locked-lane validation on retargeted multi-track paste (`#82`); on `release/v0.6` (`editor#90`), fixed Locate Media crashes on local SQLite libraries and unsaved copies, enforced 16 KiB/64 KiB AI endpoint/settings limits and context layout fixes, aligned reversed precision-edit contracts with `quercus#78`, stripped ~216 MiB PDBs from Windows installers, and aligned openKylin/Debian `.deb` + `quercus-speech` CD packaging.
 - **Cross-Repo CI Governance & Hardened AI PR Review (`quercus#56/#57/#58` ⇄ `editor#5/#6/#25`)** — Shipped paired lightweight `pr-preflight` workflows (C ABI drift, C11/C++17 syntax, SDK boundary guard, baseline-aware incremental `rustfmt`, submodule check) and security-hardened Kimi AI PR review workflows with two-stage auth, `main`-only protected environments, zero `pwn-request` surface, SSE streaming timeout protection, and billing audit summaries.
 - **Official Website & Release Service Hardening + UX (`oak-website#1` & `#2` Merged)** — Preserved all desktop-hardcoded contracts (`/download`, `/bug-report`, `/api/v1/update/latest`); `#1` fixed DB-first release startup preserving UUIDs/R2 keys, R2 cache invalidation, soft-removal preserving `download_logs`, legacy `varchar(255)` validation, and `/admin` token safety; `#2` added the real 0.5 desktop screenshot showcase, architecture/format badges with strict 64-bit OS highlighting, download stats, 4 verified community channels, and bilingual `canonical`/`hreflang`/OpenGraph SEO (green Postgres 16 + `-race` CI).
 
@@ -48,7 +49,7 @@ A personal engineering archive documenting my contributions as an **`OakVideoEdi
 
 ## Contribution Tracker
 
-**35 PRs total** (**28 Merged** / **7 Open**), **`+48,531 / -3,694`** lines changed (**`+37,802 / -3,460`** merged across 28 PRs; **`+10,729 / -234`** open across 7 PRs). Click any index for the technical write-up and standalone patch.
+**38 PRs total** (**36 Merged** / **2 Open**), **`+50,190 / -4,169`** lines changed (**`+45,774 / -4,023`** merged across 36 PRs; **`+4,416 / -146`** open across 2 PRs). Click any index for the technical write-up and standalone patch.
 
 | # | Repo | Issue | PR | Summary | Diff | Status |
 | :---: | :--- | :--- | :--- | :--- | :---: | :---: |
@@ -78,15 +79,18 @@ A personal engineering archive documenting my contributions as an **`OakVideoEdi
 | **[24](contributions/24-issue-19-audio-keyframes/README.md)** | `quercus` | [#19](https://github.com/OakVideoEditorCommunity/quercus-engine/issues/19) *(closes `#20/#21/#23/#24/#25`)* | [#68](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/68) | Clip gain & Volume/Pan keyframe automation: `.ove`, absolute sample grid, worker gate, C ABI/SDK & E2E | `+5,561 / -250` | ✅ `2026-12-18` |
 | **[25](contributions/25-quercus-pr72-audio-ducking-sidechain/README.md)** | `quercus` | [#50](https://github.com/OakVideoEditorCommunity/quercus-engine/issues/50) | [#72](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/72) | Explicit sidechain track routing for Ducking: `.ove`, Kahn topo mixing, worker gate, 4 C ABI/SDK & E2E | `+3,816 / -83` | ✅ `2026-12-19` |
 | **[26](contributions/26-quercus-pr73-bwf-large-time-reference/README.md)** | `quercus` | [#2](https://github.com/OakVideoEditorCommunity/quercus-engine/issues/2) | [#73](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/73) | Table-driven boundary & malformed-input tests for BWF `SourceTime::from_bwf_time_reference` | `+208 / -0` | ✅ `2026-12-19` |
-| **[27](contributions/27-oak-pr63-audio-ducking-sidechain-ui/README.md)** | `oak-editor` | [quercus#50](https://github.com/OakVideoEditorCommunity/quercus-engine/issues/50) | [#63](https://github.com/OakVideoEditorCommunity/oak-editor/pull/63) | Audio Properties clip Ducking explicit sidechain track picker, atomic commit & 8-locale i18n | `+1,490 / -28` | 🟡 Open |
-| **[28](contributions/28-oak-pr64-audio-loudness-normalization-ui/README.md)** | `oak-editor` | [quercus#48](https://github.com/OakVideoEditorCommunity/quercus-engine/issues/48) | [#64](https://github.com/OakVideoEditorCommunity/oak-editor/pull/64) | Dedicated target-LUFS & true-peak loudness normalization dialog (presets, Measure readout, 8 locales) | `+1,702 / -8` | 🟡 Open |
-| **[29](contributions/29-oak-pr65-audio-track-effect-chains-ui/README.md)** | `oak-editor` | [quercus#49](https://github.com/OakVideoEditorCommunity/quercus-engine/issues/49) | [#65](https://github.com/OakVideoEditorCommunity/oak-editor/pull/65) | Track-level audio effect chains modal & track Ducking sidechain routing (multi-track staged drafts) | `+2,320 / -18` | 🟡 Open |
-| **[30](contributions/30-quercus-pr74-audio-keyframe-snapshots/README.md)** | `quercus` | — | [#74](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/74) | Read-only clip audio keyframe snapshots via C ABI (`787→788`) & safe Rust SDK | `+464 / -30` | 🟡 Open |
+| **[27](contributions/27-oak-pr63-audio-ducking-sidechain-ui/README.md)** | `oak-editor` | [quercus#50](https://github.com/OakVideoEditorCommunity/quercus-engine/issues/50) | [#63](https://github.com/OakVideoEditorCommunity/oak-editor/pull/63) | Audio Properties clip Ducking explicit sidechain track picker, atomic commit & 8-locale i18n | `+1,490 / -28` | ✅ `2026-12-24` |
+| **[28](contributions/28-oak-pr64-audio-loudness-normalization-ui/README.md)** | `oak-editor` | [quercus#48](https://github.com/OakVideoEditorCommunity/quercus-engine/issues/48) | [#64](https://github.com/OakVideoEditorCommunity/oak-editor/pull/64) | Dedicated target-LUFS & true-peak loudness normalization dialog (presets, Measure readout, 8 locales) | `+1,702 / -8` | ✅ `2026-12-27` |
+| **[29](contributions/29-oak-pr65-audio-track-effect-chains-ui/README.md)** | `oak-editor` | [quercus#49](https://github.com/OakVideoEditorCommunity/quercus-engine/issues/49) | [#65](https://github.com/OakVideoEditorCommunity/oak-editor/pull/65) | Track-level audio effect chains modal & track Ducking sidechain routing (multi-track staged drafts) | `+2,320 / -18` | ✅ `2026-12-27` |
+| **[30](contributions/30-quercus-pr74-audio-keyframe-snapshots/README.md)** | `quercus` | — | [#74](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/74) | Read-only clip audio keyframe snapshots via C ABI (`787→788`) & safe Rust SDK | `+464 / -30` | ✅ `2026-12-26` |
 | **[31](contributions/31-quercus-pr75-multichannel-51-audio/README.md)** | `quercus` | [#51](https://github.com/OakVideoEditorCommunity/quercus-engine/issues/51) | [#75](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/75) | Multichannel 5.1 sequence audio params C ABI/SDK, preview, BS.1770-4 loudness weighting & E2E | `+958 / -63` | 🟡 Open |
-| **[32](contributions/32-quercus-pr76-attached-pic-stream-index/README.md)** | `quercus` | — | [#76](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/76) | Skip `AV_DISPOSITION_ATTACHED_PIC` cover-art streams in probe & propagate video stream index in render | `+337 / -4` | 🟡 Open |
+| **[32](contributions/32-quercus-pr76-attached-pic-stream-index/README.md)** | `quercus` | — | [#76](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/76) | Skip `AV_DISPOSITION_ATTACHED_PIC` cover-art streams in probe & propagate video stream index in render | `+337 / -4` | ✅ `2026-12-26` |
 | **[33](contributions/33-quercus-pr77-audio-submix-group-buses/README.md)** | `quercus` | [#51](https://github.com/OakVideoEditorCommunity/quercus-engine/issues/51) | [#77](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/77) | Single-layer submix group buses: `.ove`, zero double-mix render, Worker IPC v2, 16 C ABI exports & E2E | `+3,458 / -83` | 🟡 Open |
 | **[34](contributions/34-website-pr1-reliability-and-repo-links/README.md)** | `oak-website` | — | [#1](https://github.com/OakVideoEditorCommunity/oak-website/pull/1) | DB-first release persistence, R2 cache invalidation, soft-removal, `varchar(255)` validation & repo links | `+607 / -67` | ✅ `2026-12-22` |
 | **[35](contributions/35-website-pr2-showcase-download-ux-seo/README.md)** | `oak-website` | — | [#2](https://github.com/OakVideoEditorCommunity/oak-website/pull/2) | Homepage 0.5 screenshot showcase, download badges/strict 64-bit hints/stats, community links & SEO | `+581 / -44` | ✅ `2026-12-23` |
+| **[36](contributions/36-quercus-pr78-multicam-afv-clipboard-retimed-edits/README.md)** | `quercus` | — | [#78](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/78) | Multicam AFV mute decoupling, rational cross-FPS clipboard validation & retimed/reversed roll/slide/trim fixes | `+894 / -302` | ✅ `2026-12-25` |
+| **[37](contributions/37-quercus-pr82-multitrack-paste-lane-offsets/README.md)** | `quercus` | — | [#82](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/82) | Preserve relative lane offsets on retargeted multi-track paste, upfront lock checks & invalid `target_track` rejection | `+196 / -23` | ✅ `2026-12-25` |
+| **[38](contributions/38-oak-pr90-062-release-blockers-and-packaging/README.md)** | `oak-editor` | — | [#90](https://github.com/OakVideoEditorCommunity/oak-editor/pull/90) | `0.6.2` release blockers: Locate Media crash, AI limits/layout, reversed precision edits & Win/openKylin CD packaging | `+569 / -150` | ✅ `2026-12-28` |
 
 ---
 
@@ -111,7 +115,7 @@ Authored **10** prioritized audio roadmap issues across `quercus-engine` and `oa
 
 ## Community Code Reviews
 
-Reviewed **14 community PRs** (**13 Merged** / **1 Open**, totaling **33 formal GitHub reviews**) across OpenFX ABI/CUDA/lifecycle, text rendering, batch render queue, and AI Agent infrastructure:
+Reviewed **21 community PRs** (**17 Merged** / **4 Closed after fixes adopted**, totaling **40 formal GitHub reviews** deduplicating migrated `oak#94` → `oak-editor#2`) across OpenFX ABI/CUDA/lifecycle, decode caching, CI security, text rendering, batch render queue, and AI Agent infrastructure:
 
 | Repo | PR | Review Scope & Key Findings | PR Status |
 | :--- | :--- | :--- | :---: |
@@ -124,11 +128,18 @@ Reviewed **14 community PRs** (**13 Merged** / **1 Open**, totaling **33 formal 
 | `quercus-engine` | [#65](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/65) | OFX project metadata propagation & General effect time domains (caught seconds-vs-frames unit mismatch in `OfxTimeLineSuite::active_viewer()` under `FrameClock`; verified & approved) | ✅ Merged |
 | `quercus-engine` | [#66](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/66) | OFX random temporal clip access (flagged 3 reachable wrong-output / OOM & host-crash blockers) | ✅ Merged |
 | `quercus-engine` | [#67](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/67) | OFX clip timing & original media formats across render jobs (caught unscoped transition clip interval & unit mismatch; verified fix & approved) | ✅ Merged |
+| `quercus-engine` | [#80](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/80) | Layered playback decode cache scaling (verified bounded adaptive sizing with zero blockers, `APPROVED` with non-blocking planar LRU byte-budget follow-up) | ✅ Merged |
 | `oak-editor` | [#2](https://github.com/OakVideoEditorCommunity/oak-editor/pull/2) *(was [#94](https://github.com/OakVideoEditorCommunity/oak/pull/94))* | AI agent capabilities (confirm gate, txn, skills) & FFmpeg analysis tools (5 deep static passes catching stranded transaction holders, path security, and real-engine state bugs; converged to 5 production blockers) | ✅ Merged |
 | `oak-editor` | [#26](https://github.com/OakVideoEditorCommunity/oak-editor/pull/26) | AI `sequence.set_format` real-backend & undo test coverage (caught syntax/move compile blockers, added in-transaction unknown-sequence check, approved after green 3-OS CI) | ✅ Merged |
 | `oak-editor` | [#27](https://github.com/OakVideoEditorCommunity/oak-editor/pull/27) | Batch Render standalone render queue state machine (verified FIFO scheduling, transitions, cancellation, continue-on-failure policy & approved) | ✅ Merged |
 | `oak-editor` | [#28](https://github.com/OakVideoEditorCommunity/oak-editor/pull/28) | Text clips & timeline playback fixes (2 rounds flagging unmerged `quercus-engine` submodule pin and verifying debounce snapshot & multitrack audio invalidation fixes) | ✅ Merged |
-| `oak-editor` | [#62](https://github.com/OakVideoEditorCommunity/oak-editor/pull/62) | AI release hardening & queued-send visibility (`CHANGES_REQUESTED`, caught 2 data-loss paths in orphan staging cleanup & hidden-panel queued-edit rollback plus MCP `tools/list` schema-load panic) | 🟡 Open |
+| `oak-editor` | [#62](https://github.com/OakVideoEditorCommunity/oak-editor/pull/62) | AI release hardening & queued-send visibility (`CHANGES_REQUESTED`, caught 2 data-loss paths in orphan staging cleanup & hidden-panel queued-edit rollback plus MCP `tools/list` schema-load panic — all reproduced & fixed before merge) | ✅ Merged |
+| `oak-editor` | [#74](https://github.com/OakVideoEditorCommunity/oak-editor/pull/74) | Responses API providers & ChatGPT OAuth sign-in (`CHANGES_REQUESTED`, caught `ChatGptLogin.SignOutAsync` failing to clear local credentials when offline/revoked/corrupted — fixed by author before branch reorganization) | ⚪ Closed |
+| `oak-editor` | [#75](https://github.com/OakVideoEditorCommunity/oak-editor/pull/75) | Document C# methods & decisions across 435 files (`COMMENTED`, programmatically verified `+3,759 / -0` comment-only XML validity and flagged 5 inaccurate comments — all corrected by author) | ⚪ Closed |
+| `oak-editor` | [#76](https://github.com/OakVideoEditorCommunity/oak-editor/pull/76) | Reset assistant timeout on streaming progress (verified linked CTS bounds, cancellation vs timeout separation, SSE keepalive handling & dual-protocol unit tests — `APPROVED`) | ✅ Merged |
+| `oak-editor` | [#77](https://github.com/OakVideoEditorCommunity/oak-editor/pull/77) | Configure assistant frame & tool batch limits (`CHANGES_REQUESTED`, caught missing `WireJson` on Responses/OAuth serialization triggering false `requestBudget` rejections — fixed with regression test) | ⚪ Closed |
+| `oak-editor` | [#78](https://github.com/OakVideoEditorCommunity/oak-editor/pull/78) | Folder tree import, project root filter & PostgreSQL project duplication (`CHANGES_REQUESTED`, caught `FileAttributes.ReparsePoint` skipping Windows OneDrive/cloud placeholders — both blockers fixed by author) | ⚪ Closed |
+| `oak-editor` | [#79](https://github.com/OakVideoEditorCommunity/oak-editor/pull/79) | Run AI review after successful PR Preflight (verified `workflow_run` default-branch checkout, zero script injection, dual fork/bot isolation & `head_sha` re-validation — `APPROVED`) | ✅ Merged |
 
 ---
 
@@ -143,7 +154,7 @@ Beyond cross-repo PRs and code reviews, authored and maintained 2 companion repo
 
 ## Using Archived Patches
 
-Archives `02`–`35` ship standard mbox `.patch` files that can be inspected or replayed against their upstream base commits:
+Archives `02`–`38` ship standard mbox `.patch` files that can be inspected or replayed against their upstream base commits:
 
 ```bash
 # Inspect diff stats without modifying the working tree
@@ -164,7 +175,7 @@ oak-contributions/
 │   ├── hero-zh.svg                                  # Chinese hero (NLE monitor + verified stats)
 │   ├── hero-en.svg                                  # English hero
 │   └── architecture-map.svg                         # Cross-repo engineering contribution map
-└── contributions/                                   # 35 self-contained archives
+└── contributions/                                   # 38 self-contained archives
     ├── 01-issue-83-scopes-nan-inf/                  # [oak #89] Non-finite sample safety (+study notes/PDF/source)
     ├── 02-issue-82-waveform-x-column/               # [oak #93] 2D waveform X-column envelopes (+study notes/PDF/source)
     ├── 03-issue-81-scopes-no-clone/                 # [oak #95] Zero-copy scopes draw path
@@ -199,7 +210,10 @@ oak-contributions/
     ├── 32-quercus-pr76-attached-pic-stream-index/   # [quercus #76] Skip AV_DISPOSITION_ATTACHED_PIC & propagate video stream index
     ├── 33-quercus-pr77-audio-submix-group-buses/    # [quercus #77] Single-layer submix group buses, IPC v2 & 16 C ABI exports
     ├── 34-website-pr1-reliability-and-repo-links/   # [oak-website #1] Website DB-first release sync, R2 cache & security hardening
-    └── 35-website-pr2-showcase-download-ux-seo/     # [oak-website #2] Website screenshot showcase, download UX, community & SEO
+    ├── 35-website-pr2-showcase-download-ux-seo/     # [oak-website #2] Website screenshot showcase, download UX, community & SEO
+    ├── 36-quercus-pr78-multicam-afv-clipboard-retimed-edits/ # [quercus #78] Multicam AFV mute, cross-FPS clipboard & retimed roll/slide fixes
+    ├── 37-quercus-pr82-multitrack-paste-lane-offsets/        # [quercus #82] Retargeted multi-track paste relative lane offsets & lock checks
+    └── 38-oak-pr90-062-release-blockers-and-packaging/       # [oak-editor #90] 0.6.2 release blockers & Win/openKylin CD packaging hardening
 ```
 
 </details>

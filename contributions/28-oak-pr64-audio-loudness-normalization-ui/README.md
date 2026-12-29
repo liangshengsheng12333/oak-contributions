@@ -2,7 +2,7 @@
 
 - **所属仓库**：[OakVideoEditorCommunity/oak-editor](https://github.com/OakVideoEditorCommunity/oak-editor)
 - **关联引擎 PR / Issue**：[quercus-engine #61](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/61) / [quercus-engine #48](https://github.com/OakVideoEditorCommunity/quercus-engine/issues/48)
-- **提交 PR**：[oak-editor PR #64](https://github.com/OakVideoEditorCommunity/oak-editor/pull/64)（🟡 在审中，创建于 `2026-12-20`）
+- **提交 PR**：[oak-editor PR #64](https://github.com/OakVideoEditorCommunity/oak-editor/pull/64)（✅ 已合并于 `2026-12-27` UTC / 北京时间 `2026-12-28 07:14`，merge commit `4ad5d2ba6`）
 - **改动规模**：`23 files changed, +1,702 / -8`
 - **提交 Commit**：
   - `be1c0f1b2` `feat(audio): add loudness normalization dialog for master bus and clips`

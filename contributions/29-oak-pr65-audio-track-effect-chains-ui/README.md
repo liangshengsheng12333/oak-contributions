@@ -2,7 +2,7 @@
 
 - **所属仓库**：[OakVideoEditorCommunity/oak-editor](https://github.com/OakVideoEditorCommunity/oak-editor)
 - **关联引擎 PR / Issue**：[quercus-engine #64](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/64) & [#72](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/72) / [quercus-engine #49](https://github.com/OakVideoEditorCommunity/quercus-engine/issues/49)
-- **提交 PR**：[oak-editor PR #65](https://github.com/OakVideoEditorCommunity/oak-editor/pull/65)（🟡 在审中，创建于 `2026-12-20`）
+- **提交 PR**：[oak-editor PR #65](https://github.com/OakVideoEditorCommunity/oak-editor/pull/65)（✅ 已合并于 `2026-12-27` UTC / 北京时间 `2026-12-28 07:14`，merge commit `2030700eb`）
 - **改动规模**：`23 files changed, +2,320 / -18`
 - **提交 Commits**：
   - `e5054eb9f` `feat(audio): add track-level audio effect chains UI with Ducking sidechain routing`

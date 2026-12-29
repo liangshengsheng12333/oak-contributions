@@ -2,7 +2,7 @@
 
 - **所属仓库**：[OakVideoEditorCommunity/quercus-engine](https://github.com/OakVideoEditorCommunity/quercus-engine)
 - **关联上游 PR**：[quercus-engine #68](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/68)
-- **提交 PR**：[quercus-engine PR #74](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/74)（🟡 在审中，创建于 `2026-12-20`）
+- **提交 PR**：[quercus-engine PR #74](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/74)（✅ 已合并于 `2026-12-26` UTC / 北京时间 `2026-12-26 16:14`，merge commit `986935158`）
 - **改动规模**：`12 files changed, +464 / -30`
 - **提交 Commit**：
   - `f50a677ca` `feat(editor): expose immutable clip audio keyframe snapshots via C ABI and Rust SDK`

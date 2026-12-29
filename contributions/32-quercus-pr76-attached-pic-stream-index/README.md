@@ -2,7 +2,7 @@
 
 - **所属仓库**：[OakVideoEditorCommunity/quercus-engine](https://github.com/OakVideoEditorCommunity/quercus-engine)
 - **关联背景**：`oak-editor#22`（含封面缩略图流的媒体容器兼容）
-- **提交 PR**：[quercus-engine PR #76](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/76)（🟡 在审中，创建于 `2026-12-20`）
+- **提交 PR**：[quercus-engine PR #76](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/76)（✅ 已合并于 `2026-12-26` UTC / 北京时间 `2026-12-26 16:13`，merge commit `1e92c6648`）
 - **改动规模**：`3 files changed, +337 / -4`
 - **提交 Commit**：
   - `e1473224d` `fix(codec,task): skip AV_DISPOSITION_ATTACHED_PIC streams in probe and propagate video stream index in render`

@@ -1,0 +1,1220 @@
+From dd1641e5f5ce3181aff33d2b3e8aeede1e16c3d5 Mon Sep 17 00:00:00 2001
+From: liangshengsheng12333
+ <337343742+liangshengsheng12333@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 16:57:21 +0800
+Subject: [PATCH 1/4] Fix AI endpoint/history guard, AI context layout,
+ off-grid copy, and reversed precision edit
+
+Port companion fixes onto release/v0.6: enforce the 16 KiB AssistantHistory key limit in Assistant.ResolveEndpoint and 64 KiB serialized file cap in AiSettingsStore.Save, guard ShowChatHistory and RestoreLatestAsync against history exceptions, keep AI mode toggles fixed outside the scrollable context options list with visibility-aware height updates, restore integral-frame validation for clipboard copy/duplicate/nest without restricting fractional drag moves, and align PrecisionEdit reversed tail-trim and ripple-head ordering with Quercus media_in_for_range.
+---
+ dotnet/Oak.Application/AiSettings.cs          |   7 +-
+ dotnet/Oak.Application/Assistant.cs           |   6 +-
+ dotnet/Oak.Application/AssistantHistory.cs    |   2 +-
+ dotnet/Oak.Editor/AssistantPanel.cs           |  72 ++++++----
+ dotnet/Oak.Editor/AssistantSessions.cs        | 130 ++++++++++--------
+ dotnet/Oak.Editor/WorkspaceChecks.cs          |  25 ++++
+ dotnet/Oak.UnitTests/AiSettingsTests.cs       |  44 ++++++
+ dotnet/Oak.UnitTests/AssistantHistoryTests.cs |  16 +++
+ dotnet/Oak.UnitTests/MoveTests.cs             |  37 +++++
+ dotnet/Quercus.NET/MenuEdits.cs               |  19 ++-
+ dotnet/Quercus.NET/PrecisionEdit.cs           |  20 ++-
+ 11 files changed, 283 insertions(+), 95 deletions(-)
+
+diff --git a/dotnet/Oak.Application/AiSettings.cs b/dotnet/Oak.Application/AiSettings.cs
+index 49b153030..611fd289b 100644
+--- a/dotnet/Oak.Application/AiSettings.cs
++++ b/dotnet/Oak.Application/AiSettings.cs
+@@ -67,6 +67,7 @@ public static AiSettings FromEnvironment(Func<string, string?> setting)
+ public static class AiSettingsStore
+ {
+     public const string FileName = "ai-settings.json";
++    private const int MaxFileBytes = 65536;
+     public static string DefaultFile => Path.Combine(OakPaths.Current.Config, FileName);
+ 
+     public static AiSettings Read(string file)
+@@ -74,7 +75,7 @@ public static AiSettings Read(string file)
+         try
+         {
+             using var stream = File.OpenRead(file);
+-            if (stream.Length > 65536) throw new InvalidDataException("AI settings too large");
++            if (stream.Length > MaxFileBytes) throw new InvalidDataException("AI settings too large");
+             if (JsonNode.Parse(stream) is not JsonObject json || ((int?)json["version"] ?? 1) != 1)
+                 throw new InvalidDataException("Invalid AI settings");
+             var settings = new AiSettings((string?)json["baseUrl"] ?? "", (string?)json["model"],
+@@ -135,6 +136,8 @@ public static void Save(string file, AiSettings settings)
+             ["apiKey"] = key,
+             ["apiKeyEndpoint"] = key.Length == 0 ? "" : endpoint.AbsoluteUri
+         }.ToJsonString();
++        byte[] bytes = Encoding.UTF8.GetBytes(json);
++        if (bytes.Length > MaxFileBytes) throw new ArgumentException("OAK_AI_BASE_URL");
+         string temporary = Path.Combine(Path.GetDirectoryName(target)!, $".{Path.GetFileName(target)}.{Guid.NewGuid():N}.tmp");
+         try
+         {
+@@ -146,7 +149,7 @@ public static void Save(string file, AiSettings settings)
+             if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+             using (var stream = new FileStream(temporary, options))
+             {
+-                stream.Write(Encoding.UTF8.GetBytes(json));
++                stream.Write(bytes);
+                 stream.Flush(flushToDisk: true);
+             }
+             File.Move(temporary, target, true);
+diff --git a/dotnet/Oak.Application/Assistant.cs b/dotnet/Oak.Application/Assistant.cs
+index 2175ba0b4..b28b339e8 100644
+--- a/dotnet/Oak.Application/Assistant.cs
++++ b/dotnet/Oak.Application/Assistant.cs
+@@ -30,7 +30,11 @@ public static Uri ResolveEndpoint(string? configured)
+             uri.Query != "" || uri.Fragment != "" ||
+             !(uri.Scheme == "https" || uri.Scheme == "http" && uri.IsLoopback))
+             throw new ArgumentException("OAK_AI_BASE_URL");
+-        return new Uri(url.EndsWith(ChatCompletions, StringComparison.Ordinal) ? url : url + ChatCompletions);
++        string target = url.EndsWith(ChatCompletions, StringComparison.Ordinal) ? url : url + ChatCompletions;
++        if (!Uri.TryCreate(target, UriKind.Absolute, out var endpoint) ||
++            Encoding.UTF8.GetByteCount(endpoint.AbsoluteUri) > AssistantHistory.MaxKeyBytes)
++            throw new ArgumentException("OAK_AI_BASE_URL");
++        return endpoint;
+     }
+ 
+     public static Uri ResolveModelsEndpoint(string? configured)
+diff --git a/dotnet/Oak.Application/AssistantHistory.cs b/dotnet/Oak.Application/AssistantHistory.cs
+index 095acd578..0662be8c6 100644
+--- a/dotnet/Oak.Application/AssistantHistory.cs
++++ b/dotnet/Oak.Application/AssistantHistory.cs
+@@ -20,7 +20,7 @@ public sealed class AssistantHistory(string root, string projectKey, string endp
+ {
+     private const int MaxTextBytes = 1024 * 1024;
+     private const int MaxToolBytes = 4096;
+-    private const int MaxKeyBytes = 16384;
++    internal const int MaxKeyBytes = 16384;
+     private const int MaxIdBytes = 256;
+     private const int MaxTurns = 10000;
+     private const int MaxFileBytes = 64 * 1024 * 1024;
+diff --git a/dotnet/Oak.Editor/AssistantPanel.cs b/dotnet/Oak.Editor/AssistantPanel.cs
+index 799d16dba..2ee26061b 100644
+--- a/dotnet/Oak.Editor/AssistantPanel.cs
++++ b/dotnet/Oak.Editor/AssistantPanel.cs
+@@ -326,6 +326,12 @@ private Control BuildAssistant()
+                 new TextBlock { Text = Labels.Translate("ui.AssistantPanel.selections_are_saved_per_endpoint_frames", "Selections are saved per endpoint. Frames require a vision model."), TextWrapping = TextWrapping.Wrap,
+                     Foreground = assistantMutedBrush, FontSize = 11 } }
+         };
++        var contextOptionsScroll = new ScrollViewer
++        {
++            Content = contextOptions, IsVisible = false, MaxHeight = 160,
++            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
++            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
++        };
+         contextToggle = new ToggleButton
+         {
+             IsChecked = false, FontSize = 11, Foreground = assistantMutedBrush,
+@@ -333,12 +339,6 @@ private Control BuildAssistant()
+             Padding = new Thickness(0, 3), HorizontalContentAlignment = HorizontalAlignment.Left,
+             HorizontalAlignment = HorizontalAlignment.Stretch
+         };
+-        contextToggle.IsCheckedChanged += (_, _) =>
+-        {
+-            bool open = contextToggle.IsChecked == true;
+-            contextOptions.IsVisible = open;
+-            UpdateAssistantContextSummary();
+-        };
+         shareProject.IsCheckedChanged += (_, _) =>
+         {
+             allowEdit.IsEnabled = shareProject.IsChecked == true && autoEdit.IsChecked != true && assistantCancel == null;
+@@ -366,25 +366,13 @@ private Control BuildAssistant()
+         RefreshGenerationDestination();
+         assistantYolo.Margin = new Thickness(14, 0, 0, 0);
+         assistantYolo.VerticalAlignment = VerticalAlignment.Center;
+-        // Wrap on narrow panels so both modes share one compact row when width allows.
++        // Keep compact controls fixed above the scrollable options list so expanding
++        // context options never clips or scrolls the mode toggles out of view.
+         var modeToggles = new WrapPanel { Children = { autoEdit, assistantYolo } };
+-        var contextBody = new StackPanel
++        var context = new StackPanel
+         {
+             Spacing = 5, Margin = new Thickness(12, 7, 12, 0),
+-            Children = { modeToggles, generationDestination, contextToggle, contextOptions }
+-        };
+-
+-        // Bound the entire settings area, including wrapping labels on narrow docks.
+-        var context = new ScrollViewer
+-        {
+-            Content = contextBody, MaxHeight = 180,
+-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+-        };
+-        contextToggle.IsCheckedChanged += (_, _) =>
+-        {
+-            if (contextToggle.IsChecked != true) context.Offset = default;
+-            else Dispatcher.UIThread.Post(() => shareFrame.BringIntoView(), DispatcherPriority.Loaded);
++            Children = { modeToggles, generationDestination, contextToggle, contextOptionsScroll }
+         };
+ 
+         question.AddHandler(InputElement.KeyDownEvent, OnAssistantQuestionKeyDown, RoutingStrategies.Tunnel);
+@@ -424,8 +412,44 @@ private Control BuildAssistant()
+             Background = assistantPanelBrush,
+             RowDefinitions = new RowDefinitions("Auto,Auto,Auto,*,Auto,Auto,Auto")
+         };
+-        layout.SizeChanged += (_, e) =>
+-            context.MaxHeight = Math.Clamp(e.NewSize.Height * 0.30, 50, 260);
++        static double RowHeight(Control control) =>
++            control.IsVisible ? control.Bounds.Height + control.Margin.Top + control.Margin.Bottom : 0;
++        void UpdateContextOptionsMaxHeight()
++        {
++            double height = layout.Bounds.Height;
++            if (height <= 0 || composer.Bounds.Height <= 0) return;
++            double fixedHeight = RowHeight(header) + RowHeight(assistantStrip) + RowHeight(modelBar) +
++                RowHeight(suggestionCard) + RowHeight(composer) +
++                context.Margin.Top + context.Margin.Bottom +
++                RowHeight(modeToggles) + RowHeight(generationDestination) + RowHeight(contextToggle) +
++                context.Spacing * 3;
++            double available = Math.Max(0, height - fixedHeight);
++            double maxHeight = available > 0 ? Math.Clamp(available * 0.65, Math.Min(available, 40), 260) : 0;
++            if (Math.Abs(contextOptionsScroll.MaxHeight - maxHeight) > 0.5)
++                contextOptionsScroll.MaxHeight = maxHeight;
++        }
++        void ScheduleContextOptionsMaxHeight() =>
++            Dispatcher.UIThread.Post(UpdateContextOptionsMaxHeight, DispatcherPriority.Loaded);
++        layout.SizeChanged += (_, _) => UpdateContextOptionsMaxHeight();
++        header.SizeChanged += (_, _) => UpdateContextOptionsMaxHeight();
++        modelBar.SizeChanged += (_, _) => UpdateContextOptionsMaxHeight();
++        assistantStrip.SizeChanged += (_, _) => UpdateContextOptionsMaxHeight();
++        assistantStrip.PropertyChanged += (_, e) => { if (e.Property == Visual.IsVisibleProperty) ScheduleContextOptionsMaxHeight(); };
++        suggestionCard.SizeChanged += (_, _) => UpdateContextOptionsMaxHeight();
++        suggestionCard.PropertyChanged += (_, e) => { if (e.Property == Visual.IsVisibleProperty) ScheduleContextOptionsMaxHeight(); };
++        modeToggles.SizeChanged += (_, _) => UpdateContextOptionsMaxHeight();
++        generationDestination.SizeChanged += (_, _) => UpdateContextOptionsMaxHeight();
++        contextToggle.SizeChanged += (_, _) => UpdateContextOptionsMaxHeight();
++        composer.SizeChanged += (_, _) => UpdateContextOptionsMaxHeight();
++        contextToggle.IsCheckedChanged += (_, _) =>
++        {
++            bool open = contextToggle.IsChecked == true;
++            contextOptions.IsVisible = open;
++            contextOptionsScroll.IsVisible = open;
++            if (open) UpdateContextOptionsMaxHeight();
++            else contextOptionsScroll.Offset = default;
++            UpdateAssistantContextSummary();
++        };
+         layout.Children.Add(header);
+         Grid.SetRow(assistantStrip, 1);
+         layout.Children.Add(assistantStrip);
+diff --git a/dotnet/Oak.Editor/AssistantSessions.cs b/dotnet/Oak.Editor/AssistantSessions.cs
+index c2275ef01..c84dfc6bb 100644
+--- a/dotnet/Oak.Editor/AssistantSessions.cs
++++ b/dotnet/Oak.Editor/AssistantSessions.cs
+@@ -67,14 +67,19 @@ private async Task RestoreLatestAsync()
+     {
+         if (assistantPanel == null || assistantDisplayedEndpoint == null || document == null ||
+             assistantCancel != null || windowClosed) return;
+-        var scope = ChatScope();
+-        if (activeChat != null && chatScope != scope) ClearAssistantChat();
+-        if (activeChat != null || conversation.Children.Count != 0 || newChatScope == scope) return;
+-        long generation = assistantRunGeneration;
+-        var latest = await Task.Run(() => ChatStore(scope).List().FirstOrDefault());
+-        if (latest != null && !windowClosed && assistantRunGeneration == generation &&
+-            assistantCancel == null && scope == ChatScope() && conversation.Children.Count == 0)
+-            RestoreChat(latest);
++        try
++        {
++            var scope = ChatScope();
++            if (activeChat != null && chatScope != scope) ClearAssistantChat();
++            if (activeChat != null || conversation.Children.Count != 0 || newChatScope == scope) return;
++            long generation = assistantRunGeneration;
++            var latest = await Task.Run(() => ChatStore(scope).List().FirstOrDefault());
++            if (latest != null && !windowClosed && assistantRunGeneration == generation &&
++                assistantCancel == null && scope == ChatScope() && conversation.Children.Count == 0)
++                RestoreChat(latest);
++        }
++        catch (Exception error) when (error is ArgumentException or IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException)
++        { }
+     }
+ 
+     private void RestoreChat(AssistantThread thread)
+@@ -100,64 +105,71 @@ private void RestoreChat(AssistantThread thread)
+ 
+     private async void ShowChatHistory()
+     {
+-        if (assistantCancel != null || assistantDisplayedEndpoint == null) return;
+-        var scope = ChatScope();
+-        var store = ChatStore(scope);
+-        var dialog = new Window { Title = Labels.Translate("ui.AssistantSessions.chat_history", "Chat history"), Width = 510, Height = 450,
+-            WindowStartupLocation = WindowStartupLocation.CenterOwner };
+-        var list = new StackPanel { Spacing = 8 };
+-        var note = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12),
+-            Text = Labels.Translate("ui.AssistantSessions.local_chats_for_this_project_and", "Local chats for this project and service. Open a chat to continue.") };
+-        DockPanel.SetDock(note, Dock.Top);
+-        dialog.Content = new DockPanel { Margin = new Thickness(16),
+-            Children = { note, new ScrollViewer { Content = list } } };
+-        void Populate()
++        if (windowClosed || assistantCancel != null || assistantDisplayedEndpoint == null) return;
++        try
+         {
+-            list.Children.Clear();
+-            foreach (var thread in store.List())
++            var scope = ChatScope();
++            var store = ChatStore(scope);
++            var dialog = new Window { Title = Labels.Translate("ui.AssistantSessions.chat_history", "Chat history"), Width = 510, Height = 450,
++                WindowStartupLocation = WindowStartupLocation.CenterOwner };
++            var list = new StackPanel { Spacing = 8 };
++            var note = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12),
++                Text = Labels.Translate("ui.AssistantSessions.local_chats_for_this_project_and", "Local chats for this project and service. Open a chat to continue.") };
++            DockPanel.SetDock(note, Dock.Top);
++            dialog.Content = new DockPanel { Margin = new Thickness(16),
++                Children = { note, new ScrollViewer { Content = list } } };
++            void Populate()
+             {
+-                var open = ActionButton(thread.Title, () =>
+-                {
+-                    dialog.Close();
+-                    if (scope == ChatScope() && assistantCancel == null) RestoreChat(thread);
+-                });
+-                open.HorizontalAlignment = HorizontalAlignment.Stretch;
+-                open.HorizontalContentAlignment = HorizontalAlignment.Left;
+-                open.Content = new StackPanel { Children =
++                list.Children.Clear();
++                foreach (var thread in store.List())
+                 {
+-                    new TextBlock { Text = thread.Title.Replace('\n',' '), MaxLines = 1, TextTrimming = TextTrimming.CharacterEllipsis },
+-                    new TextBlock { Text = $"{thread.Updated.LocalDateTime:g}  ·  {thread.Turns.Length} " + Labels.Translate("ui.AssistantSessions.turns", "turns"), FontSize = 11 }
+-                } };
+-                var rename = ActionButton(Labels.Translate("ui.AssistantSessions.rename", "Rename"), () =>
+-                {
+-                    dialog.Close();
+-                    AskValue(Labels.Translate("ui.AssistantSessions.chat_title", "Chat title"), thread.Title, title =>
++                    var open = ActionButton(thread.Title, () =>
+                     {
+-                        var renamed = store.Rename(thread.Id, title);
+-                        if (activeChat?.Id == thread.Id) activeChat = renamed;
++                        dialog.Close();
++                        if (scope == ChatScope() && assistantCancel == null) RestoreChat(thread);
+                     });
+-                });
+-                DockPanel.SetDock(rename, Dock.Right);
+-                bool armed = false;
+-                var remove = new Button { Content = Labels.Translate("ui.AssistantSessions.delete", "Delete") };
+-                remove.Click += (_, _) =>
+-                {
+-                    if (!armed) { armed = true; remove.Content = Labels.Translate("ui.AssistantSessions.confirm", "Confirm"); return; }
+-                    try
++                    open.HorizontalAlignment = HorizontalAlignment.Stretch;
++                    open.HorizontalContentAlignment = HorizontalAlignment.Left;
++                    open.Content = new StackPanel { Children =
+                     {
+-                        store.Delete(thread.Id);
+-                        if (activeChat?.Id == thread.Id) ClearAssistantChat();
+-                        Populate();
+-                    }
+-                    catch (IOException) { note.Text = Labels.Translate("ui.AssistantSessions.delete_failed", "Delete failed"); }
+-                    catch (UnauthorizedAccessException) { note.Text = Labels.Translate("ui.AssistantSessions.permission_denied", "Permission denied"); }
+-                };
+-                DockPanel.SetDock(remove, Dock.Right);
+-                list.Children.Add(new DockPanel { Children = { remove, rename, open } });
++                        new TextBlock { Text = thread.Title.Replace('\n',' '), MaxLines = 1, TextTrimming = TextTrimming.CharacterEllipsis },
++                        new TextBlock { Text = $"{thread.Updated.LocalDateTime:g}  ·  {thread.Turns.Length} " + Labels.Translate("ui.AssistantSessions.turns", "turns"), FontSize = 11 }
++                    } };
++                    var rename = ActionButton(Labels.Translate("ui.AssistantSessions.rename", "Rename"), () =>
++                    {
++                        dialog.Close();
++                        AskValue(Labels.Translate("ui.AssistantSessions.chat_title", "Chat title"), thread.Title, title =>
++                        {
++                            var renamed = store.Rename(thread.Id, title);
++                            if (activeChat?.Id == thread.Id) activeChat = renamed;
++                        });
++                    });
++                    DockPanel.SetDock(rename, Dock.Right);
++                    bool armed = false;
++                    var remove = new Button { Content = Labels.Translate("ui.AssistantSessions.delete", "Delete") };
++                    remove.Click += (_, _) =>
++                    {
++                        if (!armed) { armed = true; remove.Content = Labels.Translate("ui.AssistantSessions.confirm", "Confirm"); return; }
++                        try
++                        {
++                            store.Delete(thread.Id);
++                            if (activeChat?.Id == thread.Id) ClearAssistantChat();
++                            Populate();
++                        }
++                        catch (IOException) { note.Text = Labels.Translate("ui.AssistantSessions.delete_failed", "Delete failed"); }
++                        catch (UnauthorizedAccessException) { note.Text = Labels.Translate("ui.AssistantSessions.permission_denied", "Permission denied"); }
++                    };
++                    DockPanel.SetDock(remove, Dock.Right);
++                    list.Children.Add(new DockPanel { Children = { remove, rename, open } });
++                }
++                if (list.Children.Count == 0) list.Children.Add(new TextBlock { Text = Labels.Translate("ui.AssistantSessions.no_saved_chats", "No saved chats") });
+             }
+-            if (list.Children.Count == 0) list.Children.Add(new TextBlock { Text = Labels.Translate("ui.AssistantSessions.no_saved_chats", "No saved chats") });
++            Populate();
++            await dialog.ShowDialog(this);
++        }
++        catch (Exception error) when (error is ArgumentException or IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException)
++        {
++            status.Text = error.Message;
+         }
+-        Populate();
+-        await dialog.ShowDialog(this);
+     }
+ }
+diff --git a/dotnet/Oak.Editor/WorkspaceChecks.cs b/dotnet/Oak.Editor/WorkspaceChecks.cs
+index 8c27537c6..1a2f383e5 100644
+--- a/dotnet/Oak.Editor/WorkspaceChecks.cs
++++ b/dotnet/Oak.Editor/WorkspaceChecks.cs
+@@ -4851,6 +4851,21 @@ await WaitAssistantScroll(() => conversationScroll.IsEffectivelyVisible &&
+         contextToggle.IsChecked = true;
+         await WaitAssistantScroll(() => contextOptions.IsEffectivelyVisible &&
+             conversationScroll.Viewport.Height > 0 && conversationScroll.Viewport.Height <= foldedHeight, "context expansion");
++        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
++        UpdateLayout();
++        var aiPanel = assistantPanel ?? throw new Exception("Missing assistant panel");
++        var optionsScroll = contextOptions.GetVisualAncestors()
++            .TakeWhile(v => !ReferenceEquals(v, aiPanel)).OfType<ScrollViewer>().FirstOrDefault()
++            ?? throw new Exception("Missing assistant context scroll");
++        if (autoEdit.GetVisualAncestors().TakeWhile(v => !ReferenceEquals(v, aiPanel)).OfType<ScrollViewer>().Any() ||
++            optionsScroll.Offset.Y > 0.5 ||
++            shareFrame.Bounds.Height <= 0 || optionsScroll.Viewport.Height < shareFrame.Bounds.Height - 1)
++            throw new Exception($"Assistant context scroll: offset={optionsScroll.Offset} viewport={optionsScroll.Viewport} frame={shareFrame.Bounds}");
++        var autoOrigin = autoEdit.TranslatePoint(default, aiPanel);
++        var composerOrigin = question.TranslatePoint(default, aiPanel);
++        if (autoOrigin == null || autoOrigin.Value.Y < -0.5 ||
++            composerOrigin == null || composerOrigin.Value.Y + question.Bounds.Height > aiPanel.Bounds.Height + 0.5)
++            throw new Exception($"Assistant context bounds: auto={autoOrigin} composer={composerOrigin} panel={aiPanel.Bounds}");
+         contextToggle.IsChecked = false;
+         await WaitAssistantScroll(() => !contextOptions.IsEffectivelyVisible &&
+             conversationScroll.Viewport.Height >= foldedHeight - 1, "context collapse");
+@@ -4885,6 +4900,16 @@ await WaitAssistantScroll(() => conversationScroll.Extent.Height > extentBefore
+         UpdateLayout();
+         if (conversation.Children.Count != 0 || conversationScroll.IsVisible || !assistantEmpty.IsVisible)
+             throw new Exception("Assistant scroll cleanup");
++        contextToggle.IsChecked = true;
++        await WaitAssistantScroll(() => contextOptions.IsEffectivelyVisible &&
++            assistantEmptyScroll.Viewport.Height > 0 &&
++            optionsScroll.Viewport.Height >= shareFrame.Bounds.Height - 1, "empty context expansion");
++        if (autoEdit.TranslatePoint(default, aiPanel) is not { Y: >= -0.5 } ||
++            question.TranslatePoint(default, aiPanel) is not { } emptyComposer ||
++            emptyComposer.Y + question.Bounds.Height > aiPanel.Bounds.Height + 0.5)
++            throw new Exception($"Assistant empty context bounds: panel={aiPanel.Bounds}");
++        contextToggle.IsChecked = false;
++        await WaitAssistantScroll(() => !contextOptions.IsEffectivelyVisible, "empty context collapse");
+         Console.WriteLine("ASSISTANT_SCROLL_OK");
+         // YOLO warns before arming, auto-confirms once access without persisting it,
+         // and auto-applies edit suggestions as undoable changes.
+diff --git a/dotnet/Oak.UnitTests/AiSettingsTests.cs b/dotnet/Oak.UnitTests/AiSettingsTests.cs
+index 9fa75c345..30e9fafa7 100644
+--- a/dotnet/Oak.UnitTests/AiSettingsTests.cs
++++ b/dotnet/Oak.UnitTests/AiSettingsTests.cs
+@@ -1,5 +1,6 @@
+ using Oak.Application;
+ using System.Net;
++using System.Text;
+ using System.Text.Json;
+ using Xunit;
+ 
+@@ -169,4 +170,47 @@ public void BatchLimitsSurviveRestart()
+         Assert.Equal(65, restored.FrameLimit);
+         Assert.Equal(42, restored.ToolLimit);
+     }
++
++    [Fact]
++    public void EnforcesAssistantHistoryKeyLimitOnResolvedEndpoints()
++    {
++        const string prefix = "https://example.invalid/";
++        const string suffix = "/chat/completions";
++        int maxBaseLength = AssistantHistory.MaxKeyBytes - prefix.Length - suffix.Length;
++        string atLimit = prefix + new string('a', maxBaseLength);
++        string overLimit = atLimit + "a";
++        string overLimitFull = overLimit + suffix;
++        string overLimitPercentEncoded = prefix + new string('é', 2724);
++        string overUriLimit = prefix + new string('a', 65486);
++        string escapedOverFileLimit = prefix + new string('&', 11000);
++
++        var resolved = Assistant.ResolveEndpoint(atLimit);
++        Assert.Equal(AssistantHistory.MaxKeyBytes, Encoding.UTF8.GetByteCount(resolved.AbsoluteUri));
++        Assert.EndsWith("/models", Assistant.ResolveModelsEndpoint(atLimit).AbsoluteUri, StringComparison.Ordinal);
++
++        var settings = new AiSettings(atLimit, "manual-model", "saved-secret", resolved.AbsoluteUri);
++        AiSettingsStore.Save(File, settings);
++        var loaded = AiSettingsStore.Read(File);
++        Assert.Equal(resolved.AbsoluteUri, loaded.Endpoint.AbsoluteUri);
++        Assert.Empty(new AssistantHistory(Path.Combine(root, "history"), "project", loaded.Endpoint.AbsoluteUri).List());
++
++        foreach (string invalid in new[] { overLimit, overLimitFull, overLimitPercentEncoded, overUriLimit })
++        {
++            var error = Assert.Throws<ArgumentException>(() => Assistant.ResolveEndpoint(invalid));
++            Assert.Equal("OAK_AI_BASE_URL", error.Message);
++            Assert.Throws<ArgumentException>(() => Assistant.ResolveModelsEndpoint(invalid));
++        }
++
++        string blockedFile = Path.Combine(root, "blocked-ai-settings.json");
++        Assert.Throws<ArgumentException>(() => AiSettingsStore.Save(blockedFile, new AiSettings(overLimit, "manual-model")));
++        Assert.False(System.IO.File.Exists(blockedFile));
++        Assert.Throws<ArgumentException>(() => AiSettingsStore.Save(blockedFile, new AiSettings(escapedOverFileLimit, "manual-model")));
++        Assert.False(System.IO.File.Exists(blockedFile));
++
++        System.IO.File.WriteAllText(File, $$"""{"version":1,"baseUrl":"{{overLimit}}","model":"manual-model","apiKey":"secret","apiKeyEndpoint":"{{overLimitFull}}"}""");
++        var fallback = AiSettingsStore.Read(File);
++        Assert.Equal("", fallback.BaseUrl);
++        Assert.Equal(Assistant.DefaultModel, fallback.Model);
++        Assert.Empty(fallback.ApiKey);
++    }
+ }
+diff --git a/dotnet/Oak.UnitTests/AssistantHistoryTests.cs b/dotnet/Oak.UnitTests/AssistantHistoryTests.cs
+index 9ad853166..ce4693863 100644
+--- a/dotnet/Oak.UnitTests/AssistantHistoryTests.cs
++++ b/dotnet/Oak.UnitTests/AssistantHistoryTests.cs
+@@ -203,4 +203,20 @@ public void EnforcesUtf8ByteLimitsAndValidText()
+         Assert.Throws<ArgumentException>(() => history.Append(null, Turn("\ud800")));
+         Assert.Empty(history.List());
+     }
++
++    [Fact]
++    public void MatchesResolvedEndpointKeyLimit()
++    {
++        const string prefix = "https://example.invalid/";
++        const string suffix = "/chat/completions";
++        string atLimit = Assistant.ResolveEndpoint(prefix + new string('a', AssistantHistory.MaxKeyBytes - prefix.Length - suffix.Length)).AbsoluteUri;
++        Assert.Equal(AssistantHistory.MaxKeyBytes, System.Text.Encoding.UTF8.GetByteCount(atLimit));
++
++        var store = History("project", atLimit);
++        var saved = store.Append(null, Turn("hello", "world"));
++        Assert.Equal(saved.Id, Assert.Single(store.List()).Id);
++
++        Assert.Throws<ArgumentException>(() => History("project", new string('a', AssistantHistory.MaxKeyBytes + 1)));
++        Assert.Throws<ArgumentException>(() => History(new string('p', AssistantHistory.MaxKeyBytes + 1), atLimit));
++    }
+ }
+diff --git a/dotnet/Oak.UnitTests/MoveTests.cs b/dotnet/Oak.UnitTests/MoveTests.cs
+index a18f33915..16b6f4cdd 100644
+--- a/dotnet/Oak.UnitTests/MoveTests.cs
++++ b/dotnet/Oak.UnitTests/MoveTests.cs
+@@ -115,4 +115,41 @@ public void RejectInvalidGroupsAndSubframes()
+         foreach (var start in new Rational[] { default, new(-1, 30), new(1, 90) })
+             Assert.Throws<InvalidOperationException>(() => ClipMove.Spans([Track(start)], new(30, 1)));
+     }
++
++    [Fact]
++    public void IntegralSelectionRejectsOffGridClipsWhileAllowingOffGridNeighbours()
++    {
++        Rational rate = new(25, 1), boundary = new(241241, 30000);
++        TimelineTrack[] tracks =
++        [
++            new(10, TrackMedia.Video, 0,
++                [new(1, "on-grid", new(0, 1), new(2, 1), true),
++                 new(2, "off-grid-end", new(2, 1), boundary, true),
++                 new(3, "off-grid-start", boundary, new(10, 1), true)], false, false, false),
++            new(11, TrackMedia.Audio, 0,
++                [new(4, "subframe", new(1, 100), new(2, 100), true)], false, false, false),
++            new(12, TrackMedia.Video, 1,
++                [new(5, "locked", new(0, 1), new(1, 1), true)], true, false, false)
++        ];
++
++        // Moving still accepts fractional clips, while clipboard/duplicate/nest require integral bounds.
++        var moveIds = new HashSet<ulong> { 2, 3 };
++        var movePlan = new ClipMove(1, rate, ClipMove.MoveSpans(tracks, rate, moveIds), moveIds.ToArray(), tracks: tracks);
++        Assert.Equal(2, movePlan.Moving.Count);
++
++        Assert.Equal(new ulong[] { 1 }, EditorSession.IntegralSelection(tracks, rate, [1]));
++        foreach (ulong offGrid in new ulong[] { 2, 3, 4 })
++        {
++            var error = Assert.Throws<InvalidOperationException>(() => EditorSession.IntegralSelection(tracks, rate, [offGrid]));
++            Assert.Equal("Off-grid clip", error.Message);
++        }
++        var mixed = Assert.Throws<InvalidOperationException>(() => EditorSession.IntegralSelection(tracks, rate, [1, 2]));
++        Assert.Equal("Off-grid clip", mixed.Message);
++        var linkedOffGrid = EditorSession.ResolveSelection(tracks, [1], id => id == 1 ? [4] : []);
++        Assert.Throws<InvalidOperationException>(() => EditorSession.IntegralSelection(tracks, rate, linkedOffGrid));
++        var unlinkedOnGrid = EditorSession.ResolveSelection(tracks, [1], _ => []);
++        Assert.Equal(new ulong[] { 1 }, EditorSession.IntegralSelection(tracks, rate, unlinkedOnGrid));
++        Assert.Throws<InvalidOperationException>(() => EditorSession.IntegralSelection(tracks, rate, [5]));
++        Assert.Throws<InvalidOperationException>(() => EditorSession.IntegralSelection(tracks, rate, [99]));
++    }
+ }
+diff --git a/dotnet/Quercus.NET/MenuEdits.cs b/dotnet/Quercus.NET/MenuEdits.cs
+index ff45d17da..73c019417 100644
+--- a/dotnet/Quercus.NET/MenuEdits.cs
++++ b/dotnet/Quercus.NET/MenuEdits.cs
+@@ -9,12 +9,27 @@ private void ActivateSequence(ulong sequence)
+         if (CurrentSequence != sequence) SelectSequence(sequence);
+     }
+ 
++    internal static ulong[] IntegralSelection(IReadOnlyList<TimelineTrack> tracks, Rational rate, IEnumerable<ulong> selected)
++    {
++        var ids = selected.ToHashSet();
++        return new ClipMove(0, rate, ClipMove.Spans(tracks, rate, ids), ids, tracks: tracks)
++            .Moving.Select(span => span.Id).ToArray();
++    }
++
++    private ulong[] IntegralSelection(ulong sequence, IEnumerable<ulong> selection, bool followLinks)
++    {
++        var rate = VideoSequences().Single(s => s.Id == sequence).FrameRate;
++        var tracks = Tracks(sequence);
++        var ids = ResolveSelection(tracks, selection, followLinks ? LinkedBlocks : _ => []);
++        return IntegralSelection(tracks, rate, ids);
++    }
++
+     public void CopyTimeline(ulong sequence, ulong[] selection, bool followLinks = true)
+     {
+         ActivateSequence(sequence);
+         // Wire clipboard timestamps use frames. Reject non-integral bounds
+         // before Cut can remove the originals or a paste can shorten them.
+-        var ids = PlanMove(sequence, selection, followLinks).Moving.Select(span => span.Id).ToArray();
++        var ids = IntegralSelection(sequence, selection, followLinks);
+         var copy = new QuercusClipboardClip[ids.Length];
+         clipboard = [];
+         fixed (ulong* blocks = ids)
+@@ -99,7 +114,7 @@ public void ClipCommand(ulong sequence, ulong[] selection, EditOperation op, str
+             or EditOperation.DuplicateClips or EditOperation.AddDefaultTransition))
+             throw new ArgumentException(nameof(op));
+         if (op is EditOperation.DuplicateClips or EditOperation.NestClips)
+-            _ = PlanMove(sequence, ids);
++            _ = IntegralSelection(sequence, ids, followLinks: false);
+         var output = new ulong[ids.Length];
+         fixed (ulong* input = ids, result = output)
+             RunEdit(op, new() {
+diff --git a/dotnet/Quercus.NET/PrecisionEdit.cs b/dotnet/Quercus.NET/PrecisionEdit.cs
+index 5c951f005..4cacdd6fb 100644
+--- a/dotnet/Quercus.NET/PrecisionEdit.cs
++++ b/dotnet/Quercus.NET/PrecisionEdit.cs
+@@ -111,6 +111,10 @@ PrecisionTime MovedOffset(PrecisionSource source, long delta, bool slip)
+             if (source.Reversed) amount = slip ? -amount : Length(0, delta) + -amount;
+             return source.Offset + amount;
+         }
++        // Reversed clips anchor their start frame at media_in + length, so a
++        // tail resize shifts media_in opposite to the length change.
++        PrecisionTime TailOffset(PrecisionSource source, long delta) =>
++            source.Reversed ? source.Offset + -Length(0, delta) : source.Offset;
+         long MediaFrame(PrecisionTime time)
+         {
+             var frames = time * new PrecisionTime(rate.Numerator, rate.Denominator);
+@@ -161,8 +165,8 @@ void Check(ClipMove.Span b, long start, long end, PrecisionTime media)
+             {
+                 long end = head ? checked(b.End - delta) : checked(b.End + delta);
+                 var source = Source(b);
+-                var media = head && !source.Generated && !source.Still
+-                    ? MovedOffset(source, delta, slip: false) : source.Offset;
++                var media = source.Generated || source.Still ? source.Offset :
++                    head ? MovedOffset(source, delta, slip: false) : TailOffset(source, delta);
+                 Check(b, b.Start, end, media);
+                 foreach (var after in row.Skip(index + 1))
+                 {
+@@ -173,10 +177,14 @@ void Check(ClipMove.Span b, long start, long end, PrecisionTime media)
+                     if (following.Generated && !moving.Contains(after.Id))
+                         CheckTitleRange(rate, after.Start + shift, after.End + shift);
+                 }
+-                var list = new List<Action>();
++                var list = new List<Action>
++                {
++                    () => RunEdit(EditOperation.RippleTrimClip, new() { a = b.Id, new_frame = end }, "")
++                };
++                // Apply the final head offset after the tail shrink so reversed
++                // tail-trim compensation does not shift media_in a second time.
+                 if (head && !source.Generated && !source.Still)
+                     list.Add(() => RunEdit(EditOperation.SlipClip, new() { a = b.Id, new_frame = MediaFrame(media) }, ""));
+-                list.Add(() => RunEdit(EditOperation.RippleTrimClip, new() { a = b.Id, new_frame = end }, ""));
+                 edits = [.. list];
+                 Require(mutated.Add(b.Id));
+             }
+@@ -187,7 +195,7 @@ void Check(ClipMove.Span b, long start, long end, PrecisionTime media)
+                 var right = head ? b : row[index + 1];
+                 Require(left.End == right.Start && mutated.Add(left.Id) && mutated.Add(right.Id));
+                 long cut = checked(left.End + delta);
+-                Check(left, left.Start, cut, Source(left).Offset);
++                Check(left, left.Start, cut, TailOffset(Source(left), delta));
+                 Check(right, cut, right.End, MovedOffset(Source(right), delta, slip: false));
+                 affected.Add(left.Id);
+                 affected.Add(right.Id);
+@@ -204,7 +212,7 @@ void Check(ClipMove.Span b, long start, long end, PrecisionTime media)
+                 {
+                     var left = row[index - 1];
+                     Require(left.End == b.Start);
+-                    Check(left, left.Start, start, Source(left).Offset);
++                    Check(left, left.Start, start, TailOffset(Source(left), delta));
+                     affected.Add(left.Id);
+                 }
+                 if (index + 1 < row.Length)
+
+From ef0ec1dd4b8adc09b2725d0bb9d7e5f89b0731e4 Mon Sep 17 00:00:00 2001
+From: liangshengsheng12333
+ <337343742+liangshengsheng12333@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 16:58:29 +0800
+Subject: [PATCH 2/4] Fix Locate Media crash on local SQLite libraries and
+ unsaved copies
+
+Record RelocatePathPrefix edits through ProjectDocument.RecordChange so local SQLite library autosave queues a commit, classify storage persistence via MediaPaths.RelocationMode (PathMapping, LibraryCommit via SaveLive, SaveCopy via Save, or WorkingCopyOnly notice without throwing), and guard LocateMedia and its async click handler against re-entrancy and all exceptions with dialog-visible feedback.
+---
+ dotnet/Oak.Application/MediaPaths.cs      |  13 +++
+ dotnet/Oak.Application/ProjectDocument.cs |   4 +-
+ dotnet/Oak.Editor/ProjectSettings.cs      | 131 ++++++++++++++++++----
+ dotnet/Oak.UnitTests/MediaPathsTests.cs   |  34 ++++++
+ 4 files changed, 157 insertions(+), 25 deletions(-)
+
+diff --git a/dotnet/Oak.Application/MediaPaths.cs b/dotnet/Oak.Application/MediaPaths.cs
+index b0ccd9c03..7d2d016ff 100644
+--- a/dotnet/Oak.Application/MediaPaths.cs
++++ b/dotnet/Oak.Application/MediaPaths.cs
+@@ -14,6 +14,14 @@ internal void Validate()
+     }
+ }
+ 
++public enum MediaRelocationMode
++{
++    PathMapping,
++    LibraryCommit,
++    SaveCopy,
++    WorkingCopyOnly
++}
++
+ public static class MediaPaths
+ {
+     private static string MappingFile => Environment.GetEnvironmentVariable("OAK_PATH_MAPPINGS") ??
+@@ -67,6 +75,11 @@ public static string Remap(string path, string source, string target)
+         return Path.Combine(target, path[directory.Length..]);
+     }
+ 
++    public static MediaRelocationMode RelocationMode(bool hasWriterLease, bool remoteLibrary, string? savedPath) =>
++        hasWriterLease
++            ? (remoteLibrary ? MediaRelocationMode.PathMapping : MediaRelocationMode.LibraryCommit)
++            : (!string.IsNullOrWhiteSpace(savedPath) ? MediaRelocationMode.SaveCopy : MediaRelocationMode.WorkingCopyOnly);
++
+     public static string CommonRoot(IEnumerable<string> paths)
+     {
+         string? root = null;
+diff --git a/dotnet/Oak.Application/ProjectDocument.cs b/dotnet/Oak.Application/ProjectDocument.cs
+index c4027a393..cbaca578c 100644
+--- a/dotnet/Oak.Application/ProjectDocument.cs
++++ b/dotnet/Oak.Application/ProjectDocument.cs
+@@ -92,9 +92,9 @@ public Task ExportAsync(ulong id, string path, ExportPreset preset, IProgress<do
+     public IReadOnlyList<Footage> Sources => session.MediaItems();
+     public void RelocatePathPrefix(string source, string target)
+     {
++        EnsureChangeAllowed();
+         session.RelocatePathPrefix(source, target);
+-        dirty = true;
+-        journal.Invalidate();
++        RecordChange();
+     }
+     public (int Width, int Height)? StillExtent(ulong clip) => session.StillExtent(clip);
+     public IReadOnlyList<TimelineTrack> Tracks(ulong sequence) => session.Tracks(sequence);
+diff --git a/dotnet/Oak.Editor/ProjectSettings.cs b/dotnet/Oak.Editor/ProjectSettings.cs
+index b8786067d..043b3dee1 100644
+--- a/dotnet/Oak.Editor/ProjectSettings.cs
++++ b/dotnet/Oak.Editor/ProjectSettings.cs
+@@ -66,7 +66,6 @@ string SourceLabel(Footage source)
+         settings.Detail(Labels.Translate("ui.ProjectSettings.sources_with_audio", "Sources with audio"), sources.Count(source => source.HasAudio).ToString());
+         var locate = new Button { Content = Labels.Translate("ui.ProjectSettings.locate_media", "Locate media…") };
+         settings.Children.Add(locate);
+-        locate.Click += async (_, _) => await LocateMedia();
+         var sourceList = sources.ToList();
+         var sourceItems = new List<string> { Labels.Translate("ui.ProjectSettings.select_a_source", "Select a source…") };
+         sourceItems.AddRange(sourceList.Select(SourceLabel));
+@@ -77,11 +76,36 @@ string SourceLabel(Footage source)
+             HorizontalAlignment = HorizontalAlignment.Stretch
+         };
+         var sourceDetails = new PropertyDetails();
+-        sourcePicker.SelectionChanged += (_, _) =>
++        void RefreshSourceDetails()
+         {
+             sourceDetails.Children.Clear();
+             int index = sourcePicker.SelectedIndex - 1;
+             if (index >= 0 && index < sourceList.Count) sourceDetails.AddSource(sourceList[index]);
++        }
++        sourcePicker.SelectionChanged += (_, _) => RefreshSourceDetails();
++        locate.Click += async (_, _) =>
++        {
++            if (!locate.IsEnabled) return;
++            locate.IsEnabled = false;
++            try
++            {
++                await LocateMedia(dialog, error, () =>
++                {
++                    int selectedIndex = sourcePicker.SelectedIndex;
++                    sourceList = document.Sources.ToList();
++                    sourceItems = [Labels.Translate("ui.ProjectSettings.select_a_source", "Select a source…"),
++                        .. sourceList.Select(SourceLabel)];
++                    sourcePicker.ItemsSource = sourceItems;
++                    sourcePicker.SelectedIndex = selectedIndex > 0 && selectedIndex < sourceItems.Count ? selectedIndex : 0;
++                    RefreshSourceDetails();
++                });
++            }
++            catch (Exception ex)
++            {
++                error.Text = ex.Message;
++                status.Text = ex.Message;
++            }
++            finally { locate.IsEnabled = true; }
+         };
+         settings.Children.Add(sourcePicker);
+         settings.Children.Add(sourceDetails);
+@@ -192,34 +216,95 @@ private static void ApplyPathMappings()
+         EditorSession.SetPathMappings(JsonSerializer.Serialize(MediaPaths.Load(), MediaPathJson.Default.MediaPathMappingArray));
+     }
+ 
+-    private async Task LocateMedia()
++    private async Task LocateMedia(Window owner, TextBlock feedback, Action refreshSources)
+     {
+-        var sources = document.Sources;
+-        string source = MediaPaths.CommonRoot(sources.Select(source => source.Path));
+-        if (source.Length == 0)
++        if (windowClosed || document == null) return;
++        bool relocated = false;
++        try
+         {
+-            status.Text = Labels.Translate("ui.ProjectSettings.no_media_to_locate", "There are no media files to locate.");
+-            return;
++            var sources = document.Sources;
++            string source = MediaPaths.CommonRoot(sources.Select(item => item.Path));
++            if (source.Length == 0)
++            {
++                string message = Labels.Translate("ui.ProjectSettings.no_media_to_locate", "There are no media files to locate.");
++                feedback.Text = message;
++                status.Text = message;
++                return;
++            }
++            using var folder = (await owner.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
++            {
++                Title = Labels.Translate("ui.ProjectSettings.locate_media", "Locate media…")
++            })).FirstOrDefault();
++            if (folder == null || windowClosed || document == null) return;
++            string target = folder.TryGetLocalPath() ?? throw new IOException(Labels.LocalOnly);
++            var mode = MediaPaths.RelocationMode(HasWriterLease, targetLibrary?.Remote == true, document.SavedPath);
++            if (mode == MediaRelocationMode.PathMapping)
++            {
++                MediaPaths.Add(new MediaPathMapping(source, target));
++                ApplyPathMappings();
++                feedback.Text = "";
++                relocated = true;
++            }
++            else
++            {
++                if (EditorSession.OpenFxEnabled)
++                {
++                    transport.Stop();
++                    await DrainPreview();
++                    if (windowClosed || document == null) return;
++                }
++                mode = MediaPaths.RelocationMode(HasWriterLease, targetLibrary?.Remote == true, document.SavedPath);
++                if (mode == MediaRelocationMode.PathMapping)
++                {
++                    MediaPaths.Add(new MediaPathMapping(source, target));
++                    ApplyPathMappings();
++                    feedback.Text = "";
++                    relocated = true;
++                }
++                else
++                {
++                    document.RelocatePathPrefix(source, target);
++                    relocated = true;
++                    if (mode == MediaRelocationMode.LibraryCommit)
++                    {
++                        bool saved = await SaveLive();
++                        if (windowClosed || document == null) return;
++                        feedback.Text = saved ? "" : status.Text ?? "";
++                    }
++                    else if (mode == MediaRelocationMode.SaveCopy)
++                    {
++                        document.Save();
++                        feedback.Text = "";
++                    }
++                    else
++                    {
++                        string notice = Labels.Translate("ui.ProjectSettings.media_located_save_copy",
++                            "Media paths updated. Save a copy to keep changes.");
++                        feedback.Text = notice;
++                        status.Text = notice;
++                    }
++                }
++            }
+         }
+-        var folder = (await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
++        catch (OperationCanceledException)
+         {
+-            Title = Labels.Translate("ui.ProjectSettings.locate_media", "Locate media…")
+-        })).FirstOrDefault();
+-        if (folder == null) return;
+-        string target = folder.TryGetLocalPath() ?? throw new IOException(Labels.LocalOnly);
+-        bool remote = HasWriterLease && targetLibrary is { Remote: true };
+-        if (remote)
++            feedback.Text = Labels.Cancelled;
++            status.Text = Labels.Cancelled;
++        }
++        catch (Exception ex)
+         {
+-            MediaPaths.Add(new MediaPathMapping(source, target));
+-            ApplyPathMappings();
++            feedback.Text = ex.Message;
++            status.Text = ex.Message;
+         }
+-        else
++        finally
+         {
+-            document.RelocatePathPrefix(source, target);
+-            document.Save();
++            if (relocated && !windowClosed && document != null)
++            {
++                refreshSources();
++                if (sourceViewer.Id != null) sourceViewer.Seek(sourceViewer.Position);
++                if (sequenceViewer.Id != null) sequenceViewer.Seek(sequenceViewer.Position);
++                Refresh();
++            }
+         }
+-        if (sourceViewer.Id != null) sourceViewer.Seek(sourceViewer.Position);
+-        if (sequenceViewer.Id != null) sequenceViewer.Seek(sequenceViewer.Position);
+-        Refresh();
+     }
+ }
+diff --git a/dotnet/Oak.UnitTests/MediaPathsTests.cs b/dotnet/Oak.UnitTests/MediaPathsTests.cs
+index 97c4ef940..662e3f5f4 100644
+--- a/dotnet/Oak.UnitTests/MediaPathsTests.cs
++++ b/dotnet/Oak.UnitTests/MediaPathsTests.cs
+@@ -52,4 +52,38 @@ public void CommonRootStopsAtDirectoryBoundaries()
+         ]));
+         Assert.Equal("", MediaPaths.CommonRoot([]));
+     }
++
++    [Fact]
++    public void RelocationModeMatchesStorageLifecycle()
++    {
++        string saved = Rooted("project.ove");
++        Assert.Equal(MediaRelocationMode.PathMapping, MediaPaths.RelocationMode(hasWriterLease: true, remoteLibrary: true, savedPath: null));
++        Assert.Equal(MediaRelocationMode.PathMapping, MediaPaths.RelocationMode(hasWriterLease: true, remoteLibrary: true, savedPath: saved));
++        Assert.Equal(MediaRelocationMode.LibraryCommit, MediaPaths.RelocationMode(hasWriterLease: true, remoteLibrary: false, savedPath: null));
++        Assert.Equal(MediaRelocationMode.SaveCopy, MediaPaths.RelocationMode(hasWriterLease: false, remoteLibrary: false, savedPath: saved));
++        Assert.Equal(MediaRelocationMode.SaveCopy, MediaPaths.RelocationMode(hasWriterLease: false, remoteLibrary: true, savedPath: saved));
++        Assert.Equal(MediaRelocationMode.WorkingCopyOnly, MediaPaths.RelocationMode(hasWriterLease: false, remoteLibrary: false, savedPath: null));
++        Assert.Equal(MediaRelocationMode.WorkingCopyOnly, MediaPaths.RelocationMode(hasWriterLease: false, remoteLibrary: false, savedPath: "   "));
++        Assert.Equal(MediaRelocationMode.WorkingCopyOnly, MediaPaths.RelocationMode(hasWriterLease: false, remoteLibrary: true, savedPath: null));
++    }
++
++    [Fact]
++    public void MappingValidationRejectsNonAbsolutePaths()
++    {
++        string directory = Directory.CreateTempSubdirectory().FullName;
++        string file = Path.Combine(directory, "mappings.json");
++        string? previous = Environment.GetEnvironmentVariable("OAK_PATH_MAPPINGS");
++        try
++        {
++            Environment.SetEnvironmentVariable("OAK_PATH_MAPPINGS", file);
++            Assert.Throws<ArgumentException>(() => MediaPaths.Add(new MediaPathMapping("relative/media", Rooted("local"))));
++            Assert.Throws<ArgumentException>(() => MediaPaths.Add(new MediaPathMapping(Rooted("media"), "relative/local")));
++            Assert.False(File.Exists(file));
++        }
++        finally
++        {
++            Environment.SetEnvironmentVariable("OAK_PATH_MAPPINGS", previous);
++            Directory.Delete(directory, true);
++        }
++    }
+ }
+
+From 18a1d8e4833a92e490249249918b737c61b2e1a9 Mon Sep 17 00:00:00 2001
+From: liangshengsheng12333
+ <337343742+liangshengsheng12333@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 17:00:13 +0800
+Subject: [PATCH 3/4] Exclude Windows PDBs and align Debian/openKylin CD
+ packaging
+
+Isolate Windows installer staging with mktemp -d and exclude debug symbol (.pdb) files from the NSIS payload. In tooling/package/build-deb.sh and .github/workflows/cd.yml, build and bundle libquercus_speech.so on openKylin from system libwhisper-dev/libggml-dev, strip native Rust/C++ binaries, merge dpkg-shlibdeps in one invocation alongside dlopen runtime dependencies, add Conflicts/Replaces: oak-editor-nativeaot, copyright, md5sums, Installed-Size, Homepage, and Maintainer email, install assets/app-icon.png, drop retired /usr/share/oak copies, and replace dead libggml-vulkan Recommends with libggml0-backend-vulkan.
+---
+ .github/workflows/cd.yml       | 40 +++++++++++++++++++
+ dotnet/package/windows/make.sh | 37 ++++++++++-------
+ tooling/package/build-deb.sh   | 73 +++++++++++++++++++++++++++-------
+ 3 files changed, 122 insertions(+), 28 deletions(-)
+
+diff --git a/.github/workflows/cd.yml b/.github/workflows/cd.yml
+index 470d9bb0a..6553e5bd9 100644
+--- a/.github/workflows/cd.yml
++++ b/.github/workflows/cd.yml
+@@ -195,6 +195,35 @@ jobs:
+           test -r target/speech/stage/lib/whisper.LICENSE
+           echo "QUERCUS_SPEECH_LIB=$PWD/target/speech/stage/lib" >> "$GITHUB_ENV"
+ 
++      - name: Build and test the speech backend (openKylin)
++        if: matrix.distro == 'openkylin'
++        shell: bash
++        run: |
++          if apt-cache show libwhisper-dev >/dev/null 2>&1 && apt-cache show libggml-dev >/dev/null 2>&1; then
++            installed=false
++            for attempt in 1 2 3 4 5; do
++              if apt-get install -y -o Acquire::Retries=10 libwhisper-dev libggml-dev; then
++                installed=true
++                break
++              fi
++              sleep $((attempt * 10))
++            done
++            "$installed"
++            multiarch=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
++            cmake -S quercus-engine/crates/quercus-speech -B target/speech \
++              -DCMAKE_BUILD_TYPE=Release \
++              -DQUERCUS_GGML_BACKENDS="/usr/lib/${multiarch}/ggml/backends0"
++            cmake --build target/speech
++            ctest --test-dir target/speech --output-on-failure
++            test -f target/speech/libquercus_speech.so
++            echo "QUERCUS_SPEECH_SO=$PWD/target/speech/libquercus_speech.so" >> "$GITHUB_ENV"
++          elif [[ "${{ matrix.rid }}" == "linux-x64" ]]; then
++            echo "error: libwhisper-dev and libggml-dev are unavailable on openKylin x64" >&2
++            exit 1
++          else
++            echo "warning: libwhisper-dev/libggml-dev unavailable on ${{ matrix.rid }}; skipping speech backend" >&2
++          fi
++
+       - name: Restore FFmpeg
+         if: matrix.platform != 'windows'
+         id: ffmpeg-cache
+@@ -336,6 +365,17 @@ jobs:
+           for library in liboakgpu.so libSkiaSharp.so libHarfBuzzSharp.so; do
+             grep -qx "./usr/lib/oak-editor/$library" target/pkg/deb-contents
+           done
++          grep -qx "./usr/share/doc/oak-editor/copyright" target/pkg/deb-contents
++          if [[ -n "${QUERCUS_SPEECH_SO:-}" ]]; then
++            grep -qx "./usr/lib/oak-editor/libquercus_speech.so" target/pkg/deb-contents
++            dpkg-deb -f "$package" Depends | grep -q 'libwhisper1'
++            dpkg-deb -f "$package" Depends | grep -q 'libggml0'
++          fi
++          dpkg-deb --ctrl-tarfile "$package" | tar -tf - | grep -Eq '^(\./)?md5sums$'
++          dpkg-deb -f "$package" Conflicts | grep -qw 'oak-editor-nativeaot'
++          dpkg-deb -f "$package" Replaces | grep -qw 'oak-editor-nativeaot'
++          dpkg-deb -f "$package" Recommends | grep -q 'libggml0-backend-vulkan'
++          ! dpkg-deb -f "$package" Recommends | grep -q 'libggml-vulkan'
+ 
+       - name: Package Fedora release
+         if: matrix.distro == 'fedora'
+diff --git a/dotnet/package/windows/make.sh b/dotnet/package/windows/make.sh
+index b6408868f..a1ed28f2b 100755
+--- a/dotnet/package/windows/make.sh
++++ b/dotnet/package/windows/make.sh
+@@ -23,29 +23,38 @@ makensis=${MAKENSIS:-$work/nsis/usr/bin/makensis}
+ nsis_path() {
+     if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf '%s\n' "$1"; fi
+ }
+-mkdir -p stage
+ test -f "$src/dotnet/artifacts/desktop/oak-editor.exe"
+-rm -f stage/Oak.Desktop.exe
++stage=$(mktemp -d "$work/stage.XXXXXX")
++trap 'rm -rf -- "$stage"' EXIT
+ magick "$src/assets/app-icon.png" -define icon:auto-resize=256,128,64,48,32,16 oak.ico
+-cp oak.ico stage/
++cp oak.ico "$stage/"
+ sha256sum -c "$src/ffmpeg.sha256"
+-cp ff/*/bin/{*.dll,ffmpeg.exe,ffprobe.exe} stage/
+-cp ff/*/LICENSE.txt stage/LICENSE-FFmpeg.txt
+-cp "$src"/LICENSE stage/LICENSE-Oak.txt
+-cp "$src"/quercus-engine/LICENSE stage/LICENSE-Quercus.txt
+-rm -f stage/oak-opp-reader.exe
+-cp "$src"/dotnet/artifacts/desktop/* stage/
++cp ff/*/bin/{*.dll,ffmpeg.exe,ffprobe.exe} "$stage/"
++cp ff/*/LICENSE.txt "$stage/LICENSE-FFmpeg.txt"
++cp "$src"/LICENSE "$stage/LICENSE-Oak.txt"
++cp "$src"/quercus-engine/LICENSE "$stage/LICENSE-Quercus.txt"
++for f in "$src"/dotnet/artifacts/desktop/*; do
++    [[ -f "$f" ]] || continue
++    case "${f##*/}" in
++        *.[Pp][Dd][Bb]) continue ;;
++    esac
++    cp "$f" "$stage/"
++done
+ if [[ -n ${OAK_OPP_READER:-} ]]; then
+-    cp "$OAK_OPP_READER" stage/oak-opp-reader.exe
+-elif [[ ! -f stage/oak-opp-reader.exe ]]; then
++    cp "$OAK_OPP_READER" "$stage/oak-opp-reader.exe"
++elif [[ ! -f "$stage/oak-opp-reader.exe" ]]; then
+     printf 'warning: oak-opp-reader.exe was not provided; OPP extensions will be unavailable.\n' >&2
+ fi
+-printf 'Oak %s\r\nhttps://github.com/OakVideoEditorCommunity/oak-editor\r\nhttps://github.com/OakVideoEditorCommunity/quercus-engine\r\nhttps://github.com/BtbN/FFmpeg-Builds\r\n' "$rev" >stage/Build.txt
+-(for f in stage/*; do printf 'Delete "$INSTDIR\\%s"\n' "${f##*/}"; done) >delete.nsh
++if compgen -G "$stage/*.pdb" >/dev/null || compgen -G "$stage/*.PDB" >/dev/null; then
++    printf 'error: debug symbols (.pdb) must not be packaged into the Windows installer\n' >&2
++    exit 1
++fi
++printf 'Oak %s\r\nhttps://github.com/OakVideoEditorCommunity/oak-editor\r\nhttps://github.com/OakVideoEditorCommunity/quercus-engine\r\nhttps://github.com/BtbN/FFmpeg-Builds\r\n' "$rev" >"$stage/Build.txt"
++(for f in "$stage"/*; do printf 'Delete "$INSTDIR\\%s"\n' "${f##*/}"; done) >delete.nsh
+ name="oak-editor-$version-$rev-win-x64-Setup.exe"
+ out="$work/$name"
+ "$makensis" -V2 "-DREV=$rev" "-DVERSION=$pe_version" "-DDISPLAY_VERSION=$version" "-DOUTPUT=$(nsis_path "$out")" \
+-    "-DSTAGE=$(nsis_path "$work/stage")" "-DICON=$(nsis_path "$work/oak.ico")" \
++    "-DSTAGE=$(nsis_path "$stage")" "-DICON=$(nsis_path "$work/oak.ico")" \
+     "-DDELETE_LIST=$(nsis_path "$work/delete.nsh")" "$base/oak.nsi"
+ (cd "$work" && sha256sum "$name" >"$name.sha256")
+ ls -lh "$out"
+diff --git a/tooling/package/build-deb.sh b/tooling/package/build-deb.sh
+index aa59d0903..732986727 100755
+--- a/tooling/package/build-deb.sh
++++ b/tooling/package/build-deb.sh
+@@ -26,6 +26,7 @@
+ #   openKylin builds. The "+" suffix is valid Debian version syntax and
+ #   sorts above the plain version.
+ set -euo pipefail
++umask 022
+ 
+ VERSION="${1:?usage: build-deb.sh <version> [<variant>]}"
+ VARIANT="${2:-}"
+@@ -35,13 +36,14 @@ else
+ 	DEB_VERSION="$VERSION"
+ fi
+ ARCH="$(dpkg --print-architecture)"
++MULTIARCH="$(dpkg-architecture -qDEB_HOST_MULTIARCH)"
+ STAGING=target/pkg/deb
+ rm -rf "$STAGING"
+ mkdir -p "$STAGING/usr/bin" "$STAGING/usr/share/applications" \
+-	"$STAGING/usr/share/icons/hicolor/512x512/apps" "$STAGING/usr/share/oak/i18n" \
+-	"$STAGING/usr/share/oak/icons" \
++	"$STAGING/usr/share/icons/hicolor/512x512/apps" \
+ 	"$STAGING/usr/share/icons/hicolor/scalable/apps" \
+-	"$STAGING/usr/lib/oak-editor" "$STAGING/usr/share/licenses/oak-editor" "$STAGING/DEBIAN"
++	"$STAGING/usr/lib/oak-editor" "$STAGING/usr/share/licenses/oak-editor" \
++	"$STAGING/usr/share/doc/oak-editor" "$STAGING/DEBIAN"
+ 
+ install -m755 target/release/oak-editor target/release/quercus-worker \
+ 	"$STAGING/usr/bin/"
+@@ -50,23 +52,38 @@ install -m755 dotnet/Oak.Editor/artifacts/aot/liboakgpu.so \
+ 	dotnet/Oak.Editor/artifacts/aot/libSkiaSharp.so \
+ 	dotnet/Oak.Editor/artifacts/aot/libHarfBuzzSharp.so \
+ 	"$STAGING/usr/lib/oak-editor/"
++if [ -n "${QUERCUS_SPEECH_SO:-}" ]; then
++	install -m755 "$QUERCUS_SPEECH_SO" "$STAGING/usr/lib/oak-editor/libquercus_speech.so"
++elif [ -f dotnet/Oak.Editor/artifacts/aot/libquercus_speech.so ]; then
++	install -m755 dotnet/Oak.Editor/artifacts/aot/libquercus_speech.so \
++		"$STAGING/usr/lib/oak-editor/"
++fi
++STRIP_TARGETS=(
++	"$STAGING/usr/bin/quercus-worker"
++	"$STAGING/usr/lib/oak-editor/libquercus_engine.so"
++	"$STAGING/usr/lib/oak-editor/liboakgpu.so"
++)
++if [ -f "$STAGING/usr/lib/oak-editor/libquercus_speech.so" ]; then
++	STRIP_TARGETS+=("$STAGING/usr/lib/oak-editor/libquercus_speech.so")
++fi
++strip --strip-unneeded "${STRIP_TARGETS[@]}"
+ patchelf --set-rpath '$ORIGIN/../lib/oak-editor' \
+ 	"$STAGING/usr/bin/oak-editor" "$STAGING/usr/bin/quercus-worker"
+ install -m644 LICENSE "$STAGING/usr/share/licenses/oak-editor/LICENSE"
+ install -m644 quercus-engine/LICENSE "$STAGING/usr/share/licenses/oak-editor/LICENSE-Quercus"
++install -m644 LICENSE "$STAGING/usr/share/doc/oak-editor/copyright"
+ install -m644 packaging/oak.desktop "$STAGING/usr/share/applications/oak.desktop"
+ if [ -f icons/icon.png ]; then
+ 	install -m644 icons/icon.png "$STAGING/usr/share/icons/hicolor/512x512/apps/oak.png"
++elif [ -f assets/app-icon.png ]; then
++	install -m644 assets/app-icon.png "$STAGING/usr/share/icons/hicolor/512x512/apps/oak.png"
+ else
++	rmdir "$STAGING/usr/share/icons/hicolor/512x512/apps" 2>/dev/null || true
+ 	# The icon step warns and skips when rsvg-convert is unavailable;
+ 	# the scalable icon still installs.
+ 	echo "warning: icons/icon.png missing; shipping the scalable icon only"
+ fi
+ install -m644 Oak_Icon.svg "$STAGING/usr/share/icons/hicolor/scalable/apps/oak.svg"
+-install -m644 assets/i18n/*.yaml "$STAGING/usr/share/oak/i18n/"
+-# The theme-aware UI glyphs (resolved at runtime from
+-# /usr/share/oak/icons; see crates/oak-app/src/oakui/icons.rs).
+-cp -a assets/icons/. "$STAGING/usr/share/oak/icons/"
+ 
+ # vcpkg's libva/libva-drm are shared libraries that FFmpeg links
+ # dynamically. openKylin carries an older libva than FFmpeg 8 expects
+@@ -110,26 +127,54 @@ Architecture: any
+ Description: Oak Video Editor
+ EOF
+ STAGING_ABS="$PWD/$STAGING"
+-DEPS=$(cd "$DEPS_DIR" && for bin in "$STAGING_ABS"/usr/bin/* "$STAGING_ABS"/usr/lib/oak-editor/*.so; do
+-	dpkg-shlibdeps -O --ignore-missing-info "$bin" || exit 1
+-done \
+-	| sed 's/^shlibs:Depends=//' | tr ',' '\n' | sed 's/^ //;s/ $//' | sort -u \
+-	| paste -sd, -)
++DEPS=$(cd "$DEPS_DIR" && dpkg-shlibdeps -O --ignore-missing-info \
++	"$STAGING_ABS"/usr/bin/* "$STAGING_ABS"/usr/lib/oak-editor/*.so \
++	| sed -n 's/^shlibs:Depends=//p')
++EXTRA_DEPS=(
++	ca-certificates
++	libegl1
++	libgl1
++	libwayland-cursor0
++	libwayland-egl1
++	libxkbcommon0
++	libx11-6
++	"libglib2.0-0t64 | libglib2.0-0"
++	"libssl3t64 | libssl3"
++)
++if ICU_SO=$(readlink -f "/usr/lib/$MULTIARCH/libicuuc.so" 2>/dev/null) && [ -f "$ICU_SO" ]; then
++	if ICU_PKG=$(dpkg-query -S "$ICU_SO" 2>/dev/null | head -1 | cut -d: -f1) && [ -n "$ICU_PKG" ]; then
++		EXTRA_DEPS+=("$ICU_PKG")
++	fi
++fi
++for dep in "${EXTRA_DEPS[@]}"; do
++	pkg_name="${dep%% *}"
++	case ", $DEPS," in
++		*", $pkg_name,"*|*", $pkg_name ("*|*", $pkg_name|"*) ;;
++		*) DEPS="${DEPS:+$DEPS, }$dep" ;;
++	esac
++done
+ echo "declared deps: $DEPS"
+ 
++INSTALLED_SIZE="$(du -sk "$STAGING/usr" | cut -f1)"
+ cat > "$STAGING/DEBIAN/control" <<EOF
+ Package: oak-editor
+ Version: $DEB_VERSION
+ Section: video
+ Priority: optional
+ Architecture: $ARCH
+-Maintainer: Oak Team
++Maintainer: Oak Team <oak@lists.openkylin.top>
++Homepage: https://www.oakvideoeditor.org/
++Conflicts: oak-editor-nativeaot
++Replaces: oak-editor-nativeaot
++Installed-Size: $INSTALLED_SIZE
+ Depends: $DEPS
+-Recommends: libggml-vulkan | ggml-vulkan, mesa-vulkan-drivers | vulkan-icd
++Recommends: libggml0-backend-vulkan, mesa-vulkan-drivers | vulkan-icd, xdg-desktop-portal, ffmpeg
+ Description: Oak Video Editor — a free, open-source non-linear video editor
+  Oak is a NativeAOT non-linear video editor with an OpenFX plug-in host,
+  proxy editing, multicam and hardware decoding.
+ EOF
+ 
++(cd "$STAGING" && find usr -type f -print0 | sort -z | xargs -0 md5sum > DEBIAN/md5sums)
++chmod 755 "$STAGING"
+ dpkg-deb --root-owner-group --build "$STAGING" "target/release/oak-editor_${DEB_VERSION}_${ARCH}.deb"
+ echo "built target/release/oak-editor_${DEB_VERSION}_${ARCH}.deb"
+
+From c5f3f108488eac5ed351d255802e0fcb71573c6e Mon Sep 17 00:00:00 2001
+From: liangshengsheng12333
+ <337343742+liangshengsheng12333@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 17:07:04 +0800
+Subject: [PATCH 4/4] Update Windows installer script test and install
+ openKylin speech bridge
+
+Update dotnet/package/windows/test.sh for mktemp staging and PDB exclusion checks, and run cmake --install for quercus-speech on openKylin in .github/workflows/cd.yml so INSTALL_RPATH $ORIGIN is applied before packaging.
+---
+ .github/workflows/cd.yml       | 5 +++--
+ dotnet/package/windows/test.sh | 8 ++++++--
+ 2 files changed, 9 insertions(+), 4 deletions(-)
+
+diff --git a/.github/workflows/cd.yml b/.github/workflows/cd.yml
+index 6553e5bd9..8cf64ddac 100644
+--- a/.github/workflows/cd.yml
++++ b/.github/workflows/cd.yml
+@@ -215,8 +215,9 @@ jobs:
+               -DQUERCUS_GGML_BACKENDS="/usr/lib/${multiarch}/ggml/backends0"
+             cmake --build target/speech
+             ctest --test-dir target/speech --output-on-failure
+-            test -f target/speech/libquercus_speech.so
+-            echo "QUERCUS_SPEECH_SO=$PWD/target/speech/libquercus_speech.so" >> "$GITHUB_ENV"
++            cmake --install target/speech --prefix target/speech/stage
++            test -f target/speech/stage/lib/libquercus_speech.so
++            echo "QUERCUS_SPEECH_SO=$PWD/target/speech/stage/lib/libquercus_speech.so" >> "$GITHUB_ENV"
+           elif [[ "${{ matrix.rid }}" == "linux-x64" ]]; then
+             echo "error: libwhisper-dev and libggml-dev are unavailable on openKylin x64" >&2
+             exit 1
+diff --git a/dotnet/package/windows/test.sh b/dotnet/package/windows/test.sh
+index f5f43e566..54fe41cfe 100755
+--- a/dotnet/package/windows/test.sh
++++ b/dotnet/package/windows/test.sh
+@@ -19,12 +19,16 @@ done
+ [[ $nsi == *'VIProductVersion "${VERSION}"'* ]]
+ [[ $nsi == *'VIAddVersionKey "ProductVersion"'* ]]
+ [[ $nsi == *'VIAddVersionKey "FileVersion"'* ]]
+-[[ $make == *'cp "$OAK_OPP_READER" stage/oak-opp-reader.exe'* ]]
++[[ $make == *'stage=$(mktemp -d "$work/stage.XXXXXX")'* ]]
++[[ $make == *"trap 'rm -rf -- \"\$stage\"' EXIT"* ]]
++[[ $make == *'*.[Pp][Dd][Bb]) continue ;;'* ]]
++[[ $make == *'compgen -G "$stage/*.pdb"'* ]]
++[[ $make == *'cp "$OAK_OPP_READER" "$stage/oak-opp-reader.exe"'* ]]
+ [[ $make == *'OAK_OPP_READER does not exist'* ]]
+ [[ $make == *'oak-opp-reader.exe was not provided'* ]]
+ [[ $make == *'"-DVERSION=$pe_version"'* ]]
+ [[ $make == *'cygpath -w "$1"'* ]]
+-for path in '$out' '$work/stage' '$work/oak.ico' '$work/delete.nsh'; do
++for path in '$out' '$stage' '$work/oak.ico' '$work/delete.nsh'; do
+     [[ $make == *"$(printf 'nsis_path "%s"' "$path")"* ]]
+ done
+ python3 - "$base/../../Oak.Desktop/Oak.Desktop.csproj" <<'PY'
