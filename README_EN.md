@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./assets/readme/hero-en.svg" width="100%" alt="Oak Video Editor, Quercus Engine, and Oak Website Open-Source Contributions Archive: 38 PRs (36 merged, 2 open), 10 audio roadmap issues, and 21 community code reviews (40 formal reviews)">
+  <img src="./assets/readme/hero-en.svg" width="100%" alt="Oak Video Editor, Quercus Engine, and Oak Website Open-Source Contributions Archive: 39 PRs (37 merged, 2 open), 10 audio roadmap issues, and 21 community code reviews (40 formal reviews)">
 </p>
 
 <p align="center">
@@ -14,14 +14,14 @@
 <p align="center">
   <a href="#cross-repo-contribution-map">Architecture Map</a> ·
   <a href="#engineering-highlights">Highlights</a> ·
-  <a href="#contribution-tracker">38 PR Archives</a> ·
+  <a href="#contribution-tracker">39 PR Archives</a> ·
   <a href="#audio-architecture--roadmap-issues">10 Audio Issues</a> ·
   <a href="#community-code-reviews">21 Code Reviews</a> ·
   <a href="#companion-org-repositories">Companion Repos</a> ·
   <a href="#using-archived-patches">Apply Patches</a>
 </p>
 
-A personal engineering archive documenting my contributions as an **`OakVideoEditorCommunity` Member** across **[Oak Video Editor](https://github.com/OakVideoEditorCommunity/oak-editor)**, **[Quercus Engine](https://github.com/OakVideoEditorCommunity/quercus-engine)**, and **[Oak Website](https://github.com/OakVideoEditorCommunity/oak-website)** (openKylin SIG 163) — complete with standalone `.patch` files, technical write-ups, roadmap proposals, companion repositories, and code reviews (updated `2026-12-29`).
+A personal engineering archive documenting my contributions as an **`OakVideoEditorCommunity` Member** across **[Oak Video Editor](https://github.com/OakVideoEditorCommunity/oak-editor)**, **[Quercus Engine](https://github.com/OakVideoEditorCommunity/quercus-engine)**, and **[Oak Website](https://github.com/OakVideoEditorCommunity/oak-website)** (openKylin SIG 163) — complete with standalone `.patch` files, technical write-ups, roadmap proposals, companion repositories, and code reviews (updated `2026-12-30`).
 
 > In `2026-12`, the upstream application repository moved from [`OakVideoEditorCommunity/oak`](https://github.com/OakVideoEditorCommunity/oak) to [`OakVideoEditorCommunity/oak-editor`](https://github.com/OakVideoEditorCommunity/oak-editor). Merged PRs retain their original links; open PRs `#103` and `#104` were migrated to `oak-editor` as `#3` and `#4`, and audio issues `#99` / `#100` / `#101` correspond to `oak-editor` `#9` / `#8` / `#7`.
 
@@ -30,7 +30,7 @@ A personal engineering archive documenting my contributions as an **`OakVideoEdi
 ## Cross-Repo Contribution Map
 
 <p align="center">
-  <img src="./assets/readme/architecture-map.svg" width="100%" alt="Cross-repo contribution architecture map connecting 38 PRs (36 merged, 2 open) across Oak Editor UI, AI tools, CI & release engineering, Oak Website Go service, and Quercus Engine Rust/C ABI/FFmpeg/OpenFX layers along six engineering tracks">
+  <img src="./assets/readme/architecture-map.svg" width="100%" alt="Cross-repo contribution architecture map connecting 39 PRs (37 merged, 2 open) across Oak Editor UI, AI tools, CI & release engineering, Oak Website Go service, and Quercus Engine Rust/C ABI/FFmpeg/OpenFX layers along six engineering tracks">
 </p>
 
 ---
@@ -41,7 +41,7 @@ A personal engineering archive documenting my contributions as an **`OakVideoEdi
 - **Video Export Quality Control: Engine-to-UI (`quercus#26` ⇄ `oak#96`)** — Extended `EncodingParams` C ABI / XML backward-compatibly with CRF/CQP rate control across 8 FFmpeg software and hardware encoders (x264, x265, SVT-AV1, aom, NVENC, QSV, AMF, VideoToolbox), paired with codec-aware export dialog bounds and 8-locale i18n.
 - **OpenFX Keyframes & Engine Hardening (`quercus#28` / `#59` ⇄ `oak#98`)** — Fixed `OfxParameterSuiteV1` C ABI signatures and C shim, bridged ordinary parameters to `NodeCore::KeyframeTrack` and cross-process render IPC snapshots, delivered a `+4,129` LOC Effects panel `Hold/Linear/Bezier` curve drawer with `.ove` persistence tests, and fixed signed FFmpeg PTS diff overflow + `OfxMessageSuite` v1 pointer dispatch (`#59`).
 - **Pro Audio Pipeline, Multichannel/Submix Architecture & AI Audio Levels (Merged: `oak#102` / `editor#3` / `#4` / `#29` / `#63` / `#64` / `#65` / `quercus#52` / `#53` / `#60` / `#61` / `#64` / `#68` / `#72` / `#73` / `#74` / `#76`; Open: `quercus#75` / `#77`)** — Built deterministic E2E audio regression tests that surfaced and fixed 3 export/resampling bugs; unified `audio_dsp` kernels and registered EQ/Compressor/Limiter/Gate/Ducking built-in nodes (`68 → 73`); shipped full-stack target-LUFS normalization with true-peak guard (`#61` ⇄ `editor#64`), track-level audio effect chains (`#64` ⇄ `editor#65`), clip gain & Volume/Pan keyframe automation plus read-only snapshot C ABI/SDK (`#68` / `#74`), explicit sidechain Ducking with Kahn topological mixing (`#72` ⇄ `editor#63`), BWF large `time_reference` tests (`#73`), `AV_DISPOSITION_ATTACHED_PIC` probe/stream-index fixes (`#76`), timeline Solo UI (`editor#3`), atomic master-bus editor (`editor#4`), and streaming `render.get_audio_levels` (`editor#29`); actively advancing 5.1 surround & BS.1770-4 loudness weighting and single-layer submix group buses (`quercus#75/#77`).
-- **Timeline Editing Hardening & `0.6.2` Release Blockers (`quercus#78` / `#82` ⇄ `editor#90` Merged)** — Decoupled multicam AFV auto-mute from user audio disable via runtime-only `afv_muted`, preserved exact `Rational` clipboard bounds with atomic cross-FPS collapse rejection, switched retimed/reversed roll, slide, and ripple trim to `media_in_for_range` with lossless undo snapshots (`#78`), and preserved relative lane offsets with upfront locked-lane validation on retargeted multi-track paste (`#82`); on `release/v0.6` (`editor#90`), fixed Locate Media crashes on local SQLite libraries and unsaved copies, enforced 16 KiB/64 KiB AI endpoint/settings limits and context layout fixes, aligned reversed precision-edit contracts with `quercus#78`, stripped ~216 MiB PDBs from Windows installers, and aligned openKylin/Debian `.deb` + `quercus-speech` CD packaging.
+- **Timeline Editing Hardening & `0.6.2` Release Blockers (`quercus#78` / `#82` ⇄ `editor#90` / `#92` Merged)** — Decoupled multicam AFV auto-mute from user audio disable via runtime-only `afv_muted`, preserved exact `Rational` clipboard bounds with atomic cross-FPS collapse rejection, switched retimed/reversed roll, slide, and ripple trim to `media_in_for_range` with lossless undo snapshots (`#78`), and preserved relative lane offsets with upfront locked-lane validation on retargeted multi-track paste (`#82`); on `release/v0.6` (`editor#90`), fixed Locate Media crashes on local SQLite libraries and unsaved copies, enforced 16 KiB/64 KiB AI endpoint/settings limits and context layout fixes, aligned reversed precision-edit contracts with `quercus#78`, stripped ~216 MiB PDBs from Windows installers, and aligned openKylin/Debian `.deb` + `quercus-speech` CD packaging, then forward-ported the Locate Media persistence, Windows PDB exclusion, and Debian/openKylin CD packaging fixes onto `main` (`editor#92`).
 - **Cross-Repo CI Governance & Hardened AI PR Review (`quercus#56/#57/#58` ⇄ `editor#5/#6/#25`)** — Shipped paired lightweight `pr-preflight` workflows (C ABI drift, C11/C++17 syntax, SDK boundary guard, baseline-aware incremental `rustfmt`, submodule check) and security-hardened Kimi AI PR review workflows with two-stage auth, `main`-only protected environments, zero `pwn-request` surface, SSE streaming timeout protection, and billing audit summaries.
 - **Official Website & Release Service Hardening + UX (`oak-website#1` & `#2` Merged)** — Preserved all desktop-hardcoded contracts (`/download`, `/bug-report`, `/api/v1/update/latest`); `#1` fixed DB-first release startup preserving UUIDs/R2 keys, R2 cache invalidation, soft-removal preserving `download_logs`, legacy `varchar(255)` validation, and `/admin` token safety; `#2` added the real 0.5 desktop screenshot showcase, architecture/format badges with strict 64-bit OS highlighting, download stats, 4 verified community channels, and bilingual `canonical`/`hreflang`/OpenGraph SEO (green Postgres 16 + `-race` CI).
 
@@ -49,7 +49,7 @@ A personal engineering archive documenting my contributions as an **`OakVideoEdi
 
 ## Contribution Tracker
 
-**38 PRs total** (**36 Merged** / **2 Open**), **`+50,190 / -4,169`** lines changed (**`+45,774 / -4,023`** merged across 36 PRs; **`+4,416 / -146`** open across 2 PRs). Click any index for the technical write-up and standalone patch.
+**39 PRs total** (**37 Merged** / **2 Open**), **`+50,513 / -4,215`** lines changed (**`+46,097 / -4,069`** merged across 37 PRs; **`+4,416 / -146`** open across 2 PRs). Click any index for the technical write-up and standalone patch.
 
 | # | Repo | Issue | PR | Summary | Diff | Status |
 | :---: | :--- | :--- | :--- | :--- | :---: | :---: |
@@ -91,6 +91,7 @@ A personal engineering archive documenting my contributions as an **`OakVideoEdi
 | **[36](contributions/36-quercus-pr78-multicam-afv-clipboard-retimed-edits/README.md)** | `quercus` | — | [#78](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/78) | Multicam AFV mute decoupling, rational cross-FPS clipboard validation & retimed/reversed roll/slide/trim fixes | `+894 / -302` | ✅ `2026-12-25` |
 | **[37](contributions/37-quercus-pr82-multitrack-paste-lane-offsets/README.md)** | `quercus` | — | [#82](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/82) | Preserve relative lane offsets on retargeted multi-track paste, upfront lock checks & invalid `target_track` rejection | `+196 / -23` | ✅ `2026-12-25` |
 | **[38](contributions/38-oak-pr90-062-release-blockers-and-packaging/README.md)** | `oak-editor` | — | [#90](https://github.com/OakVideoEditorCommunity/oak-editor/pull/90) | `0.6.2` release blockers: Locate Media crash, AI limits/layout, reversed precision edits & Win/openKylin CD packaging | `+569 / -150` | ✅ `2026-12-28` |
+| **[39](contributions/39-oak-pr92-main-port-062-blockers/README.md)** | `oak-editor` | — | [#92](https://github.com/OakVideoEditorCommunity/oak-editor/pull/92) | Forward-port `0.6.2` Locate Media persistence, Windows PDB exclusion & Debian/openKylin CD packaging fixes to `main` | `+323 / -46` | ✅ `2026-12-29` |
 
 ---
 
@@ -154,7 +155,7 @@ Beyond cross-repo PRs and code reviews, authored and maintained 2 companion repo
 
 ## Using Archived Patches
 
-Archives `02`–`38` ship standard mbox `.patch` files that can be inspected or replayed against their upstream base commits:
+Archives `02`–`39` ship standard mbox `.patch` files that can be inspected or replayed against their upstream base commits:
 
 ```bash
 # Inspect diff stats without modifying the working tree
@@ -175,7 +176,7 @@ oak-contributions/
 │   ├── hero-zh.svg                                  # Chinese hero (NLE monitor + verified stats)
 │   ├── hero-en.svg                                  # English hero
 │   └── architecture-map.svg                         # Cross-repo engineering contribution map
-└── contributions/                                   # 38 self-contained archives
+└── contributions/                                   # 39 self-contained archives
     ├── 01-issue-83-scopes-nan-inf/                  # [oak #89] Non-finite sample safety (+study notes/PDF/source)
     ├── 02-issue-82-waveform-x-column/               # [oak #93] 2D waveform X-column envelopes (+study notes/PDF/source)
     ├── 03-issue-81-scopes-no-clone/                 # [oak #95] Zero-copy scopes draw path
@@ -213,7 +214,8 @@ oak-contributions/
     ├── 35-website-pr2-showcase-download-ux-seo/     # [oak-website #2] Website screenshot showcase, download UX, community & SEO
     ├── 36-quercus-pr78-multicam-afv-clipboard-retimed-edits/ # [quercus #78] Multicam AFV mute, cross-FPS clipboard & retimed roll/slide fixes
     ├── 37-quercus-pr82-multitrack-paste-lane-offsets/        # [quercus #82] Retargeted multi-track paste relative lane offsets & lock checks
-    └── 38-oak-pr90-062-release-blockers-and-packaging/       # [oak-editor #90] 0.6.2 release blockers & Win/openKylin CD packaging hardening
+    ├── 38-oak-pr90-062-release-blockers-and-packaging/       # [oak-editor #90] 0.6.2 release blockers & Win/openKylin CD packaging hardening
+    └── 39-oak-pr92-main-port-062-blockers/                   # [oak-editor #92] Forward-port 0.6.2 Locate Media & Win/openKylin CD fixes to main
 ```
 
 </details>

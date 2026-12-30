@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./assets/readme/hero-zh.svg" width="100%" alt="Oak Video Editor、Quercus Engine 与 Oak Website 开源贡献与工程补丁归档：38 项有效 PR（36 项已合入、2 项在审）、10 项音频路线图提案与 21 个 PR / 40 次社区 Code Review">
+  <img src="./assets/readme/hero-zh.svg" width="100%" alt="Oak Video Editor、Quercus Engine 与 Oak Website 开源贡献与工程补丁归档：39 项有效 PR（37 项已合入、2 项在审）、10 项音频路线图提案与 21 个 PR / 40 次社区 Code Review">
 </p>
 
 <p align="center">
@@ -14,14 +14,14 @@
 <p align="center">
   <a href="#跨仓贡献地图">贡献地图</a> ·
   <a href="#核心工程突破">工程突破</a> ·
-  <a href="#代码贡献追踪表">38 项 PR 归档</a> ·
+  <a href="#代码贡献追踪表">39 项 PR 归档</a> ·
   <a href="#音频架构与路线图-issues">10 项音频提案</a> ·
   <a href="#社区-code-review-记录">21 项 Code Reviews</a> ·
   <a href="#组织配套仓库">配套仓库</a> ·
   <a href="#使用归档补丁">使用补丁</a>
 </p>
 
-本仓库归档个人作为 **`OakVideoEditorCommunity` 组织成员（Member）** 参与国产开源非线性视频剪辑器 **[Oak Video Editor](https://github.com/OakVideoEditorCommunity/oak-editor)**、底层引擎 **[Quercus Engine](https://github.com/OakVideoEditorCommunity/quercus-engine)** 与官方网站/发布服务 **[Oak Website](https://github.com/OakVideoEditorCommunity/oak-website)** 的全部跨仓代码 PR、独立可应用 `.patch` 补丁、技术复盘、配套工具仓与社区治理记录（更新至 `2026-12-29`）。
+本仓库归档个人作为 **`OakVideoEditorCommunity` 组织成员（Member）** 参与国产开源非线性视频剪辑器 **[Oak Video Editor](https://github.com/OakVideoEditorCommunity/oak-editor)**、底层引擎 **[Quercus Engine](https://github.com/OakVideoEditorCommunity/quercus-engine)** 与官方网站/发布服务 **[Oak Website](https://github.com/OakVideoEditorCommunity/oak-website)** 的全部跨仓代码 PR、独立可应用 `.patch` 补丁、技术复盘、配套工具仓与社区治理记录（更新至 `2026-12-30`）。
 
 > 上游应用主仓已于 `2026-12` 由 [`OakVideoEditorCommunity/oak`](https://github.com/OakVideoEditorCommunity/oak) 迁移至 [`OakVideoEditorCommunity/oak-editor`](https://github.com/OakVideoEditorCommunity/oak-editor)；历史已合入 PR 保留原仓库链接，原 `#103` / `#104` 已同步迁移为 `oak-editor` 的 `#3` / `#4`，原音频 Issue `#99` / `#100` / `#101` 对应迁移为 `oak-editor` 的 `#9` / `#8` / `#7`。
 
@@ -30,7 +30,7 @@
 ## 跨仓贡献地图
 
 <p align="center">
-  <img src="./assets/readme/architecture-map.svg" width="100%" alt="跨仓工程贡献架构图：展示 38 项有效 PR（36 项已合入、2 项在审）如何在 Oak Editor 应用层、AI 工具层、CI 与发版治理层、Oak Website 服务层与 Quercus Engine Rust/C ABI/FFmpeg/OpenFX 引擎层之间形成六大工程闭环">
+  <img src="./assets/readme/architecture-map.svg" width="100%" alt="跨仓工程贡献架构图：展示 39 项有效 PR（37 项已合入、2 项在审）如何在 Oak Editor 应用层、AI 工具层、CI 与发版治理层、Oak Website 服务层与 Quercus Engine Rust/C ABI/FFmpeg/OpenFX 引擎层之间形成六大工程闭环">
 </p>
 
 ---
@@ -41,7 +41,7 @@
 - **视频导出质量控制：引擎至 UI 全栈恢复（`quercus#26` ⇄ `oak#96`）** — 尾部兼容扩展 `EncodingParams` C ABI / XML，打通 x264 / x265 / SVT-AV1 / aom / NVENC / QSV / AMF / VideoToolbox 八类编码器 CRF/CQP 映射，并在导出弹窗实现编码器动态边界约束与 8 语言本地化。
 - **OpenFX 关键帧与底层健壮性：跨进程求值、曲线抽屉与 ABI 修复（`quercus#28` / `#59` ⇄ `oak#98`）** — 修复 `OfxParameterSuiteV1` C ABI 与 C shim，将普通参数桥接至 `NodeCore::KeyframeTrack` 与跨进程 IPC 渲染快照；在 Effects 面板交付 `+4,129` 行内联 `Hold/Linear/Bezier` 曲线抽屉与 `.ove` 持久化验证；并在 `#59` 修复 FFmpeg PTS 差值有符号溢出与 `OfxMessageSuite` v1 版本指针误分派。
 - **专业音频管线、多声道/子总线架构与 AI 电平分析（已合入 `oak#102` / `editor#3` / `#4` / `#29` / `#63` / `#64` / `#65` / `quercus#52` / `#53` / `#60` / `#61` / `#64` / `#68` / `#72` / `#73` / `#74` / `#76`；在审 `quercus#75` / `#77`）** — 构建确定性音频 E2E 回归测试并根治 3 个隐藏导出/重采样 Bug；抽离统一 `audio_dsp` 内核并将 EQ/Compressor/Limiter/Gate/Ducking 注册为内置节点（`68 → 73`）；全栈落地目标 LUFS + 真峰值保护归一化（`#61` ⇄ `editor#64`）、音轨级效果链与逐轨子混音（`#64` ⇄ `editor#65`）、片段增益与 Volume/Pan 关键帧自动化及只读快照 ABI（`#68` / `#74`）、显式侧链音轨路由 Ducking 与后置效果 Kahn 拓扑混音（`#72` ⇄ `editor#63`）、BWF 大 `time_reference` 边界测试（`#73`）、封面流 `AV_DISPOSITION_ATTACHED_PIC` 探测与视频流索引修复（`#76`），以及应用层时间轴 Solo、主总线原子事务编辑器与 10s 有界分块流式 AI 电平工具（`editor#3/#4/#29`）；并继续推进 5.1 环绕声与 BS.1770-4 加权响度、单层子混音编组总线（`quercus#75/#77`）。
-- **时间轴剪辑健壮性与 0.6.2 发版阻塞清零（`quercus#78` / `#82` ⇄ `editor#90` 均已合入）** — 引擎侧用运行期 `afv_muted` 解耦多机位 AFV 与用户手动静音，保留分数帧剪贴板精确 `Rational` 区间并原子拒绝跨帧率坍缩与非法多轨目标，采用 `media_in_for_range` 修复变速/倒放 Roll/Slide/Ripple Trim 漂移（`#78`），在多轨重定向粘贴中保留相对轨距并前置校验锁轨（`#82`）；应用侧合入 `release/v0.6` 发版阻塞修复（`editor#90`），解决本地 SQLite/未保存副本 Locate Media 崩溃、AI Endpoint/历史 16 KiB/64 KiB 越界与上下文裁剪、倒放精密修剪契约对齐、Windows 安装包剔除 ~216 MiB PDB 与 openKylin `.deb`/`quercus-speech` CD 打包加固。
+- **时间轴剪辑健壮性与 0.6.2 发版阻塞清零（`quercus#78` / `#82` ⇄ `editor#90` / `#92` 均已合入）** — 引擎侧用运行期 `afv_muted` 解耦多机位 AFV 与用户手动静音，保留分数帧剪贴板精确 `Rational` 区间并原子拒绝跨帧率坍缩与非法多轨目标，采用 `media_in_for_range` 修复变速/倒放 Roll/Slide/Ripple Trim 漂移（`#78`），在多轨重定向粘贴中保留相对轨距并前置校验锁轨（`#82`）；应用侧合入 `release/v0.6` 发版阻塞修复（`editor#90`）并将 Locate Media 持久化、Windows 剔除 PDB 与 openKylin `.deb`/`quercus-speech` CD 打包前向移植至 `main`（`editor#92`）。
 - **跨仓 CI 工程治理与 AI PR Review 安全基建（`quercus#56/#57/#58` ⇄ `editor#5/#6/#25`）** — 在引擎与应用双仓同步落地轻量 `pr-preflight`（C ABI 漂移/C11&C++17 语法/SDK 边界/基线感知增量 `rustfmt`/submodule 探测）与两阶段鉴权、`main`-only 受保护环境、防 `pwn-request`、SSE 流式防超时及 Token 计费审计的 Kimi AI PR Review 工作流。
 - **官网与发布分发服务加固及双语体验升级（`oak-website#1` / `#2` 均已合入）** — 保持 `/download`、`/bug-report`、`/api/v1/update/latest` 桌面端硬编码契约零破坏；PR #1 完成 DB 优先启动保留 UUID/R2 键、R2 缓存自动失效、撤回资产软下架、旧表 `varchar(255)` 校验与 `/admin` 表单安全加固；PR #2 交付首页 0.5 实机桌面展区、下载页架构/格式标签与严格 64 位客户端推荐、4 社区渠道与双语 `canonical`/`hreflang`/OpenGraph SEO（全套 Postgres 16 + `-race` CI 全绿）。
 
@@ -49,7 +49,7 @@
 
 ## 代码贡献追踪表
 
-共 **38 项有效 PR**（**36 项已合入** / **2 项在审**），累计 **`+50,190 / -4,169`** 行代码变更（其中已合入 36 项 **`+45,774 / -4,023`** 行，在审 2 项 **`+4,416 / -146`** 行）。点击序号进入完整技术复盘与独立补丁。
+共 **39 项有效 PR**（**37 项已合入** / **2 项在审**），累计 **`+50,513 / -4,215`** 行代码变更（其中已合入 37 项 **`+46,097 / -4,069`** 行，在审 2 项 **`+4,416 / -146`** 行）。点击序号进入完整技术复盘与独立补丁。
 
 | 序号 | 仓库 | Issue | PR | 核心改动 | 规模 | 状态 |
 | :---: | :--- | :--- | :--- | :--- | :---: | :---: |
@@ -91,6 +91,7 @@
 | **[36](contributions/36-quercus-pr78-multicam-afv-clipboard-retimed-edits/README.md)** | `quercus` | — | [#78](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/78) | 多机位 AFV 静音状态解耦、跨帧率剪贴板 `Rational` 精确校验与变速/倒放 Roll/Slide/Trim 修复 | `+894 / -302` | ✅ `2026-12-25` |
 | **[37](contributions/37-quercus-pr82-multitrack-paste-lane-offsets/README.md)** | `quercus` | — | [#82](https://github.com/OakVideoEditorCommunity/quercus-engine/pull/82) | 多轨重定向粘贴保留相对轨距、前置锁定/越界校验与非法 `target_track` 拒绝 | `+196 / -23` | ✅ `2026-12-25` |
 | **[38](contributions/38-oak-pr90-062-release-blockers-and-packaging/README.md)** | `oak-editor` | — | [#90](https://github.com/OakVideoEditorCommunity/oak-editor/pull/90) | `0.6.2` 发版阻塞清零：Locate Media 崩溃、AI 限额/布局、倒放修剪对齐与 Win/openKylin CD 打包 | `+569 / -150` | ✅ `2026-12-28` |
+| **[39](contributions/39-oak-pr92-main-port-062-blockers/README.md)** | `oak-editor` | — | [#92](https://github.com/OakVideoEditorCommunity/oak-editor/pull/92) | 将 `0.6.2` 的 Locate Media 持久化、Windows 剔除 PDB 与 Debian/openKylin CD 打包修复前向移植至 `main` | `+323 / -46` | ✅ `2026-12-29` |
 
 ---
 
@@ -154,7 +155,7 @@
 
 ## 使用归档补丁
 
-`02`–`38` 均提供标准 mbox 格式 `.patch` 补丁，可在对应上游仓库的基线提交上直接审阅或重放：
+`02`–`39` 均提供标准 mbox 格式 `.patch` 补丁，可在对应上游仓库的基线提交上直接审阅或重放：
 
 ```bash
 # 查看任意补丁变更统计（无需修改工作区）
@@ -175,7 +176,7 @@ oak-contributions/
 │   ├── hero-zh.svg                                  # 中文 Hero（NLE 监视器 + 实测指标）
 │   ├── hero-en.svg                                  # 英文 Hero
 │   └── architecture-map.svg                         # 跨仓贡献架构地图
-└── contributions/                                   # 38 项代码贡献独立归档
+└── contributions/                                   # 39 项代码贡献独立归档
     ├── 01-issue-83-scopes-nan-inf/                  # [oak #89] 示波器数学非有限数防御 (+课堂笔记/PDF/源码)
     ├── 02-issue-82-waveform-x-column/               # [oak #93] 波形图二维 X 列包络重构 (+课堂笔记/PDF/源码)
     ├── 03-issue-81-scopes-no-clone/                 # [oak #95] 示波器零全帧克隆性能优化
@@ -213,7 +214,8 @@ oak-contributions/
     ├── 35-website-pr2-showcase-download-ux-seo/     # [oak-website #2] 官网实机展区、下载页体验、社区渠道与双语 SEO
     ├── 36-quercus-pr78-multicam-afv-clipboard-retimed-edits/ # [quercus #78] 多机位 AFV 静音、跨帧率剪贴板与变速 Roll/Slide 修复
     ├── 37-quercus-pr82-multitrack-paste-lane-offsets/        # [quercus #82] 多轨重定向粘贴相对轨距保留与锁轨校验
-    └── 38-oak-pr90-062-release-blockers-and-packaging/       # [oak-editor #90] 0.6.2 发版阻塞修复与 Win/openKylin CD 打包加固
+    ├── 38-oak-pr90-062-release-blockers-and-packaging/       # [oak-editor #90] 0.6.2 发版阻塞修复与 Win/openKylin CD 打包加固
+    └── 39-oak-pr92-main-port-062-blockers/                   # [oak-editor #92] 前向移植 0.6.2 Locate Media 与 Win/openKylin CD 修复至 main
 ```
 
 </details>

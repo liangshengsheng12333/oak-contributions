@@ -1,0 +1,611 @@
+From d2f5bb88432454189e5f1ae07ac9e29d6f91da20 Mon Sep 17 00:00:00 2001
+From: liangshengsheng12333
+ <337343742+liangshengsheng12333@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 23:49:52 +0800
+Subject: [PATCH 1/2] Fix Locate Media persistence on local SQLite libraries
+ and unsaved copies
+
+Forward-port the Locate Media persistence and re-entrancy fix from #90 (ef0ec1dd4) onto main while preserving main's folderId/fileId selection and composition missing-media binding flow. Record RelocatePathPrefix edits through EnsureChangeAllowed()/RecordChange(), classify storage persistence via MediaPaths.RelocationMode (PathMapping, LibraryCommit via SaveLive, SaveCopy via Save, WorkingCopyOnly notice without throwing), and guard LocateMedia and ProjectSettings's Locate button against re-entrancy and exceptions with dialog-visible feedback.
+---
+ dotnet/Oak.Application/MediaPaths.cs      |  14 ++
+ dotnet/Oak.Application/ProjectDocument.cs |   4 +-
+ dotnet/Oak.Editor/ProjectSettings.cs      | 187 ++++++++++++++++++----
+ dotnet/Oak.UnitTests/MediaPathsTests.cs   |  34 ++++
+ 4 files changed, 208 insertions(+), 31 deletions(-)
+
+diff --git a/dotnet/Oak.Application/MediaPaths.cs b/dotnet/Oak.Application/MediaPaths.cs
+index 211f628b9..7f65e0df5 100644
+--- a/dotnet/Oak.Application/MediaPaths.cs
++++ b/dotnet/Oak.Application/MediaPaths.cs
+@@ -15,6 +15,14 @@ public sealed record MediaPathMapping(string Source, string Target)
+     }
+ }
+ 
++public enum MediaRelocationMode
++{
++    PathMapping,
++    LibraryCommit,
++    SaveCopy,
++    WorkingCopyOnly
++}
++
+ public static class MediaPaths
+ {
+     private static string MappingFile => Environment.GetEnvironmentVariable("OAK_PATH_MAPPINGS") ??
+@@ -73,6 +81,12 @@ public static class MediaPaths
+         return Path.Combine(target, path[directory.Length..]);
+     }
+ 
++    /// <summary>Classify how relocated media paths should be persisted for the active storage lifecycle.</summary>
++    public static MediaRelocationMode RelocationMode(bool hasWriterLease, bool remoteLibrary, string? savedPath) =>
++        hasWriterLease
++            ? (remoteLibrary ? MediaRelocationMode.PathMapping : MediaRelocationMode.LibraryCommit)
++            : (!string.IsNullOrWhiteSpace(savedPath) ? MediaRelocationMode.SaveCopy : MediaRelocationMode.WorkingCopyOnly);
++
+     /// <summary>Find a shared directory boundary suitable for relocating several sources.</summary>
+     public static string CommonRoot(IEnumerable<string> paths)
+     {
+diff --git a/dotnet/Oak.Application/ProjectDocument.cs b/dotnet/Oak.Application/ProjectDocument.cs
+index 7451e1dbc..0473fe7d7 100644
+--- a/dotnet/Oak.Application/ProjectDocument.cs
++++ b/dotnet/Oak.Application/ProjectDocument.cs
+@@ -128,9 +128,9 @@ public sealed partial class ProjectDocument : IDisposable
+     /// locations.</summary>
+     public void RelocatePathPrefix(string source, string target)
+     {
++        EnsureChangeAllowed();
+         session.RelocatePathPrefix(source, target);
+-        dirty = true;
+-        journal.Invalidate();
++        RecordChange();
+     }
+     /// <summary>Read the still’s original dimensions when the clip has a fixed raster.</summary>
+     public (int Width, int Height)? StillExtent(ulong clip) => session.StillExtent(clip);
+diff --git a/dotnet/Oak.Editor/ProjectSettings.cs b/dotnet/Oak.Editor/ProjectSettings.cs
+index 9564fb7a6..10a9e3e63 100644
+--- a/dotnet/Oak.Editor/ProjectSettings.cs
++++ b/dotnet/Oak.Editor/ProjectSettings.cs
+@@ -9,6 +9,8 @@ using System.Text.Json;
+ 
+ internal sealed partial class Workspace
+ {
++    private bool locatingMedia;
++
+     /// <summary>Edit project options after stopping interactive playback.</summary>
+     private void EditProjectSettings()
+     {
+@@ -59,7 +61,6 @@ internal sealed partial class Workspace
+         settings.Detail(Labels.Translate("ui.ProjectSettings.sources_with_audio", "Sources with audio"), sources.Count(source => source.HasAudio).ToString());
+         var locate = dialog.Locate;
+         dialog.Fields.Children.Insert(0, settings);
+-        locate.Click += async (_, _) => await LocateMedia();
+         var sourceList = sources.ToList();
+         var sourceItems = new List<string> { Labels.Translate("ui.ProjectSettings.select_a_source", "Select a source…") };
+         sourceItems.AddRange(sourceList.Select(SourceLabel));
+@@ -67,11 +68,37 @@ internal sealed partial class Workspace
+         sourcePicker.ItemsSource = sourceItems;
+         sourcePicker.SelectedIndex = 0;
+         var sourceDetails = new PropertyDetails();
+-        sourcePicker.SelectionChanged += (_, _) =>
++        void RefreshSourceDetails()
+         {
+             sourceDetails.Children.Clear();
+             int index = sourcePicker.SelectedIndex - 1;
+             if (index >= 0 && index < sourceList.Count) sourceDetails.AddSource(sourceList[index]);
++        }
++        sourcePicker.SelectionChanged += (_, _) => RefreshSourceDetails();
++        locate.Click += async (_, _) =>
++        {
++            if (!locate.IsEnabled) return;
++            locate.IsEnabled = false;
++            try
++            {
++                await LocateMedia(owner: dialog, feedback: error, refreshSources: () =>
++                {
++                    if (document == null) return;
++                    int selectedIndex = sourcePicker.SelectedIndex;
++                    sourceList = document.Sources.ToList();
++                    sourceItems = [Labels.Translate("ui.ProjectSettings.select_a_source", "Select a source…"),
++                        .. sourceList.Select(SourceLabel)];
++                    sourcePicker.ItemsSource = sourceItems;
++                    sourcePicker.SelectedIndex = selectedIndex > 0 && selectedIndex < sourceItems.Count ? selectedIndex : 0;
++                    RefreshSourceDetails();
++                });
++            }
++            catch (Exception ex)
++            {
++                error.Text = ex.Message;
++                status.Text = ex.Message;
++            }
++            finally { locate.IsEnabled = true; }
+         };
+         dialog.Fields.Children.Insert(dialog.Fields.Children.IndexOf(sourcePicker) + 1, sourceDetails);
+ 
+@@ -144,11 +171,15 @@ internal sealed partial class Workspace
+     }
+ 
+     /// <summary>Locate a replacement for missing footage.</summary>
+-    private async Task LocateMedia(ulong? folderId = null, ulong? fileId = null)
++    private async Task LocateMedia(ulong? folderId = null, ulong? fileId = null,
++        Window? owner = null, TextBlock? feedback = null, Action? refreshSources = null)
+     {
++        if (locatingMedia || windowClosed || document == null) return;
++        locatingMedia = true;
++        var original = document;
++        bool relocated = false;
+         try
+         {
+-            var original = document;
+             var selected = document.Sources.AsEnumerable();
+             if (folderId.HasValue)
+             {
+@@ -158,44 +189,142 @@ internal sealed partial class Workspace
+             if (fileId.HasValue) selected = selected.Where(f => f.Id == fileId);
+             var sources = selected.ToArray();
+             var missing = folderId is ulong id ? document.MissingCompositionMedia(id) : [];
+-            if (sources.Length == 0 && missing.Count == 0) throw new InvalidOperationException(Local("当前目录没有素材", "No media in this folder"));
++            if (sources.Length == 0 && missing.Count == 0)
++            {
++                string message = folderId.HasValue
++                    ? Local("当前目录没有素材", "No media in this folder")
++                    : Labels.Translate("ui.ProjectSettings.no_media_to_locate", "There are no media files to locate.");
++                if (feedback != null) feedback.Text = message;
++                status.Text = message;
++                return;
++            }
+             var title = Labels.Translate("ui.ProjectSettings.locate_media", "Locate media…");
+             string source = fileId.HasValue ? sources.Single().Path : MediaPaths.CommonRoot(sources.Select(f => f.Path));
+             if (string.IsNullOrEmpty(source) && missing.Count == 0) throw new IOException(Local("请逐个定位素材", "Locate each file separately"));
+-            var target = fileId.HasValue
+-                ? (await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions { Title = title })).FirstOrDefault()?.TryGetLocalPath()
+-                : (await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = title + " · " + source })).FirstOrDefault()?.TryGetLocalPath();
+-            if (target == null || original != document) return;
+-            var found = new Dictionary<string,string>();
+-            foreach (var (key,hint) in missing)
+-                if (OakEffects.EffectsView.CollectedMedia(Path.Combine(target,"project.aep"),hint) is { } file)
++            var pickerOwner = owner ?? this;
++            string target;
++            if (fileId.HasValue)
++            {
++                using var file = (await pickerOwner.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions { Title = title })).FirstOrDefault();
++                if (file == null || windowClosed || document == null || original != document) return;
++                target = file.TryGetLocalPath() ?? throw new IOException(Labels.LocalOnly);
++            }
++            else
++            {
++                using var folder = (await pickerOwner.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
++                {
++                    Title = source.Length > 0 ? title + " · " + source : title
++                })).FirstOrDefault();
++                if (folder == null || windowClosed || document == null || original != document) return;
++                target = folder.TryGetLocalPath() ?? throw new IOException(Labels.LocalOnly);
++            }
++            var found = new Dictionary<string, string>();
++            foreach (var (key, hint) in missing)
++                if (OakEffects.EffectsView.CollectedMedia(Path.Combine(target, "project.aep"), hint) is { } file)
+                     found[key] = file;
+             var matches = sources.Where(_ => source.Length > 0).Select(f => (f.Path, New: MediaPaths.Remap(f.Path, source, target)))
+                 .Where(pair => File.Exists(pair.New)).Distinct().ToArray();
+             if (matches.Length == 0 && found.Count == 0) throw new IOException(Local("所选位置找不到匹配的素材", "No matching files at this location"));
++            int total = matches.Length + found.Values.Distinct().Count();
++            string locatedMessage = Local($"已定位 {total} 个文件", $"Located {total} files");
+             transport.Stop();
+-            if (found.Count > 0) document.BindMissingCompositionMedia(folderId!.Value,found);
+-            if (targetLibrary is { Remote: true })
++            var mode = MediaPaths.RelocationMode(HasWriterLease, targetLibrary?.Remote == true, document.SavedPath);
++            bool mutatesDocument = found.Count > 0 || mode != MediaRelocationMode.PathMapping;
++            if (mutatesDocument && EditorSession.OpenFxEnabled)
+             {
+-                MediaPaths.Save(MediaPaths.Load().Concat(matches.Select(m => new MediaPathMapping(m.Path, m.New))));
+-                ApplyPathMappings();
++                await DrainPreview();
++                if (windowClosed || document == null || original != document) return;
++                mode = MediaPaths.RelocationMode(HasWriterLease, targetLibrary?.Remote == true, document.SavedPath);
+             }
+-            else
++            if (found.Count > 0)
+             {
+                 EnsureApplied();
+-                foreach (var m in matches) document.RelocatePathPrefix(m.Path, m.New);
+-                document.Save();
++                document.BindMissingCompositionMedia(folderId!.Value, found);
++                relocated = true;
++            }
++            if (mode == MediaRelocationMode.PathMapping)
++            {
++                if (matches.Length > 0)
++                {
++                    MediaPaths.Save(MediaPaths.Load().Concat(matches.Select(m => new MediaPathMapping(m.Path, m.New))));
++                    ApplyPathMappings();
++                    relocated = true;
++                }
++                if (found.Count > 0)
++                {
++                    bool saved = await SaveLive();
++                    if (windowClosed || document == null || original != document) return;
++                    if (saved)
++                    {
++                        if (feedback != null) feedback.Text = "";
++                        status.Text = locatedMessage;
++                    }
++                    else if (feedback != null) feedback.Text = status.Text ?? "";
++                }
++                else
++                {
++                    if (feedback != null) feedback.Text = "";
++                    status.Text = locatedMessage;
++                }
++            }
++            else
++            {
++                if (matches.Length > 0)
++                {
++                    EnsureApplied();
++                    foreach (var m in matches) document.RelocatePathPrefix(m.Path, m.New);
++                    relocated = true;
++                }
++                if (mode == MediaRelocationMode.LibraryCommit)
++                {
++                    bool saved = await SaveLive();
++                    if (windowClosed || document == null || original != document) return;
++                    if (saved)
++                    {
++                        if (feedback != null) feedback.Text = "";
++                        status.Text = locatedMessage;
++                    }
++                    else if (feedback != null) feedback.Text = status.Text ?? "";
++                }
++                else if (mode == MediaRelocationMode.SaveCopy)
++                {
++                    document.Save();
++                    if (feedback != null) feedback.Text = "";
++                    status.Text = locatedMessage;
++                }
++                else
++                {
++                    string notice = Labels.Translate("ui.ProjectSettings.media_located_save_copy",
++                        "Media paths updated. Save a copy to keep changes.");
++                    if (feedback != null) feedback.Text = notice;
++                    status.Text = notice;
++                }
++            }
++        }
++        catch (OperationCanceledException)
++        {
++            if (feedback != null) feedback.Text = Labels.Cancelled;
++            status.Text = Labels.Cancelled;
++        }
++        catch (Exception ex)
++        {
++            if (feedback != null) feedback.Text = ex.Message;
++            status.Text = ex.Message;
++        }
++        finally
++        {
++            locatingMedia = false;
++            if (relocated && !windowClosed && document != null && original == document)
++            {
++                drawnDocument = null;
++                timeline.Thumbnails.ClearImages();
++                effectsView?.RefreshMediaPaths();
++                scenePreview?.RefreshMediaPaths();
++                refreshSources?.Invoke();
++                if (sourceViewer.Id != null) sourceViewer.Seek(sourceViewer.Position);
++                if (sequenceViewer.Id != null) sequenceViewer.Seek(sequenceViewer.Position);
++                Refresh();
+             }
+-            int total = matches.Length + found.Values.Distinct().Count();
+-            drawnDocument = null;
+-            timeline.Thumbnails.ClearImages();
+-            effectsView?.RefreshMediaPaths();
+-            scenePreview?.RefreshMediaPaths();
+-            if (sourceViewer.Id != null) sourceViewer.Seek(sourceViewer.Position);
+-            if (sequenceViewer.Id != null) sequenceViewer.Seek(sequenceViewer.Position);
+-            Refresh();
+-            status.Text = Local($"已定位 {total} 个文件", $"Located {total} files");
+         }
+-        catch (Exception ex) { status.Text = ex.Message; }
+     }
+ }
+diff --git a/dotnet/Oak.UnitTests/MediaPathsTests.cs b/dotnet/Oak.UnitTests/MediaPathsTests.cs
+index b487d236a..4d28c7fd7 100644
+--- a/dotnet/Oak.UnitTests/MediaPathsTests.cs
++++ b/dotnet/Oak.UnitTests/MediaPathsTests.cs
+@@ -55,4 +55,38 @@ public sealed class MediaPathsTests
+         ]));
+         Assert.Equal("", MediaPaths.CommonRoot([]));
+     }
++
++    [Fact]
++    public void RelocationModeMatchesStorageLifecycle()
++    {
++        string saved = Rooted("project.ove");
++        Assert.Equal(MediaRelocationMode.PathMapping, MediaPaths.RelocationMode(hasWriterLease: true, remoteLibrary: true, savedPath: null));
++        Assert.Equal(MediaRelocationMode.PathMapping, MediaPaths.RelocationMode(hasWriterLease: true, remoteLibrary: true, savedPath: saved));
++        Assert.Equal(MediaRelocationMode.LibraryCommit, MediaPaths.RelocationMode(hasWriterLease: true, remoteLibrary: false, savedPath: null));
++        Assert.Equal(MediaRelocationMode.SaveCopy, MediaPaths.RelocationMode(hasWriterLease: false, remoteLibrary: false, savedPath: saved));
++        Assert.Equal(MediaRelocationMode.SaveCopy, MediaPaths.RelocationMode(hasWriterLease: false, remoteLibrary: true, savedPath: saved));
++        Assert.Equal(MediaRelocationMode.WorkingCopyOnly, MediaPaths.RelocationMode(hasWriterLease: false, remoteLibrary: false, savedPath: null));
++        Assert.Equal(MediaRelocationMode.WorkingCopyOnly, MediaPaths.RelocationMode(hasWriterLease: false, remoteLibrary: false, savedPath: "   "));
++        Assert.Equal(MediaRelocationMode.WorkingCopyOnly, MediaPaths.RelocationMode(hasWriterLease: false, remoteLibrary: true, savedPath: null));
++    }
++
++    [Fact]
++    public void MappingValidationRejectsNonAbsolutePaths()
++    {
++        string directory = Directory.CreateTempSubdirectory().FullName;
++        string file = Path.Combine(directory, "mappings.json");
++        string? previous = Environment.GetEnvironmentVariable("OAK_PATH_MAPPINGS");
++        try
++        {
++            Environment.SetEnvironmentVariable("OAK_PATH_MAPPINGS", file);
++            Assert.Throws<ArgumentException>(() => MediaPaths.Add(new MediaPathMapping("relative/media", Rooted("local"))));
++            Assert.Throws<ArgumentException>(() => MediaPaths.Add(new MediaPathMapping(Rooted("media"), "relative/local")));
++            Assert.False(File.Exists(file));
++        }
++        finally
++        {
++            Environment.SetEnvironmentVariable("OAK_PATH_MAPPINGS", previous);
++            Directory.Delete(directory, true);
++        }
++    }
+ }
+-- 
+2.56.0.windows.4
+
+
+From 03406e153b20eb5bf671abbb3a5a444921cdebbc Mon Sep 17 00:00:00 2001
+From: liangshengsheng12333
+ <337343742+liangshengsheng12333@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 23:49:52 +0800
+Subject: [PATCH 2/2] Exclude Windows PDBs and align Debian/openKylin CD
+ packaging
+
+Forward-port Windows .pdb exclusion and Debian/openKylin CD packaging fixes from #90 (18a1d8e48, c5f3f1084) onto main while preserving 0.7.0-rc1 version metadata. Exclude debug symbol (.pdb) files from the NSIS staging payload with matching assertions in dotnet/package/windows/test.sh, build/test/install quercus-speech on openKylin in .github/workflows/cd.yml, and harden tooling/package/build-deb.sh with libquercus_speech.so bundling, native stripping, single-invocation dpkg-shlibdeps + dlopen runtime dependencies, copyright, md5sums, Conflicts/Replaces: oak-editor-nativeaot, and libggml0-backend-vulkan Recommends.
+---
+ .github/workflows/cd.yml       | 41 +++++++++++++++++++
+ dotnet/package/windows/make.sh | 12 +++++-
+ dotnet/package/windows/test.sh |  4 ++
+ tooling/package/build-deb.sh   | 73 +++++++++++++++++++++++++++-------
+ 4 files changed, 115 insertions(+), 15 deletions(-)
+
+diff --git a/.github/workflows/cd.yml b/.github/workflows/cd.yml
+index 7e1f7b85e..97fef26ac 100644
+--- a/.github/workflows/cd.yml
++++ b/.github/workflows/cd.yml
+@@ -151,6 +151,36 @@ jobs:
+           test -r target/speech/stage/lib/whisper.LICENSE
+           echo "QUERCUS_SPEECH_LIB=$PWD/target/speech/stage/lib" >> "$GITHUB_ENV"
+ 
++      - name: Build and test the speech backend (openKylin)
++        if: matrix.distro == 'openkylin'
++        shell: bash
++        run: |
++          if apt-cache show libwhisper-dev >/dev/null 2>&1 && apt-cache show libggml-dev >/dev/null 2>&1; then
++            installed=false
++            for attempt in 1 2 3 4 5; do
++              if apt-get install -y -o Acquire::Retries=10 libwhisper-dev libggml-dev; then
++                installed=true
++                break
++              fi
++              sleep $((attempt * 10))
++            done
++            "$installed"
++            multiarch=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
++            cmake -S quercus-engine/crates/quercus-speech -B target/speech \
++              -DCMAKE_BUILD_TYPE=Release \
++              -DQUERCUS_GGML_BACKENDS="/usr/lib/${multiarch}/ggml/backends0"
++            cmake --build target/speech
++            ctest --test-dir target/speech --output-on-failure
++            cmake --install target/speech --prefix target/speech/stage
++            test -f target/speech/stage/lib/libquercus_speech.so
++            echo "QUERCUS_SPEECH_SO=$PWD/target/speech/stage/lib/libquercus_speech.so" >> "$GITHUB_ENV"
++          elif [[ "${{ matrix.rid }}" == "linux-x64" ]]; then
++            echo "error: libwhisper-dev and libggml-dev are unavailable on openKylin x64" >&2
++            exit 1
++          else
++            echo "warning: libwhisper-dev/libggml-dev unavailable on ${{ matrix.rid }}; skipping speech backend" >&2
++          fi
++
+       - name: Restore FFmpeg
+         if: matrix.platform != 'windows'
+         id: ffmpeg-cache
+@@ -292,6 +322,17 @@ jobs:
+           for library in liboakgpu.so libSkiaSharp.so libHarfBuzzSharp.so; do
+             grep -qx "./usr/lib/oak-editor/$library" target/pkg/deb-contents
+           done
++          grep -qx "./usr/share/doc/oak-editor/copyright" target/pkg/deb-contents
++          if [[ -n "${QUERCUS_SPEECH_SO:-}" ]]; then
++            grep -qx "./usr/lib/oak-editor/libquercus_speech.so" target/pkg/deb-contents
++            dpkg-deb -f "$package" Depends | grep -q 'libwhisper1'
++            dpkg-deb -f "$package" Depends | grep -q 'libggml0'
++          fi
++          dpkg-deb --ctrl-tarfile "$package" | tar -tf - | grep -Eq '^(\./)?md5sums$'
++          dpkg-deb -f "$package" Conflicts | grep -qw 'oak-editor-nativeaot'
++          dpkg-deb -f "$package" Replaces | grep -qw 'oak-editor-nativeaot'
++          dpkg-deb -f "$package" Recommends | grep -q 'libggml0-backend-vulkan'
++          ! dpkg-deb -f "$package" Recommends | grep -q 'libggml-vulkan'
+ 
+       - name: Package Fedora release
+         if: matrix.distro == 'fedora'
+diff --git a/dotnet/package/windows/make.sh b/dotnet/package/windows/make.sh
+index 5b8167f4b..b6cdf720d 100755
+--- a/dotnet/package/windows/make.sh
++++ b/dotnet/package/windows/make.sh
+@@ -33,12 +33,22 @@ cp ff/*/bin/{*.dll,ffmpeg.exe,ffprobe.exe} "$stage/"
+ cp ff/*/LICENSE.txt "$stage/LICENSE-FFmpeg.txt"
+ cp "$src"/LICENSE "$stage/LICENSE-Oak.txt"
+ cp "$src"/quercus-engine/LICENSE "$stage/LICENSE-Quercus.txt"
+-cp "$src"/dotnet/artifacts/desktop/* "$stage/"
++for f in "$src"/dotnet/artifacts/desktop/*; do
++    [[ -f "$f" ]] || continue
++    case "${f##*/}" in
++        *.[Pp][Dd][Bb]) continue ;;
++    esac
++    cp "$f" "$stage/"
++done
+ if [[ -n ${OAK_OPP_READER:-} ]]; then
+     cp "$OAK_OPP_READER" "$stage/oak-opp-reader.exe"
+ elif [[ ! -f "$stage/oak-opp-reader.exe" ]]; then
+     printf 'warning: oak-opp-reader.exe was not provided; OPP extensions will be unavailable.\n' >&2
+ fi
++if compgen -G "$stage/*.pdb" >/dev/null || compgen -G "$stage/*.PDB" >/dev/null; then
++    printf 'error: debug symbols (.pdb) must not be packaged into the Windows installer\n' >&2
++    exit 1
++fi
+ printf 'Oak %s\r\nhttps://github.com/OakVideoEditorCommunity/oak-editor\r\nhttps://github.com/OakVideoEditorCommunity/quercus-engine\r\nhttps://github.com/BtbN/FFmpeg-Builds\r\n' "$rev" >"$stage/Build.txt"
+ (for f in "$stage"/*; do printf 'Delete "$INSTDIR\\%s"\n' "${f##*/}"; done) >delete.nsh
+ name="oak-editor-$version-$rev-win-x64-Setup.exe"
+diff --git a/dotnet/package/windows/test.sh b/dotnet/package/windows/test.sh
+index 4101aa6ea..65ba32eb4 100755
+--- a/dotnet/package/windows/test.sh
++++ b/dotnet/package/windows/test.sh
+@@ -19,6 +19,10 @@ done
+ [[ $nsi == *'VIProductVersion "${VERSION}"'* ]]
+ [[ $nsi == *'VIAddVersionKey "ProductVersion"'* ]]
+ [[ $nsi == *'VIAddVersionKey "FileVersion"'* ]]
++[[ $make == *'stage=$(mktemp -d "$work/stage.XXXXXX")'* ]]
++[[ $make == *"trap 'rm -rf -- \"\$stage\"' EXIT"* ]]
++[[ $make == *'*.[Pp][Dd][Bb]) continue ;;'* ]]
++[[ $make == *'compgen -G "$stage/*.pdb"'* ]]
+ [[ $make == *'cp "$OAK_OPP_READER" "$stage/oak-opp-reader.exe"'* ]]
+ [[ $make == *'OAK_OPP_READER does not exist'* ]]
+ [[ $make == *'oak-opp-reader.exe was not provided'* ]]
+diff --git a/tooling/package/build-deb.sh b/tooling/package/build-deb.sh
+index aa59d0903..732986727 100755
+--- a/tooling/package/build-deb.sh
++++ b/tooling/package/build-deb.sh
+@@ -26,6 +26,7 @@
+ #   openKylin builds. The "+" suffix is valid Debian version syntax and
+ #   sorts above the plain version.
+ set -euo pipefail
++umask 022
+ 
+ VERSION="${1:?usage: build-deb.sh <version> [<variant>]}"
+ VARIANT="${2:-}"
+@@ -35,13 +36,14 @@ else
+ 	DEB_VERSION="$VERSION"
+ fi
+ ARCH="$(dpkg --print-architecture)"
++MULTIARCH="$(dpkg-architecture -qDEB_HOST_MULTIARCH)"
+ STAGING=target/pkg/deb
+ rm -rf "$STAGING"
+ mkdir -p "$STAGING/usr/bin" "$STAGING/usr/share/applications" \
+-	"$STAGING/usr/share/icons/hicolor/512x512/apps" "$STAGING/usr/share/oak/i18n" \
+-	"$STAGING/usr/share/oak/icons" \
++	"$STAGING/usr/share/icons/hicolor/512x512/apps" \
+ 	"$STAGING/usr/share/icons/hicolor/scalable/apps" \
+-	"$STAGING/usr/lib/oak-editor" "$STAGING/usr/share/licenses/oak-editor" "$STAGING/DEBIAN"
++	"$STAGING/usr/lib/oak-editor" "$STAGING/usr/share/licenses/oak-editor" \
++	"$STAGING/usr/share/doc/oak-editor" "$STAGING/DEBIAN"
+ 
+ install -m755 target/release/oak-editor target/release/quercus-worker \
+ 	"$STAGING/usr/bin/"
+@@ -50,23 +52,38 @@ install -m755 dotnet/Oak.Editor/artifacts/aot/liboakgpu.so \
+ 	dotnet/Oak.Editor/artifacts/aot/libSkiaSharp.so \
+ 	dotnet/Oak.Editor/artifacts/aot/libHarfBuzzSharp.so \
+ 	"$STAGING/usr/lib/oak-editor/"
++if [ -n "${QUERCUS_SPEECH_SO:-}" ]; then
++	install -m755 "$QUERCUS_SPEECH_SO" "$STAGING/usr/lib/oak-editor/libquercus_speech.so"
++elif [ -f dotnet/Oak.Editor/artifacts/aot/libquercus_speech.so ]; then
++	install -m755 dotnet/Oak.Editor/artifacts/aot/libquercus_speech.so \
++		"$STAGING/usr/lib/oak-editor/"
++fi
++STRIP_TARGETS=(
++	"$STAGING/usr/bin/quercus-worker"
++	"$STAGING/usr/lib/oak-editor/libquercus_engine.so"
++	"$STAGING/usr/lib/oak-editor/liboakgpu.so"
++)
++if [ -f "$STAGING/usr/lib/oak-editor/libquercus_speech.so" ]; then
++	STRIP_TARGETS+=("$STAGING/usr/lib/oak-editor/libquercus_speech.so")
++fi
++strip --strip-unneeded "${STRIP_TARGETS[@]}"
+ patchelf --set-rpath '$ORIGIN/../lib/oak-editor' \
+ 	"$STAGING/usr/bin/oak-editor" "$STAGING/usr/bin/quercus-worker"
+ install -m644 LICENSE "$STAGING/usr/share/licenses/oak-editor/LICENSE"
+ install -m644 quercus-engine/LICENSE "$STAGING/usr/share/licenses/oak-editor/LICENSE-Quercus"
++install -m644 LICENSE "$STAGING/usr/share/doc/oak-editor/copyright"
+ install -m644 packaging/oak.desktop "$STAGING/usr/share/applications/oak.desktop"
+ if [ -f icons/icon.png ]; then
+ 	install -m644 icons/icon.png "$STAGING/usr/share/icons/hicolor/512x512/apps/oak.png"
++elif [ -f assets/app-icon.png ]; then
++	install -m644 assets/app-icon.png "$STAGING/usr/share/icons/hicolor/512x512/apps/oak.png"
+ else
++	rmdir "$STAGING/usr/share/icons/hicolor/512x512/apps" 2>/dev/null || true
+ 	# The icon step warns and skips when rsvg-convert is unavailable;
+ 	# the scalable icon still installs.
+ 	echo "warning: icons/icon.png missing; shipping the scalable icon only"
+ fi
+ install -m644 Oak_Icon.svg "$STAGING/usr/share/icons/hicolor/scalable/apps/oak.svg"
+-install -m644 assets/i18n/*.yaml "$STAGING/usr/share/oak/i18n/"
+-# The theme-aware UI glyphs (resolved at runtime from
+-# /usr/share/oak/icons; see crates/oak-app/src/oakui/icons.rs).
+-cp -a assets/icons/. "$STAGING/usr/share/oak/icons/"
+ 
+ # vcpkg's libva/libva-drm are shared libraries that FFmpeg links
+ # dynamically. openKylin carries an older libva than FFmpeg 8 expects
+@@ -110,26 +127,54 @@ Architecture: any
+ Description: Oak Video Editor
+ EOF
+ STAGING_ABS="$PWD/$STAGING"
+-DEPS=$(cd "$DEPS_DIR" && for bin in "$STAGING_ABS"/usr/bin/* "$STAGING_ABS"/usr/lib/oak-editor/*.so; do
+-	dpkg-shlibdeps -O --ignore-missing-info "$bin" || exit 1
+-done \
+-	| sed 's/^shlibs:Depends=//' | tr ',' '\n' | sed 's/^ //;s/ $//' | sort -u \
+-	| paste -sd, -)
++DEPS=$(cd "$DEPS_DIR" && dpkg-shlibdeps -O --ignore-missing-info \
++	"$STAGING_ABS"/usr/bin/* "$STAGING_ABS"/usr/lib/oak-editor/*.so \
++	| sed -n 's/^shlibs:Depends=//p')
++EXTRA_DEPS=(
++	ca-certificates
++	libegl1
++	libgl1
++	libwayland-cursor0
++	libwayland-egl1
++	libxkbcommon0
++	libx11-6
++	"libglib2.0-0t64 | libglib2.0-0"
++	"libssl3t64 | libssl3"
++)
++if ICU_SO=$(readlink -f "/usr/lib/$MULTIARCH/libicuuc.so" 2>/dev/null) && [ -f "$ICU_SO" ]; then
++	if ICU_PKG=$(dpkg-query -S "$ICU_SO" 2>/dev/null | head -1 | cut -d: -f1) && [ -n "$ICU_PKG" ]; then
++		EXTRA_DEPS+=("$ICU_PKG")
++	fi
++fi
++for dep in "${EXTRA_DEPS[@]}"; do
++	pkg_name="${dep%% *}"
++	case ", $DEPS," in
++		*", $pkg_name,"*|*", $pkg_name ("*|*", $pkg_name|"*) ;;
++		*) DEPS="${DEPS:+$DEPS, }$dep" ;;
++	esac
++done
+ echo "declared deps: $DEPS"
+ 
++INSTALLED_SIZE="$(du -sk "$STAGING/usr" | cut -f1)"
+ cat > "$STAGING/DEBIAN/control" <<EOF
+ Package: oak-editor
+ Version: $DEB_VERSION
+ Section: video
+ Priority: optional
+ Architecture: $ARCH
+-Maintainer: Oak Team
++Maintainer: Oak Team <oak@lists.openkylin.top>
++Homepage: https://www.oakvideoeditor.org/
++Conflicts: oak-editor-nativeaot
++Replaces: oak-editor-nativeaot
++Installed-Size: $INSTALLED_SIZE
+ Depends: $DEPS
+-Recommends: libggml-vulkan | ggml-vulkan, mesa-vulkan-drivers | vulkan-icd
++Recommends: libggml0-backend-vulkan, mesa-vulkan-drivers | vulkan-icd, xdg-desktop-portal, ffmpeg
+ Description: Oak Video Editor — a free, open-source non-linear video editor
+  Oak is a NativeAOT non-linear video editor with an OpenFX plug-in host,
+  proxy editing, multicam and hardware decoding.
+ EOF
+ 
++(cd "$STAGING" && find usr -type f -print0 | sort -z | xargs -0 md5sum > DEBIAN/md5sums)
++chmod 755 "$STAGING"
+ dpkg-deb --root-owner-group --build "$STAGING" "target/release/oak-editor_${DEB_VERSION}_${ARCH}.deb"
+ echo "built target/release/oak-editor_${DEB_VERSION}_${ARCH}.deb"
+-- 
+2.56.0.windows.4
+
